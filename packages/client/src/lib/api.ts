@@ -205,7 +205,7 @@ export const api = {
     return request<Transfer[]>("POST", "/xdcc/import", body);
   },
   search: (q: string, source: string, signal?: AbortSignal) =>
-    request<{ results: SearchResult[]; warnings: string[] }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
+    request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
   settings: () => request<Settings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<Settings>("PATCH", "/settings", s),
 };

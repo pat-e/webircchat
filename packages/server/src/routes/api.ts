@@ -37,7 +37,7 @@ export function api(
     password?: string;
   } = {},
 ) {
-  const search = new XdccSearchService(db);
+  const search = new XdccSearchService(db, irc);
   const id = (r: { params: unknown }) =>
     z.object({ id: z.string() }).parse(r.params).id;
   const paste = z.object({

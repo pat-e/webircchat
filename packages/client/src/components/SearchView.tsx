@@ -17,6 +17,7 @@ export function SearchView() {
   const [chanFilter, setChanFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [queued, setQueued] = useState<Record<string, true>>({});
@@ -31,6 +32,7 @@ export function SearchView() {
     try {
       const r = await api.search(term.trim(), "local", ac.signal);
       setResults(Array.isArray(r?.results) ? r.results : []);
+      setTotalIndexed(typeof r?.totalIndexed === "number" ? r.totalIndexed : null);
     } catch (e) {
       if (ac.signal.aborted) return;
       setResults(null);
@@ -212,6 +214,7 @@ export function SearchView() {
         <div className="border-t border-zinc-800 bg-zinc-950 px-5 py-1.5 text-xs text-zinc-500">
           {sorted.length} pack{sorted.length === 1 ? "" : "s"}
           {results && sorted.length !== results.length ? ` (filtered from ${results.length})` : ""}
+          {totalIndexed !== null && totalIndexed > (results?.length ?? 0) ? ` · ${totalIndexed.toLocaleString()} total indexed` : ""}
         </div>
       )}
     </div>

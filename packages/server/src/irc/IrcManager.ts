@@ -18,6 +18,9 @@ export class IrcManager {
   states = new Map<string, NetworkState>();
   private clients = new Map<string, any>();
   private reconnects = new Map<string, NodeJS.Timeout>();
+  private pruneTimers = new Map<string, NodeJS.Timeout>();
+  private userlists = new Set<string>();
+  pruneGraceMs = 10_000;
   constructor(
     private db: DB,
     private push: Push,
@@ -100,7 +103,65 @@ export class IrcManager {
     );
     this.publish(networkId, b);
   }
+  private pruneKey(networkId: string, bot: string, ch?: string) {
+    return `${networkId}\n${(ch || "*").toLowerCase()}\n${bot.toLowerCase()}`;
+  }
+  private scheduleBotPrune(networkId: string, bot: string, ch?: string) {
+    const key = this.pruneKey(networkId, bot, ch);
+    clearTimeout(this.pruneTimers.get(key));
+    const t = setTimeout(() => {
+      this.pruneTimers.delete(key);
+      const s = this.states.get(networkId);
+      if (!s || s.status !== "connected") return;
+      if (ch) {
+        const b = s.buffers.find((x) => eq(x.target, ch));
+        if (!b || !b.joined || b.users.some((u) => eq(u.nick, bot))) return;
+        this.db.pruneBotPacks(networkId, bot, ch);
+      } else {
+        const present = s.buffers.some(
+          (b) => b.joined && b.users.some((u) => eq(u.nick, bot)),
+        );
+        if (!present) this.db.pruneBotPacks(networkId, bot);
+      }
+    }, this.pruneGraceMs);
+    t.unref?.();
+    this.pruneTimers.set(key, t);
+  }
+  private cancelBotPrune(networkId: string, bot: string, ch?: string) {
+    for (const target of ch ? [ch, "*"] : ["*"]) {
+      const key = this.pruneKey(networkId, bot, target);
+      const t = this.pruneTimers.get(key);
+      if (t) {
+        clearTimeout(t);
+        this.pruneTimers.delete(key);
+      }
+    }
+  }
+  private clearNetworkPrunes(networkId: string) {
+    const prefix = networkId + "\n";
+    for (const [k, t] of this.pruneTimers) {
+      if (k.startsWith(prefix)) {
+        clearTimeout(t);
+        this.pruneTimers.delete(k);
+      }
+    }
+    for (const k of this.userlists) {
+      if (k.startsWith(prefix)) this.userlists.delete(k);
+    }
+  }
+  isBotPresent(networkId: string, bot: string, ch?: string): boolean {
+    const s = this.states.get(networkId);
+    if (!s || s.status !== "connected") return true;
+    if (ch) {
+      if (!this.userlists.has(`${networkId}\n${ch.toLowerCase()}`)) return true;
+      const b = s.buffers.find((x) => eq(x.target, ch));
+      if (!b || !b.joined) return true;
+      return b.users.some((u) => eq(u.nick, bot));
+    }
+    return s.buffers.some((b) => b.joined && b.users.some((u) => eq(u.nick, bot)));
+  }
   disconnect(id: string) {
+    this.clearNetworkPrunes(id);
     clearTimeout(this.reconnects.get(id));
     this.reconnects.delete(id);
     const c = this.clients.get(id);
@@ -144,6 +205,7 @@ export class IrcManager {
     status("connecting");
     on("reconnecting", () => status("reconnecting"));
     on("socket close", () => {
+      this.clearNetworkPrunes(id);
       for (const b of s.buffers) {
         b.joined = false;
         b.users = [];
@@ -204,6 +266,12 @@ export class IrcManager {
               ? "+"
               : "",
       }));
+      this.userlists.add(`${id}\n${b.target.toLowerCase()}`);
+      for (const u of b.users) this.cancelBotPrune(id, u.nick, b.target);
+      for (const bot of this.db.channelBots(id, b.target)) {
+        if (!b.users.some((u) => eq(u.nick, bot)))
+          this.scheduleBotPrune(id, bot, b.target);
+      }
       users(b);
     });
     on("mode", (e) => {
@@ -217,7 +285,14 @@ export class IrcManager {
         if (type === "join") b.users.push({ nick, modes: [], prefix: "" });
         if (eq(nick, s.nick)) {
           b.joined = type === "join";
-          if (!b.joined) b.users = [];
+          if (!b.joined) {
+            b.users = [];
+            this.userlists.delete(`${id}\n${b.target.toLowerCase()}`);
+          }
+        } else if (type === "join") {
+          this.cancelBotPrune(id, nick, b.target);
+        } else {
+          this.scheduleBotPrune(id, nick, b.target);
         }
         this.log(
           id,
@@ -234,6 +309,12 @@ export class IrcManager {
         if (type === "nick" && eq(e.nick, s.nick)) {
           s.nick = e.new_nick;
           status(s.status);
+        }
+        if (type === "quit" && !eq(e.nick, s.nick)) {
+          this.scheduleBotPrune(id, e.nick);
+        } else if (type === "nick" && !eq(e.nick, s.nick)) {
+          this.cancelBotPrune(id, e.new_nick);
+          this.scheduleBotPrune(id, e.nick);
         }
         for (const b of s.buffers) {
           const u = b.users.find((u) => eq(u.nick, e.nick));

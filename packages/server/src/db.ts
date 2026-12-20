@@ -164,4 +164,32 @@ export class DB {
       )
       .all(like, like) as SearchResult[];
   }
+  packCount(): number {
+    const row = this.sql
+      .prepare("SELECT COUNT(*) as n FROM channel_packs")
+      .get() as { n: number };
+    return row?.n ?? 0;
+  }
+  channelBots(networkId: string, channel: string): string[] {
+    return (
+      this.sql
+        .prepare(
+          "SELECT DISTINCT bot FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?)",
+        )
+        .all(networkId, channel) as { bot: string }[]
+    ).map((r) => r.bot);
+  }
+  pruneBotPacks(networkId: string, bot: string, channel?: string) {
+    if (channel) {
+      this.sql
+        .prepare(
+          "DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?) AND bot=?",
+        )
+        .run(networkId, channel, bot);
+    } else {
+      this.sql
+        .prepare("DELETE FROM channel_packs WHERE networkId=? AND bot=?")
+        .run(networkId, bot);
+    }
+  }
 }
