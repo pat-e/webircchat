@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { parseSmartPaste, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
-import { errText, toast } from "../lib/store";
+import { errText, toast, useStore } from "../lib/store";
 import { Btn, Check, Field, inputCls, Modal } from "./ui";
 
 const PRESETS = [
@@ -15,6 +15,7 @@ const splitList = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(B
 
 export function NetworkModal({ network, onClose }: { network?: PublicNetwork; onClose: () => void }) {
   const editing = !!network;
+  const settings = useStore((s) => s.settings);
   const [preset, setPreset] = useState(editing ? "custom" : "rizon");
   const init = network ?? PRESETS[0];
   const [name, setName] = useState(network?.name ?? PRESETS[0].name);
@@ -23,10 +24,10 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
   const [portTouched, setPortTouched] = useState(editing);
   const [tls, setTls] = useState(network?.tls ?? true);
   const [reject, setReject] = useState(network?.rejectUnauthorized ?? true);
-  const [nick, setNick] = useState(network?.nick ?? "");
-  const [altNick, setAltNick] = useState(network?.altNick ?? "");
-  const [username, setUsername] = useState(network?.username ?? "webirc");
-  const [realname, setRealname] = useState(network?.realname ?? "WebIRC");
+  const [nick, setNick] = useState(network?.nick ?? settings?.defaultNick ?? "");
+  const [altNick, setAltNick] = useState(network?.altNick ?? settings?.defaultAltNick ?? "");
+  const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "webirc");
+  const [realname, setRealname] = useState(network?.realname ?? settings?.defaultRealname ?? "WebIRC");
   const [password, setPassword] = useState("");
   const [saslUser, setSaslUser] = useState(network?.saslUsername ?? "");
   const [saslPass, setSaslPass] = useState("");

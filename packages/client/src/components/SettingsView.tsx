@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal } from "lucide-react";
+import { FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, User } from "lucide-react";
 import type { Settings } from "@webircchat/shared";
 import { api, BASE_PATH, type ServerConfig } from "../lib/api";
 import { errText, setPrefs, toast, useStore } from "../lib/store";
@@ -16,6 +16,10 @@ interface Draft {
   passivePortMin: string;
   passivePortMax: string;
   publicIp: string;
+  defaultNick: string;
+  defaultAltNick: string;
+  defaultUsername: string;
+  defaultRealname: string;
 }
 const toDraft = (s: Settings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
@@ -28,6 +32,10 @@ const toDraft = (s: Settings): Draft => ({
   passivePortMin: String(s.passivePortMin),
   passivePortMax: String(s.passivePortMax),
   publicIp: s.publicIp,
+  defaultNick: s.defaultNick ?? "",
+  defaultAltNick: s.defaultAltNick ?? "",
+  defaultUsername: s.defaultUsername ?? "webirc",
+  defaultRealname: s.defaultRealname ?? "WebIRC",
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
@@ -70,7 +78,14 @@ export function SettingsView() {
       passivePortMin: num(draft.passivePortMin),
       passivePortMax: num(draft.passivePortMax),
       publicIp: draft.publicIp.trim(),
+      defaultNick: draft.defaultNick.trim(),
+      defaultAltNick: draft.defaultAltNick.trim(),
+      defaultUsername: draft.defaultUsername.trim() || "webirc",
+      defaultRealname: draft.defaultRealname.trim() || "WebIRC",
     };
+    if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
+      return toast("error", "Nick, alt nick and username must not contain spaces.");
+    }
     const ints: (keyof Settings)[] = ["maxConcurrentDownloads", "maxPerBot", "retryCount", "requestTimeoutSec", "passivePortMin", "passivePortMax"];
     for (const k of ints) if (!Number.isInteger(body[k])) return toast("error", "Enter whole numbers for the numeric fields.");
     if (!(body.speedLimitKBps >= 0)) return toast("error", "Speed limit must be 0 or more.");
@@ -120,6 +135,23 @@ export function SettingsView() {
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
+          <Card title="Default IRC identity" icon={<User size={16} className="text-emerald-400" />} className="lg:col-span-2">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Field label="Default nick" hint="Used for new networks & irc:// links (random if blank)">
+                <input className={inputCls} value={draft.defaultNick} onChange={(e) => set("defaultNick", e.target.value)} placeholder="e.g. pat" autoCapitalize="off" />
+              </Field>
+              <Field label="Alt nick" hint="Fallback if primary nick is taken">
+                <input className={inputCls} value={draft.defaultAltNick} onChange={(e) => set("defaultAltNick", e.target.value)} placeholder="e.g. pat_" autoCapitalize="off" />
+              </Field>
+              <Field label="Username" hint="IRC ident username">
+                <input className={inputCls} value={draft.defaultUsername} onChange={(e) => set("defaultUsername", e.target.value)} placeholder="webirc" autoCapitalize="off" />
+              </Field>
+              <Field label="Real name" hint="Shown in /whois">
+                <input className={inputCls} value={draft.defaultRealname} onChange={(e) => set("defaultRealname", e.target.value)} placeholder="WebIRC" />
+              </Field>
+            </div>
+          </Card>
+
           <Card title="Downloads" icon={<SlidersHorizontal size={16} className="text-emerald-400" />}>
             <div className="grid gap-3 sm:grid-cols-2">
               {numField("Max concurrent downloads", "maxConcurrentDownloads", undefined, 1)}
@@ -159,6 +191,7 @@ export function SettingsView() {
             <div className="space-y-3">
               <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Stored in this browser." />
               <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
+              <Check checked={prefs.hideAnnounces} onChange={(v) => setPrefs({ hideAnnounces: v })} label="Hide XDCC bot announce spam in channels" hint="Packs are still indexed for Search." />
               <Check checked={prefs.userListOpen} onChange={(v) => setPrefs({ userListOpen: v })} label="Show user list in channels" />
             </div>
           </Card>

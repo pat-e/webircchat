@@ -21,6 +21,9 @@ export const config = {
     .parse(e.HISTORY_LIMIT || 2000),
 };
 const positive = z.number().int().positive();
+export const atom = z.string().regex(/^[^\s,\x00-\x1f]+$/);
+export const line = z.string().regex(/^[^\r\n\0]*$/);
+const optionalAtom = z.union([atom, z.literal("")]);
 export const settingsSchema = z
   .object({
     maxConcurrentDownloads: positive.default(2),
@@ -37,11 +40,13 @@ export const settingsSchema = z
     publicIp: z.union([z.ipv4(), z.literal("")]).default(e.DCC_PUBLIC_IP || ""),
     retryCount: z.number().int().nonnegative().default(3),
     requestTimeoutSec: positive.default(90),
+    defaultNick: optionalAtom.default(""),
+    defaultAltNick: optionalAtom.default(""),
+    defaultUsername: optionalAtom.default("webirc"),
+    defaultRealname: line.default("WebIRC"),
   })
   .strict()
   .refine((s) => s.passivePortMax >= s.passivePortMin);
-export const atom = z.string().regex(/^[^\s,\x00-\x1f]+$/);
-export const line = z.string().regex(/^[^\r\n\0]*$/);
 export const networkSchema = z.object({
   host: atom,
   name: line.default(""),

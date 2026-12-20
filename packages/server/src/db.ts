@@ -79,8 +79,17 @@ export class DB {
   }
   saveNetwork(input: unknown, id?: string) {
     const old = id ? this.network(id) : undefined;
+    const defaults = old
+      ? {}
+      : {
+          ...(this.settings.defaultNick ? { nick: this.settings.defaultNick } : {}),
+          ...(this.settings.defaultAltNick ? { altNick: this.settings.defaultAltNick } : {}),
+          ...(this.settings.defaultUsername ? { username: this.settings.defaultUsername } : {}),
+          ...(this.settings.defaultRealname ? { realname: this.settings.defaultRealname } : {}),
+        };
     const n = networkSchema.parse({
       port: (input as any)?.tls ? 6697 : 6667,
+      ...defaults,
       ...old,
       ...(input as object),
     });

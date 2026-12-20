@@ -111,6 +111,10 @@ export interface Settings {
   publicIp: string;
   retryCount: number;
   requestTimeoutSec: number;
+  defaultNick: string;
+  defaultAltNick: string;
+  defaultUsername: string;
+  defaultRealname: string;
 }
 export interface PendingDccOffer {
   id: string;
