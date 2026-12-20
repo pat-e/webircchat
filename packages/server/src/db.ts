@@ -1,0 +1,157 @@
+import Database from "better-sqlite3";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import type {
+  Network,
+  Transfer,
+  Message,
+  Settings,
+  SearchResult,
+} from "@webircchat/shared";
+import { config, networkSchema, settingsSchema } from "./config";
+const json = ["autoJoin", "performCommands", "detectedPacks"],
+  bool = ["tls", "rejectUnauthorized", "autoConnect", "isMention"];
+function decode<T>(row: any): T {
+  for (const k of json) if (k in row) row[k] = JSON.parse(row[k]);
+  for (const k of bool) if (k in row) row[k] = !!row[k];
+  return row;
+}
+export class DB {
+  sql: Database.Database;
+  settings: Settings;
+  constructor(dir = config.configDir) {
+    mkdirSync(dir, { recursive: true });
+    this.sql = new Database(join(dir, "webircchat.db"));
+    this.sql.pragma("journal_mode = WAL");
+    this.sql.exec(`
+ CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);
+ CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,networkId REFERENCES networks ON DELETE CASCADE,target TEXT COLLATE NOCASE,type,fromNick,text,timestamp,isMention,detectedPacks);
+ CREATE INDEX IF NOT EXISTS history ON messages(networkId,target,id);
+ CREATE TABLE IF NOT EXISTS xdcc_transfers(id TEXT PRIMARY KEY,networkId REFERENCES networks ON DELETE CASCADE,channel,bot,packNumber,filename,totalBytes,receivedBytes,status,mode,queuePosition,statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,createdAt,updatedAt,completedAt);
+ CREATE TABLE IF NOT EXISTS channel_packs(id INTEGER PRIMARY KEY,networkId REFERENCES networks ON DELETE CASCADE,channel,bot TEXT COLLATE NOCASE,packNumber,filename,sizeText,sizeBytes,updatedAt,UNIQUE(networkId,bot,packNumber));
+ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);`);
+    this.settings = settingsSchema.parse(
+      Object.fromEntries(
+        (this.sql.prepare("SELECT * FROM settings").all() as any[]).map((r) => [
+          r.key,
+          JSON.parse(r.value),
+        ]),
+      ),
+    );
+  }
+  updateSettings(input: unknown) {
+    const s = settingsSchema.parse({ ...this.settings, ...(input as object) });
+    this.sql.transaction(() => {
+      for (const [k, v] of Object.entries(s))
+        this.sql
+          .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+          .run(k, JSON.stringify(v));
+    })();
+    return (this.settings = s);
+  }
+  private save(table: string, row: object) {
+    const keys = Object.keys(row);
+    return this.sql
+      .prepare(
+        `INSERT INTO ${table} (${keys}) VALUES (${keys.map(() => "?")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => k + "=excluded." + k)}`,
+      )
+      .run(
+        ...Object.values(row).map((v) =>
+          typeof v === "boolean"
+            ? +v
+            : Array.isArray(v)
+              ? JSON.stringify(v)
+              : v,
+        ),
+      );
+  }
+  networks() {
+    return this.sql
+      .prepare("SELECT * FROM networks")
+      .all()
+      .map(decode<Network>);
+  }
+  network(id: string) {
+    const n = this.networks().find((n) => n.id === id);
+    if (!n) throw Error("Unknown network");
+    return n;
+  }
+  saveNetwork(input: unknown, id?: string) {
+    const old = id ? this.network(id) : undefined;
+    const n = networkSchema.parse({
+      port: (input as any)?.tls ? 6697 : 6667,
+      ...old,
+      ...(input as object),
+    });
+    const row = {
+      ...n,
+      name: n.name || n.host,
+      id: id || randomUUID(),
+      createdAt: old?.createdAt ?? Date.now(),
+    };
+    this.save("networks", row);
+    return row;
+  }
+  transfers() {
+    return this.sql
+      .prepare("SELECT * FROM xdcc_transfers ORDER BY createdAt,rowid")
+      .all() as Transfer[];
+  }
+  saveTransfer(t: Transfer) {
+    this.save("xdcc_transfers", t);
+  }
+  history(
+    id: string,
+    target: string,
+    before = Number.MAX_SAFE_INTEGER,
+    limit = 100,
+  ) {
+    return this.sql
+      .prepare(
+        "SELECT * FROM messages WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?",
+      )
+      .all(id, target, before, limit)
+      .map(decode<Message>)
+      .reverse();
+  }
+  message(m: Omit<Message, "id">) {
+    const id = Number(this.save("messages", m).lastInsertRowid);
+    this.sql
+      .prepare(
+        "DELETE FROM messages WHERE networkId=? AND target=? AND id <= (SELECT id FROM messages WHERE networkId=? AND target=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+      )
+      .run(m.networkId, m.target, m.networkId, m.target, config.history);
+    for (const p of m.detectedPacks)
+      if (p.filename) {
+        const size = p.size?.match(/^([\d.]+)\s*([KMGT]?)/i);
+        this.sql
+          .prepare(
+            "INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt",
+          )
+          .run(
+            m.networkId,
+            m.target,
+            p.bot,
+            p.packNumber,
+            p.filename,
+            p.size ?? null,
+            size
+              ? Math.round(
+                  +size[1] *
+                    1024 ** (" KMGT".indexOf(size[2].toUpperCase()) || 0),
+                )
+              : null,
+            m.timestamp,
+          );
+      }
+    return { ...m, id };
+  }
+  search(q: string) {
+    return this.sql
+      .prepare(
+        "SELECT 'local' source,host,networkId,channel,bot,packNumber,filename,sizeText size,sizeBytes FROM channel_packs JOIN networks ON networks.id=networkId WHERE filename LIKE ? ORDER BY updatedAt DESC LIMIT 500",
+      )
+      .all("%" + q + "%") as SearchResult[];
+  }
+}

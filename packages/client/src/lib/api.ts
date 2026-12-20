@@ -1,0 +1,211 @@
+import type {
+  Message,
+  NetworkState,
+  PendingDccOffer,
+  PublicNetwork,
+  SearchResult,
+  Settings,
+  State,
+  Transfer,
+} from "@webircchat/shared";
+
+declare global {
+  interface Window {
+    __BASE_PATH__?: string;
+  }
+}
+
+/**
+ * Resolve the runtime BASE_PATH ("" or "/irc").
+ * 1. `window.__BASE_PATH__` if a proxy / host page injected it.
+ * 2. Otherwise the directory the page itself was served from — the server serves
+ *    index.html at `BASE_PATH/`, so this is correct at "/" and at "/irc/" and
+ *    also when a proxy strips the prefix before forwarding.
+ */
+export function resolveBasePath(): string {
+  const injected = typeof window !== "undefined" ? window.__BASE_PATH__ : undefined;
+  const raw = typeof injected === "string" && !injected.startsWith("__") ? injected : location.pathname.replace(/[^/]*$/, "");
+  return ("/" + raw).replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+}
+
+export const BASE_PATH = resolveBasePath();
+const TOKEN_KEY = "webircchat.token";
+
+export const getToken = () => {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+export const setToken = (t: string) => {
+  try {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+};
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+type AuthListener = () => void;
+let onUnauthorized: AuthListener = () => {};
+export const setUnauthorizedHandler = (fn: AuthListener) => (onUnauthorized = fn);
+
+export const apiUrl = (path: string) => `${BASE_PATH}/api${path}`;
+
+export function wsUrl(): string {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const token = getToken();
+  return `${proto}//${location.host}${BASE_PATH}/ws${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+
+function authHeaders(): Record<string, string> {
+  // Always send an explicit Authorization header: with it the browser never
+  // pops its native Basic-auth dialog on a 401, our login modal handles it.
+  return { Authorization: `Bearer ${getToken() || "-"}` };
+}
+
+export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    method,
+    signal,
+    headers: { ...authHeaders(), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) {
+    onUnauthorized();
+    throw new ApiError("Unauthorized", 401);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : `HTTP ${res.status}`;
+    throw new ApiError(prettyError(msg), res.status);
+  }
+  return data as T;
+}
+
+/** Zod issues arrive as a JSON string — make them human readable. */
+function prettyError(msg: string): string {
+  try {
+    const issues = JSON.parse(msg);
+    if (Array.isArray(issues))
+      return issues.map((i: { path?: unknown[]; message?: string }) => `${(i.path || []).join(".") || "value"}: ${i.message}`).join("; ");
+  } catch {
+    /* plain text */
+  }
+  return msg;
+}
+
+/** Download a completed transfer. Uses a plain link unless a token is needed. */
+export async function downloadFile(t: Transfer): Promise<void> {
+  const url = apiUrl(`/downloads/${encodeURIComponent(t.id)}/file`);
+  const name = (t.localPath || t.filename || "download").split(/[\\/]/).pop() || "download";
+  if (!getToken()) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+  const res = await fetch(url, { headers: authHeaders() });
+  if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status);
+  const blob = await res.blob();
+  const obj = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = obj;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(obj), 30_000);
+}
+
+export interface ServerConfig {
+  basePath: string;
+  downloadDir?: string;
+  incompleteDir?: string;
+  configDir?: string;
+  historyLimit?: number;
+  authEnabled?: boolean;
+}
+export interface ParsedPaste {
+  urls: { host: string; port: number; tls: boolean; channels: string[] }[];
+  requests: { bot: string; packNumber: number }[];
+}
+export interface NetworkInput {
+  name?: string;
+  host: string;
+  port: number;
+  tls: boolean;
+  rejectUnauthorized: boolean;
+  nick?: string;
+  altNick?: string;
+  username?: string;
+  realname?: string;
+  password?: string;
+  saslUsername?: string;
+  saslPassword?: string;
+  autoJoin: string[];
+  performCommands?: string[];
+  autoConnect: boolean;
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  config: () => request<ServerConfig>("GET", "/config"),
+  state: () => request<State>("GET", "/state"),
+  createNetwork: (n: NetworkInput) => request<PublicNetwork>("POST", "/networks", n),
+  updateNetwork: (id: string, n: Partial<NetworkInput>) => request<PublicNetwork>("PATCH", `/networks/${enc(id)}`, n),
+  deleteNetwork: (id: string) => request<{ ok: true }>("DELETE", `/networks/${enc(id)}`),
+  connect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/connect`),
+  disconnect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/disconnect`),
+  messages: (id: string, target: string, before?: number, limit = 100) => {
+    const q = new URLSearchParams({ target, limit: String(limit) });
+    if (before !== undefined) q.set("before", String(before));
+    return request<Message[]>("GET", `/networks/${enc(id)}/messages?${q}`);
+  },
+  send: (id: string, target: string, text: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/send`, { target, text }),
+  read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
+  enqueue: (networkId: string, channel: string, bot: string, packNumber: number) =>
+    request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber }),
+  cancel: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/cancel`),
+  retry: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/retry`),
+  removeTransfer: (id: string) => request<{ ok: true }>("DELETE", `/xdcc/transfers/${enc(id)}`),
+  clearTransfers: () => request<{ ok: true }>("POST", "/xdcc/transfers/clear"),
+  acceptOffer: (id: string) => request<Transfer>("POST", `/xdcc/offers/${enc(id)}/accept`),
+  rejectOffer: (id: string) => request<{ ok: true }>("POST", `/xdcc/offers/${enc(id)}/reject`),
+  offers: () => request<PendingDccOffer[]>("GET", "/xdcc/offers"),
+  parse: (text: string, bot?: string) => request<ParsedPaste>("POST", "/xdcc/parse", { text, ...(bot ? { bot } : {}) }),
+  importPaste: (p: { text: string; networkId?: string; channel?: string; bot?: string }) => {
+    const body: Record<string, string> = { text: p.text };
+    if (p.networkId) body.networkId = p.networkId;
+    if (p.channel) body.channel = p.channel;
+    if (p.bot) body.bot = p.bot;
+    return request<Transfer[]>("POST", "/xdcc/import", body);
+  },
+  search: (q: string, source: string, signal?: AbortSignal) =>
+    request<{ results: SearchResult[]; warnings: string[] }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
+  settings: () => request<Settings>("GET", "/settings"),
+  saveSettings: (s: Partial<Settings>) => request<Settings>("PATCH", "/settings", s),
+};

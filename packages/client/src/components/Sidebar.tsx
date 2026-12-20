@@ -1,0 +1,310 @@
+import { useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Hash,
+  LogOut,
+  MessageSquare,
+  Pencil,
+  Plug,
+  PlugZap,
+  Plus,
+  Search,
+  Settings as SettingsIcon,
+  Terminal,
+  Trash2,
+  User as UserIcon,
+  X,
+} from "lucide-react";
+import type { BufferState, NetworkState, PublicNetwork } from "@webircchat/shared";
+import { api } from "../lib/api";
+import { isChannel } from "../lib/format";
+import {
+  bufKey,
+  closeQuery,
+  guard,
+  hasToken,
+  logout,
+  openBuffer,
+  requestFocus,
+  sendText,
+  setSidebarOpen,
+  setView,
+  STATUS,
+  useStore,
+  type View,
+} from "../lib/store";
+import { Badge, Btn, cx, Modal } from "./ui";
+import { NetworkModal } from "./NetworkModal";
+
+const dot: Record<NetworkState["status"], string> = {
+  connected: "bg-emerald-400",
+  connecting: "bg-amber-400 animate-pulse",
+  reconnecting: "bg-amber-400 animate-pulse",
+  disconnected: "bg-red-500",
+};
+
+export const ACTIVE_STATUSES = ["queued", "requesting", "waiting_bot", "downloading"] as const;
+
+export function Sidebar() {
+  const view = useStore((s) => s.view);
+  const ws = useStore((s) => s.ws);
+  const transfers = useStore((s) => s.transfers);
+  const networks = useStore((s) => s.networks);
+  const open = useStore((s) => s.sidebarOpen);
+  const busy = useMemo(() => transfers.filter((t) => (ACTIVE_STATUSES as readonly string[]).includes(t.status)).length, [transfers]);
+  const [editing, setEditing] = useState<PublicNetwork | "new" | null>(null);
+
+  const tabs: { id: View; label: string; icon: JSX.Element; badge?: number }[] = [
+    { id: "chat", label: "Chat", icon: <MessageSquare size={16} /> },
+    { id: "downloads", label: "Downloads", icon: <Download size={16} />, badge: busy },
+    { id: "search", label: "XDCC Search", icon: <Search size={16} /> },
+    { id: "settings", label: "Settings", icon: <SettingsIcon size={16} /> },
+  ];
+
+  return (
+    <>
+      {open && <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
+      <aside
+        className={cx(
+          "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col border-r border-zinc-800 bg-zinc-950 transition-transform lg:static lg:z-auto lg:w-64 lg:max-w-none lg:translate-x-0 lg:shrink-0 xl:w-72",
+          open ? "translate-x-0" : "-translate-x-full",
+        )}
+      >
+        <div className="flex items-center gap-2 px-3 py-3">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-500 text-emerald-950">
+            <MessageSquare size={16} strokeWidth={2.5} />
+          </span>
+          <span className="text-base font-semibold tracking-tight text-white">webircchat</span>
+          <span
+            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500"
+            title={ws === "open" ? "Live connection to the server" : ws === "connecting" ? "Connecting to the server…" : "Disconnected — retrying"}
+          >
+            <span className={cx("h-2 w-2 rounded-full", ws === "open" ? "bg-emerald-400" : ws === "connecting" ? "bg-amber-400 animate-pulse" : "bg-red-500")} />
+            {ws === "open" ? "live" : ws === "connecting" ? "connecting" : "offline"}
+          </span>
+          <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 lg:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu">
+            <X size={18} />
+          </button>
+        </div>
+
+        <nav className="grid grid-cols-2 gap-1 px-2 pb-2">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setView(t.id)}
+              className={cx(
+                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors",
+                view === t.id ? "bg-indigo-600/20 text-indigo-200 ring-1 ring-indigo-500/40" : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100",
+              )}
+            >
+              {t.icon}
+              <span className="truncate">{t.label}</span>
+              {!!t.badge && <span className="ml-auto rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold leading-4 text-emerald-950">{t.badge}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex items-center justify-between border-t border-zinc-800 px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+          Networks
+          <button onClick={() => setEditing("new")} className="rounded p-0.5 hover:bg-zinc-800 hover:text-white" title="Add network" aria-label="Add network">
+            <Plus size={14} />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+          {networks.length === 0 && <p className="px-2 py-4 text-sm text-zinc-500">No networks yet. Add one to start chatting.</p>}
+          {networks.map((n) => (
+            <NetworkTree key={n.id} network={n} onEdit={() => setEditing(n)} />
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2 border-t border-zinc-800 p-2">
+          <Btn kind="outline" className="flex-1" onClick={() => setEditing("new")}>
+            <Plus size={14} /> Add Network
+          </Btn>
+          {hasToken() && (
+            <Btn kind="ghost" onClick={logout} title="Sign out" aria-label="Sign out">
+              <LogOut size={16} />
+            </Btn>
+          )}
+        </div>
+      </aside>
+      {editing && <NetworkModal network={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+
+function BufferRow({ networkId, b, active, dim, onClose }: { networkId: string; b: BufferState; active: boolean; dim?: boolean; onClose?: () => void }) {
+  const isStatus = b.target === STATUS;
+  const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : <UserIcon size={14} />;
+  return (
+    <div
+      className={cx(
+        "group flex cursor-pointer items-center gap-2 rounded-md py-1 pl-6 pr-1.5 text-sm",
+        active ? "bg-zinc-800 text-white" : "hover:bg-zinc-900",
+        !active && (b.mentions ? "font-semibold text-red-300" : b.unread ? "font-medium text-amber-200" : dim ? "text-zinc-600" : "text-zinc-400"),
+      )}
+      onClick={() => openBuffer(networkId, b.target)}
+      role="button"
+    >
+      <span className="shrink-0 opacity-70">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{isStatus ? "*status" : isChannel(b.target) ? b.target.replace(/^#/, "") : b.target}</span>
+      {b.mentions > 0 ? (
+        <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-bold leading-4 text-white" title={`${b.mentions} mention(s)`}>
+          {b.mentions}
+        </span>
+      ) : b.unread > 0 ? (
+        <span className="rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{b.unread}</span>
+      ) : null}
+      {onClose && (
+        <button
+          className="rounded p-0.5 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+          aria-label="Close"
+        >
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: () => void }) {
+  const ns = useStore((s) => s.netStates[n.id]);
+  const active = useStore((s) => s.active);
+  const view = useStore((s) => s.view);
+  const hidden = useStore((s) => s.hidden);
+  const [collapsed, setCollapsed] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [chan, setChan] = useState("");
+  const [confirmDel, setConfirmDel] = useState(false);
+  const status = ns?.status ?? "disconnected";
+  const connected = status === "connected";
+  const isActive = (t: string) => view === "chat" && active?.networkId === n.id && active.target.toLowerCase() === t.toLowerCase();
+
+  const { statusBuf, channels, queries } = useMemo(() => {
+    const bufs = ns?.buffers ?? [];
+    const sorted = bufs.slice().sort((a, b) => a.target.localeCompare(b.target, undefined, { sensitivity: "base" }));
+    return {
+      statusBuf: bufs.find((b) => b.target === STATUS) ?? { target: STATUS, topic: "", users: [], unread: 0, mentions: 0, joined: false },
+      channels: sorted.filter((b) => isChannel(b.target) && (b.joined || !connected)),
+      queries: sorted.filter((b) => b.target !== STATUS && !isChannel(b.target) && !hidden[bufKey(n.id, b.target)]),
+    };
+  }, [ns, connected, hidden, n.id]);
+
+  const totals = useMemo(() => (ns?.buffers ?? []).reduce((a, b) => ({ u: a.u + b.unread, m: a.m + b.mentions }), { u: 0, m: 0 }), [ns]);
+
+  const join = async () => {
+    const raw = chan.trim().replace(/\s+/g, "");
+    if (!raw) return;
+    const name = /^[#&+!]/.test(raw) ? raw : "#" + raw;
+    setChan("");
+    setJoining(false);
+    requestFocus(n.id, name);
+    if (!(await sendText(n.id, STATUS, `/join ${name}`))) return;
+  };
+
+  return (
+    <div className="mb-1">
+      <div className="group flex items-center gap-1 rounded-md px-1 py-1 text-sm hover:bg-zinc-900">
+        <button onClick={() => setCollapsed((c) => !c)} className="rounded p-0.5 text-zinc-500 hover:text-white" aria-label={collapsed ? "Expand" : "Collapse"}>
+          {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        </button>
+        <span className={cx("h-2.5 w-2.5 shrink-0 rounded-full", dot[status])} title={status} />
+        <span className="min-w-0 flex-1 truncate font-medium text-zinc-200" title={`${n.host}:${n.port}${ns?.nick ? ` as ${ns.nick}` : ""}`}>
+          {n.name}
+        </span>
+        {collapsed && (totals.m > 0 || totals.u > 0) && (
+          <span className={cx("rounded-full px-1.5 text-[11px] font-bold leading-4", totals.m ? "bg-red-500 text-white" : "bg-amber-500/80 text-amber-950")}>{totals.m || totals.u}</span>
+        )}
+        <div className="flex items-center opacity-60 transition-opacity group-hover:opacity-100 max-lg:opacity-100">
+          {connected && (
+            <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Join channel" aria-label="Join channel" onClick={() => setJoining((j) => !j)}>
+              <Plus size={13} />
+            </button>
+          )}
+          <button
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            title={status === "disconnected" ? "Connect" : "Disconnect"}
+            aria-label={status === "disconnected" ? "Connect" : "Disconnect"}
+            onClick={() => void guard(status === "disconnected" ? api.connect(n.id) : api.disconnect(n.id))}
+          >
+            {status === "disconnected" ? <Plug size={13} /> : <PlugZap size={13} />}
+          </button>
+          <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Edit network" aria-label="Edit network" onClick={onEdit}>
+            <Pencil size={13} />
+          </button>
+          <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-red-400" title="Delete network" aria-label="Delete network" onClick={() => setConfirmDel(true)}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      {!collapsed && (
+        <div>
+          <BufferRow networkId={n.id} b={statusBuf} active={isActive(STATUS)} />
+          {channels.map((b) => (
+            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} dim={!b.joined} />
+          ))}
+          {queries.map((b) => (
+            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} onClose={() => closeQuery(n.id, b.target)} />
+          ))}
+          {joining && connected && (
+            <form
+              className="py-1 pl-6 pr-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void join();
+              }}
+            >
+              <input
+                autoFocus
+                value={chan}
+                onChange={(e) => setChan(e.target.value)}
+                onBlur={() => !chan && setJoining(false)}
+                onKeyDown={(e) => e.key === "Escape" && setJoining(false)}
+                placeholder="#channel — Enter to join"
+                className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+              />
+            </form>
+          )}
+        </div>
+      )}
+
+      {confirmDel && (
+        <Modal
+          title="Delete network"
+          onClose={() => setConfirmDel(false)}
+          footer={
+            <>
+              <Btn kind="ghost" onClick={() => setConfirmDel(false)}>
+                Cancel
+              </Btn>
+              <Btn
+                kind="danger"
+                onClick={async () => {
+                  setConfirmDel(false);
+                  await guard(api.deleteNetwork(n.id), `Deleted ${n.name}`);
+                }}
+              >
+                Delete
+              </Btn>
+            </>
+          }
+        >
+          <p className="text-sm text-zinc-300">
+            Delete <strong>{n.name}</strong> and its saved settings? Queued transfers for this network are removed too. Downloaded files stay on disk.
+          </p>
+          <div className="mt-2">
+            <Badge tone="amber">{n.host}</Badge>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

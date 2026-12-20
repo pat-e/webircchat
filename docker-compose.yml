@@ -1,0 +1,20 @@
+services:
+  webircchat:
+    image: ghcr.io/pat-e/webircchat:latest
+    # build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      # - "50000-50020:50000-50020" # Passive DCC only
+    volumes:
+      - ./config:/config
+      - ~/irc:/irc
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      UMASK: "${UMASK:-002}"
+      TZ: "${TZ:-UTC}"
+      BASE_PATH: "${BASE_PATH:-}"
+      # AUTH_PASSWORD: "${AUTH_PASSWORD:?Set AUTH_PASSWORD in .env}"
+      # DCC_PASSIVE_ENABLED: "true"
+      # DCC_PUBLIC_IP: "${DCC_PUBLIC_IP:?Set your public IPv4 address}"

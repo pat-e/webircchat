@@ -1,0 +1,191 @@
+import type { FastifyInstance } from "fastify";
+import { createReadStream } from "node:fs";
+import { basename } from "node:path";
+import { z } from "zod";
+import {
+  parseSmartPaste,
+  type Network,
+  type Push,
+  type State,
+} from "@webircchat/shared";
+import { atom, line } from "../config";
+import type { DB } from "../db";
+import type { IrcManager } from "../irc/IrcManager";
+import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
+import { XdccSearchService } from "../xdcc/XdccSearchService";
+export function redact({
+  password,
+  saslPassword,
+  performCommands,
+  ...safe
+}: Network) {
+  return safe;
+}
+export function api(
+  app: FastifyInstance,
+  db: DB,
+  irc: IrcManager,
+  q: XdccQueueManager,
+  push: Push,
+  state: () => State,
+  basePath: string,
+  paths: {
+    downloadDir?: string;
+    incompleteDir?: string;
+    configDir?: string;
+    history?: number;
+    password?: string;
+  } = {},
+) {
+  const search = new XdccSearchService(db);
+  const id = (r: { params: unknown }) =>
+    z.object({ id: z.string() }).parse(r.params).id;
+  const paste = z.object({
+    text: z.string(),
+    networkId: z.string().optional(),
+    channel: atom.optional(),
+    bot: atom.optional(),
+  });
+  app.get("/config", async () => ({
+    basePath,
+    downloadDir: paths.downloadDir ?? "",
+    incompleteDir: paths.incompleteDir ?? "",
+    configDir: paths.configDir ?? "",
+    historyLimit: paths.history ?? 0,
+    authEnabled: Boolean(paths.password),
+  }));
+  app.get("/state", async () => state());
+  app.get("/networks", async () => db.networks().map(redact));
+  app.get("/networks/:id", async (r) => redact(db.network(id(r))));
+  app.post("/networks", async (r) => {
+    const n = db.saveNetwork(r.body);
+    if (n.autoConnect) irc.connect(n.id);
+    push("init_state", state());
+    return redact(n);
+  });
+  app.route({
+    method: ["PUT", "PATCH"],
+    url: "/networks/:id",
+    handler: async (r) => {
+      const n = db.saveNetwork(r.body, id(r));
+      push("init_state", state());
+      return redact(n);
+    },
+  });
+  app.delete("/networks/:id", async (r) => {
+    const key = id(r);
+    irc.disconnect(key);
+    for (const t of q.items) if (t.networkId === key) q.remove(t.id);
+    for (const o of q.offers.values()) if (o.networkId === key) q.reject(o.id);
+    db.sql.prepare("DELETE FROM networks WHERE id=?").run(key);
+    irc.states.delete(key);
+    push("init_state", state());
+    return { ok: true };
+  });
+  for (const action of ["connect", "disconnect"] as const)
+    app.post("/networks/:id/" + action, async (r) => {
+      irc[action](id(r));
+      return irc.state(id(r));
+    });
+  app.get("/networks/:id/buffers", async (r) => irc.state(id(r)).buffers);
+  app.get("/networks/:id/channels", async (r) =>
+    irc.state(id(r)).buffers.filter((b) => b.joined),
+  );
+  app.get("/networks/:id/messages", async (r) => {
+    const p = z
+      .object({
+        target: atom,
+        before: z.coerce.number().int().optional(),
+        limit: z.coerce.number().int().min(1).max(500).optional(),
+      })
+      .parse(r.query);
+    return db.history(id(r), p.target, p.before, p.limit);
+  });
+  app.post("/networks/:id/send", async (r) => {
+    const p = z.object({ target: atom, text: line }).parse(r.body);
+    irc.send(id(r), p.target, p.text);
+    return { ok: true };
+  });
+  app.post("/networks/:id/read", async (r) => {
+    irc.read(id(r), z.object({ target: atom }).parse(r.body).target);
+    return { ok: true };
+  });
+  app.get("/xdcc/transfers", async () => q.items);
+  app.get("/xdcc/transfers/:id", async (r) => q.get(id(r)));
+  app.post("/xdcc/transfers", async (r) => {
+    const p = z
+      .object({
+        networkId: atom,
+        channel: atom.or(z.literal("")).default(""),
+        bot: atom,
+        packNumber: z.number().int().positive(),
+      })
+      .parse(r.body);
+    irc.connect(p.networkId);
+    if (p.channel && irc.ready(p.networkId, ""))
+      irc.join(p.networkId, p.channel);
+    return q.enqueue(p.networkId, p.channel, p.bot, p.packNumber);
+  });
+  app.delete("/xdcc/transfers/:id", async (r) => {
+    q.remove(id(r));
+    return { ok: true };
+  });
+  app.post("/xdcc/transfers/:id/cancel", async (r) => {
+    q.cancel(id(r));
+    return q.get(id(r));
+  });
+  app.post("/xdcc/transfers/:id/retry", async (r) => q.retry(id(r)));
+  app.post("/xdcc/transfers/clear", async () => {
+    q.clear();
+    return { ok: true };
+  });
+  app.get("/xdcc/offers", async () => [...q.offers.values()]);
+  app.post("/xdcc/offers/:id/accept", async (r) => q.accept(id(r)));
+  app.post("/xdcc/offers/:id/reject", async (r) => {
+    q.reject(id(r));
+    return { ok: true };
+  });
+  app.post("/xdcc/parse", async (r) => {
+    const p = paste.parse(r.body);
+    return parseSmartPaste(p.text, p.bot);
+  });
+  app.post("/xdcc/import", async (r) => {
+    const p = paste.parse(r.body);
+    const items = q.importSmartPaste(p.text, p.networkId, p.channel, p.bot);
+    push("init_state", state());
+    return items;
+  });
+  app.get("/xdcc/search", async (r) => {
+    const p = z
+      .object({
+        q: z.string().trim().min(1),
+        source: z.enum(["all", "local", "nibl", "sunxdcc"]).default("all"),
+      })
+      .parse(r.query);
+    return search.search(p.q, p.source);
+  });
+  app.get("/settings", async () => db.settings);
+  app.route({
+    method: ["PUT", "PATCH"],
+    url: "/settings",
+    handler: async (r) => {
+      const s = db.updateSettings(r.body);
+      push("settings_update", s);
+      q.tick();
+      return s;
+    },
+  });
+  app.get("/downloads/:id/file", async (r, reply) => {
+    const t = q.get(id(r));
+    if (t.status !== "completed" || !t.localPath)
+      return reply.code(404).send({ error: "Unavailable" });
+    return reply
+      .header(
+        "Content-Disposition",
+        "attachment; filename*=UTF-8''" +
+          encodeURIComponent(basename(t.localPath)),
+      )
+      .type("application/octet-stream")
+      .send(createReadStream(t.localPath));
+  });
+}

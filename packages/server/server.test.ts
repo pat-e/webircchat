@@ -1,0 +1,304 @@
+import { it, expect, afterEach, vi } from "vitest";
+import { once } from "node:events";
+import net from "node:net";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { config, settingsSchema } from "./src/config";
+import {
+  DccManager,
+  finishFile,
+  sanitizeFilename,
+  parseDcc,
+} from "./src/xdcc/DccManager";
+import { DB } from "./src/db";
+import { XdccQueueManager } from "./src/xdcc/XdccQueueManager";
+import { buildServer } from "./src/index";
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!();
+});
+async function temp() {
+  const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "irc-"));
+  cleanup.push(() => fs.rm(configDir, { force: true, recursive: true }));
+  const incompleteDir = path.join(configDir, "partial");
+  await fs.mkdir(incompleteDir);
+  return {
+    ...config,
+    configDir,
+    incompleteDir,
+    downloadDir: path.join(configDir, "done"),
+  };
+}
+async function listen() {
+  const server = net.createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(() => server.close());
+  return { server, port: (server.address() as net.AddressInfo).port };
+}
+it("sanitizes paths and preserves existing downloads", async () => {
+  expect(sanitizeFilename("../test\\a\0b.txt")).toBe("ab.txt");
+  expect(() => sanitizeFilename("../..")).toThrow();
+  const { configDir: d } = await temp();
+  await fs.writeFile(d + "/file.txt", "old");
+  await fs.writeFile(d + "/partial/file.txt", "new");
+  expect(await finishFile(d + "/partial/file.txt", d, "file.txt")).toBe(
+    d + "/file (1).txt",
+  );
+  expect(await fs.readFile(d + "/file.txt", "utf8")).toBe("old");
+});
+it.each([0, 5, 2 ** 32])(
+  "active DCC with offset %i and cumulative ACK",
+  async (offset) => {
+    const opts = await temp(),
+      dcc = new DccManager(opts);
+    const { server, port } = await listen();
+    const partial = opts.incompleteDir + "/a file";
+    if (offset) {
+      await fs.writeFile(partial, "hello");
+      await fs.truncate(partial, offset);
+    }
+    const o = parseDcc(
+      "id",
+      "bot",
+      'DCC SEND "a file" 2130706433 ' + port + " " + (offset + 3),
+    );
+    const conn = once(server, "connection");
+    const sent = vi.fn((line: string) =>
+      dcc.accept(parseDcc("id", "bot", line.replace("RESUME", "ACCEPT"))),
+    );
+    const result = dcc.receive(
+      o,
+      settingsSchema.parse({}),
+      sent,
+      () => {},
+      AbortSignal.timeout(3000),
+    );
+    const [socket] = await conn;
+    const ack = once(socket, "data");
+    socket.write("abc");
+    const [buf] = await ack;
+    expect(buf.length).toBe(offset > 0xffffffff ? 8 : 4);
+    expect(
+      buf.length === 8 ? Number(buf.readBigUInt64BE()) : buf.readUInt32BE(),
+    ).toBe(offset + 3);
+    const done = await result;
+    expect((await fs.stat(done.localPath)).size).toBe(offset + 3);
+    if (offset)
+      expect(sent).toHaveBeenCalledWith(
+        'DCC RESUME "a file" ' + port + " " + offset,
+      );
+    if (offset === 5)
+      expect(await fs.readFile(done.localPath, "utf8")).toBe("helloabc");
+  },
+);
+it("accepts a reverse DCC connection and echoes its token", async () => {
+  const opts = await temp(),
+    dcc = new DccManager(opts);
+  const { server, port } = await listen();
+  server.close();
+  const s = settingsSchema.parse({
+    passiveDccEnabled: true,
+    publicIp: "127.0.0.1",
+    passivePortMin: port,
+    passivePortMax: port,
+  });
+  let ack: Promise<any[]>;
+  const done = await dcc.receive(
+    parseDcc("id", "bot", "SEND test 0 0 4 777"),
+    s,
+    (line) => {
+      expect(line).toBe("DCC SEND test 2130706433 " + port + " 4 777");
+      const socket = net.connect(port, "127.0.0.1");
+      ack = once(socket, "data");
+      socket.write("data");
+    },
+    () => {},
+    AbortSignal.timeout(3000),
+  );
+  expect((await ack!)[0].readUInt32BE()).toBe(4);
+  expect(await fs.readFile(done.localPath, "utf8")).toBe("data");
+});
+it("limits global and per-bot concurrency and restores requests", async () => {
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  const { id } = db.saveNetwork({ host: "localhost" });
+  const irc = {
+    ready: () => true,
+    say: vi.fn(),
+    connect: vi.fn(),
+    join: vi.fn(),
+    ctcp: vi.fn(),
+  };
+  const q = new XdccQueueManager(db, irc, () => {});
+  cleanup.push(() => q.close());
+  const list = ["A", "a", "B", "C"].map((b, i) => q.enqueue(id, "", b, i + 1));
+  expect(list.map((t) => t.status)).toEqual([
+    "requesting",
+    "queued",
+    "requesting",
+    "queued",
+  ]);
+  q.notice(id, "A", "Added you to the main queue position 3");
+  expect(list[0].queuePosition).toBe(3);
+  q.cancel(list[0].id);
+  q.tick();
+  expect(list[1].status).toBe("requesting");
+  q.handleDcc(id, "other", "DCC SEND x 2130706433 9999 7");
+  expect(q.offers.size).toBe(1);
+  q.close();
+  const restored = new XdccQueueManager(db, irc, () => {});
+  cleanup.push(() => restored.close());
+  expect(restored.items.map((t) => t.status)).toEqual([
+    "cancelled",
+    "queued",
+    "queued",
+    "queued",
+  ]);
+});
+it("serves authenticated REST, SPA, WS and public health under a subpath", async () => {
+  const opts = await temp();
+  await fs.writeFile(opts.configDir + "/index.html", "app");
+  const app = await buildServer(
+    { ...opts, basePath: "/irc", password: "secret" },
+    opts.configDir,
+  );
+  cleanup.push(() => app.close());
+  const headers = { authorization: "Bearer secret" };
+  for (const url of ["/healthz", "/irc/healthz"])
+    expect((await app.inject(url)).statusCode).toBe(200);
+  expect((await app.inject("/irc/api/state")).statusCode).toBe(401);
+  expect((await app.inject("/irc/api/config")).statusCode).toBe(401);
+  // the static client shell loads without credentials so the login form can show
+  expect((await app.inject("/irc/")).body).toBe("app");
+  expect((await app.inject({ url: "/irc/route", headers })).body).toBe("app");
+  expect((await app.inject({ url: "/irc/", headers })).body).toBe("app");
+  const res = await app.inject({
+    method: "POST",
+    url: "/irc/api/networks",
+    headers,
+    payload: { host: "irc.test", password: "hidden" },
+  });
+  expect(res.statusCode).toBe(200);
+  expect(res.json().password).toBeUndefined();
+  const ws = await app.injectWS("/irc/ws?token=secret");
+  const msg = once(ws, "message");
+  ws.send(
+    JSON.stringify({
+      type: "mark_read",
+      networkId: res.json().id,
+      target: "#test",
+    }),
+  );
+  expect(JSON.parse((await msg)[0].toString()).type).toBe("channel_update");
+  ws.close();
+});
+it("registers on loopback IRC, waits for JOIN, indexes packs and negotiates CTCP resume", async () => {
+  const opts = await temp();
+  await fs.writeFile(opts.incompleteDir + "/File.bin", "abc");
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const conn = once(server, "connection");
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/networks",
+    payload: { host: "127.0.0.1", port, nick: "Me" },
+  });
+  const networkId = res.json().id;
+  const queued = await app.inject({
+    method: "POST",
+    url: "/api/xdcc/transfers",
+    payload: { networkId, channel: "#chat", bot: "Bot", packNumber: 7 },
+  });
+  expect(queued.json().status).toBe("queued");
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let lines = "";
+  peer.on("data", (b: Buffer) => (lines += b.toString()));
+  const waitFor = (s: string) =>
+    vi.waitFor(() => expect(lines).toContain(s), {
+      interval: 10,
+      timeout: 2000,
+    });
+  await waitFor("NICK Me");
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await waitFor("JOIN #chat");
+  expect(lines).not.toContain("xdcc send");
+  peer.write(
+    ":Me!a@b JOIN :#chat\r\n:Bot!a@b PRIVMSG #chat :#7 4x [1.2G] File.bin\r\n",
+  );
+  await waitFor("PRIVMSG Bot :xdcc send #7");
+  peer.write(
+    ":Bot!a@b PRIVMSG Me :\x01DCC SEND File.bin 2130706433 4242 7\x01\r\n",
+  );
+  await waitFor("PRIVMSG Bot :\x01DCC RESUME File.bin 4242 3\x01");
+  expect(
+    (await app.inject("/api/xdcc/search?source=local&q=File")).json().results[0]
+      .packNumber,
+  ).toBe(7);
+});
+it("aborts an active transfer and keeps the acknowledged partial", async () => {
+  const opts = await temp(),
+    dcc = new DccManager(opts);
+  const { server, port } = await listen(),
+    conn = once(server, "connection");
+  const c = new AbortController();
+  const result = dcc.receive(
+    parseDcc("id", "bot", "SEND test 2130706433 " + port + " 42"),
+    settingsSchema.parse({}),
+    () => {},
+    () => {},
+    c.signal,
+  );
+  const [socket] = await conn;
+  const ack = once(socket, "data");
+  socket.write("abc");
+  await ack;
+  c.abort();
+  await expect(result).rejects.toThrow();
+  expect(await fs.readFile(opts.incompleteDir + "/test", "utf8")).toBe("abc");
+});
+it("retries timed out requests up to the configured count", async () => {
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  db.updateSettings({ requestTimeoutSec: 1, retryCount: 1 });
+  const { id } = db.saveNetwork({ host: "localhost" });
+  const irc = {
+    ready: () => true,
+    say: vi.fn(),
+    connect: vi.fn(),
+    join: vi.fn(),
+    ctcp: vi.fn(),
+  };
+  const q = new XdccQueueManager(db, irc, () => {});
+  cleanup.push(() => q.close());
+  const t = q.enqueue(id, "", "bot", 2);
+  for (let i = 0; i < 2; i++) {
+    t.updatedAt -= 2000;
+    q.tick();
+  }
+  expect(irc.say).toHaveBeenCalledTimes(2);
+  expect(t.status).toBe("failed");
+});
+it("retains NIBL results when SunXDCC rate limits and caches bots", async () => {
+  const opts = await temp();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const mock = vi.fn(async (url: string) =>
+    url.endsWith("bots")
+      ? Response.json({ content: [{ id: 1, name: "Bot" }] })
+      : url.includes("sunxdcc")
+        ? new Response(null, { status: 429 })
+        : Response.json({ content: [{ botId: 1, number: 4, name: "test" }] }),
+  );
+  vi.stubGlobal("fetch", mock);
+  cleanup.push(() => vi.unstubAllGlobals());
+  for (let i = 0; i < 2; i++) {
+    const response = (await app.inject("/api/xdcc/search?q=test")).json();
+    expect(response.results[0].bot).toBe("Bot");
+    expect(response.warnings[0]).toContain("429");
+  }
+  expect(mock).toHaveBeenCalledTimes(5);
+});

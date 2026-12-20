@@ -1,0 +1,192 @@
+import { useEffect, useState } from "react";
+import { FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal } from "lucide-react";
+import type { Settings } from "@webircchat/shared";
+import { api, BASE_PATH, type ServerConfig } from "../lib/api";
+import { errText, setPrefs, toast, useStore } from "../lib/store";
+import { Btn, Card, Check, cx, Field, inputCls, PageHeader } from "./ui";
+
+interface Draft {
+  maxConcurrentDownloads: string;
+  maxPerBot: string;
+  speedLimitKBps: string;
+  retryCount: string;
+  requestTimeoutSec: string;
+  autoAcceptPolicy: Settings["autoAcceptPolicy"];
+  passiveDccEnabled: boolean;
+  passivePortMin: string;
+  passivePortMax: string;
+  publicIp: string;
+}
+const toDraft = (s: Settings): Draft => ({
+  maxConcurrentDownloads: String(s.maxConcurrentDownloads),
+  maxPerBot: String(s.maxPerBot),
+  speedLimitKBps: String(s.speedLimitKBps),
+  retryCount: String(s.retryCount),
+  requestTimeoutSec: String(s.requestTimeoutSec),
+  autoAcceptPolicy: s.autoAcceptPolicy,
+  passiveDccEnabled: s.passiveDccEnabled,
+  passivePortMin: String(s.passivePortMin),
+  passivePortMax: String(s.passivePortMax),
+  publicIp: s.publicIp,
+});
+
+const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
+  { id: "requested_only", label: "Requested packs only (Recommended)", hint: "Accept DCC offers only from packs you queued; prompt for anything else." },
+  { id: "prompt", label: "Always prompt", hint: "Ask before every incoming DCC offer, including requested ones." },
+  { id: "all", label: "Auto-accept all", hint: "Accept every incoming DCC SEND. Only on networks you trust." },
+];
+
+export function SettingsView() {
+  const settings = useStore((s) => s.settings);
+  const prefs = useStore((s) => s.prefs);
+  const [draft, setDraft] = useState<Draft | null>(settings ? toDraft(settings) : null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [cfg, setCfg] = useState<ServerConfig | null>(null);
+
+  useEffect(() => {
+    api.config().then(setCfg, () => {});
+  }, []);
+  useEffect(() => {
+    if (settings && !dirty) setDraft(toDraft(settings));
+  }, [settings, dirty]);
+
+  if (!draft || !settings) return <div className="p-6 text-zinc-500">Loading…</div>;
+  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => {
+    setDraft({ ...draft, [k]: v });
+    setDirty(true);
+  };
+  const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
+
+  const save = async () => {
+    const body: Settings = {
+      maxConcurrentDownloads: num(draft.maxConcurrentDownloads),
+      maxPerBot: num(draft.maxPerBot),
+      speedLimitKBps: num(draft.speedLimitKBps),
+      retryCount: num(draft.retryCount),
+      requestTimeoutSec: num(draft.requestTimeoutSec),
+      autoAcceptPolicy: draft.autoAcceptPolicy,
+      passiveDccEnabled: draft.passiveDccEnabled,
+      passivePortMin: num(draft.passivePortMin),
+      passivePortMax: num(draft.passivePortMax),
+      publicIp: draft.publicIp.trim(),
+    };
+    const ints: (keyof Settings)[] = ["maxConcurrentDownloads", "maxPerBot", "retryCount", "requestTimeoutSec", "passivePortMin", "passivePortMax"];
+    for (const k of ints) if (!Number.isInteger(body[k])) return toast("error", "Enter whole numbers for the numeric fields.");
+    if (!(body.speedLimitKBps >= 0)) return toast("error", "Speed limit must be 0 or more.");
+    if (body.passivePortMax < body.passivePortMin) return toast("error", "Port range max must be ≥ min.");
+    setSaving(true);
+    try {
+      await api.saveSettings(body);
+      setDirty(false);
+      toast("success", "Settings saved");
+    } catch (e) {
+      toast("error", errText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const numField = (label: string, k: keyof Draft, hint?: string, min = 0) => (
+    <Field label={label} hint={hint}>
+      <input className={inputCls} type="number" inputMode="numeric" min={min} value={draft[k] as string} onChange={(e) => set(k, e.target.value as never)} />
+    </Field>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PageHeader
+        title="Settings"
+        icon={<SettingsIcon size={18} />}
+        subtitle="Download manager, DCC and interface"
+        actions={
+          <>
+            {dirty && (
+              <Btn
+                kind="ghost"
+                onClick={() => {
+                  setDraft(toDraft(settings));
+                  setDirty(false);
+                }}
+              >
+                <RotateCcw size={14} /> Reset
+              </Btn>
+            )}
+            <Btn kind="primary" onClick={() => void save()} disabled={!dirty || saving}>
+              <Save size={14} /> Save
+            </Btn>
+          </>
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
+        <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
+          <Card title="Downloads" icon={<SlidersHorizontal size={16} className="text-emerald-400" />}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {numField("Max concurrent downloads", "maxConcurrentDownloads", undefined, 1)}
+              {numField("Max concurrent per bot", "maxPerBot", undefined, 1)}
+              {numField("Speed limit (KB/s)", "speedLimitKBps", "0 = unlimited, applied per transfer")}
+              {numField("Retry count", "retryCount", "Automatic retries after a failure")}
+              {numField("Request timeout (sec)", "requestTimeoutSec", "Wait for the bot to answer", 1)}
+            </div>
+          </Card>
+
+          <Card title="DCC" icon={<Network size={16} className="text-indigo-400" />}>
+            <div className="space-y-4">
+              <fieldset className="space-y-2">
+                <legend className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-400">Auto-accept policy</legend>
+                {POLICIES.map((p) => (
+                  <label key={p.id} className={cx("flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-sm", draft.autoAcceptPolicy === p.id ? "border-indigo-500/60 bg-indigo-500/10" : "border-zinc-800 hover:bg-zinc-900")}>
+                    <input type="radio" name="policy" checked={draft.autoAcceptPolicy === p.id} onChange={() => set("autoAcceptPolicy", p.id)} className="mt-1 accent-indigo-500" />
+                    <span>
+                      <span className="font-medium text-zinc-100">{p.label}</span>
+                      <span className="block text-xs text-zinc-500">{p.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <Check checked={draft.passiveDccEnabled} onChange={(v) => set("passiveDccEnabled", v)} label="Passive / Reverse DCC" hint="Lets bots receive your connection instead — needs the port range below forwarded to this server." />
+              <div className={cx("grid gap-3 sm:grid-cols-2", !draft.passiveDccEnabled && "opacity-60")}>
+                {numField("Port range — min", "passivePortMin", undefined, 1)}
+                {numField("Port range — max", "passivePortMax", undefined, 1)}
+                <Field label="Public IP override" hint="Blank = auto-detect" className="sm:col-span-2">
+                  <input className={inputCls} value={draft.publicIp} onChange={(e) => set("publicIp", e.target.value)} placeholder="auto-detect" />
+                </Field>
+              </div>
+            </div>
+          </Card>
+
+          <Card title="Interface" icon={<SlidersHorizontal size={16} className="text-sky-400" />}>
+            <div className="space-y-3">
+              <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Stored in this browser." />
+              <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
+              <Check checked={prefs.userListOpen} onChange={(v) => setPrefs({ userListOpen: v })} label="Show user list in channels" />
+            </div>
+          </Card>
+
+          <Card title="Server paths" icon={<FolderOpen size={16} className="text-amber-400" />}>
+            <dl className="space-y-2 text-sm">
+              {[
+                ["DOWNLOAD_DIR", cfg?.downloadDir],
+                ["INCOMPLETE_DIR", cfg?.incompleteDir],
+                ["CONFIG_DIR", cfg?.configDir],
+                ["BASE_PATH", cfg ? cfg.basePath || "/" : BASE_PATH || "/"],
+              ].map(([k, v]) => (
+                <div key={k} className="grid gap-0.5 sm:grid-cols-[9rem_1fr] sm:gap-3">
+                  <dt className="font-mono text-xs text-zinc-500">{k}</dt>
+                  <dd className="break-all font-mono text-xs text-zinc-200">{v || <span className="text-zinc-600">not reported by server</span>}</dd>
+                </div>
+              ))}
+              {cfg?.authEnabled !== undefined && (
+                <div className="grid gap-0.5 sm:grid-cols-[9rem_1fr] sm:gap-3">
+                  <dt className="font-mono text-xs text-zinc-500">AUTH_PASSWORD</dt>
+                  <dd className="font-mono text-xs text-zinc-200">{cfg.authEnabled ? "set" : "not set"}</dd>
+                </div>
+              )}
+            </dl>
+            <p className="mt-3 text-xs text-zinc-500">These are set with environment variables on the server and are read-only here.</p>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

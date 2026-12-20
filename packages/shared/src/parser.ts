@@ -1,0 +1,64 @@
+import type { Pack } from "./index";
+export interface ParsedIrcUrl {
+  host: string;
+  port: number;
+  tls: boolean;
+  channels: string[];
+}
+export interface ParsedXdccRequest {
+  bot: string;
+  packNumber: number;
+}
+function decode(s: string) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+export function parseSmartPaste(text: string, defaultBot = "") {
+  const urls: ParsedIrcUrl[] = [],
+    requests: ParsedXdccRequest[] = [];
+  let last = defaultBot;
+  for (const line of text.split(/\r?\n/)) {
+    for (const m of line.matchAll(
+      /\b(ircs?):\/\/(\[[\da-f:]+\]|[\w.-]+)(?::(\d+))?(?:\/([^\s?<>]*))?/gi,
+    )) {
+      const tls = m[1].length === 4;
+      urls.push({
+        host: m[2].replace(/[\[\]]/g, ""),
+        tls,
+        port: Number(m[3] || (tls ? 6697 : 6667)),
+        channels: decode(m[4] || "")
+          .split(",")
+          .filter(Boolean)
+          .map((c) => (/^[#&]/.test(c) ? c : "#" + c)),
+      });
+    }
+    const nibl = line.match(/nibl\.co\.uk\/bots\/([^/?\s]+)/i);
+    if (nibl) last = decode(nibl[1]);
+    for (const m of line.matchAll(
+      /(?:(?:\/msg\s+|!|(?:^|\s))([^\s!/:]{1,128}):?\s+)?\bxdcc\s+(?:send|batch)\s+((?:#?\d+(?:-#?\d+)?)(?:\s*,\s*#?\d+(?:-#?\d+)?)*)/gi,
+    )) {
+      last = m[1]?.replace(/^<|>$/g, "") || last;
+      for (const range of m[2].replaceAll("#", "").split(",")) {
+        const [start, end = start] = range.split("-").map(Number);
+        if (!Number.isSafeInteger(end) || start < 1 || end - start > 1000)
+          continue;
+        for (let n = start; n <= end && requests.length < 1000; n++)
+          requests.push({ bot: last, packNumber: n });
+      }
+    }
+  }
+  return { urls, requests };
+}
+export function parsePackAnnouncements(text: string, bot: string): Pack[] {
+  const clean = text
+    .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")
+    .trim();
+  const m = clean.match(
+    /^\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$/i,
+  );
+  if (m) return [{ bot, packNumber: +m[1], size: m[2], filename: m[3] }];
+  return parseSmartPaste(clean, bot).requests;
+}

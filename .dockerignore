@@ -1,0 +1,11 @@
+*
+!package.json
+!package-lock.json
+!docker-entrypoint.sh
+!packages/
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env*
+**/*.db*
+**/coverage

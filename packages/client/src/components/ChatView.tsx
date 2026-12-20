@@ -1,0 +1,153 @@
+import { useEffect, useState } from "react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Hash, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
+import { isChannel } from "../lib/format";
+import { closeQuery, markRead, sendText, setSidebarOpen, setPrefs, STATUS, useStore } from "../lib/store";
+import { Composer } from "./Composer";
+import { Formatted } from "./Formatted";
+import { MessageLog } from "./MessageLog";
+import { NetworkModal } from "./NetworkModal";
+import { UserList } from "./UserList";
+import { Btn, cx } from "./ui";
+
+export function ChatView() {
+  const active = useStore((s) => s.active);
+  const networks = useStore((s) => s.networks);
+  const net = networks.find((n) => n.id === active?.networkId);
+  const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
+  const prefs = useStore((s) => s.prefs);
+  const [topicOpen, setTopicOpen] = useState(false);
+  const [usersDrawer, setUsersDrawer] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const inChat = useStore((s) => s.view === "chat");
+
+  const buf = ns?.buffers.find((b) => b.target.toLowerCase() === active?.target.toLowerCase());
+  const unread = (buf?.unread ?? 0) + (buf?.mentions ?? 0);
+  const networkId = active?.networkId;
+  const target = active?.target;
+  useEffect(() => {
+    if (!inChat || !networkId || !target || !unread) return;
+    const go = () => document.visibilityState === "visible" && markRead(networkId, target);
+    go();
+    document.addEventListener("visibilitychange", go);
+    return () => document.removeEventListener("visibilitychange", go);
+  }, [inChat, networkId, target, unread]);
+
+  useEffect(() => {
+    setTopicOpen(false);
+    setUsersDrawer(false);
+  }, [networkId, target]);
+
+  if (!active || !net) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <MobileBar title="webircchat" />
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+          <span className="grid h-16 w-16 place-items-center rounded-2xl bg-emerald-500/10 text-emerald-400">
+            <MessageSquare size={32} />
+          </span>
+          <h1 className="text-xl font-semibold text-white">Welcome to webircchat</h1>
+          <p className="max-w-md text-sm text-zinc-400">Add an IRC network to start chatting and downloading XDCC packs. Rizon, Libera.Chat and CoreIRC are one click away.</p>
+          <Btn kind="primary" onClick={() => setAdding(true)}>
+            <Plus size={16} /> Add network
+          </Btn>
+        </div>
+        {adding && <NetworkModal onClose={() => setAdding(false)} />}
+      </div>
+    );
+  }
+
+  const isStatus = active.target === STATUS;
+  const chan = isChannel(active.target);
+  const showUsers = chan && prefs.userListOpen;
+  const title = isStatus ? "*status" : active.target;
+  const notJoined = chan && ns?.status === "connected" && !buf?.joined;
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="border-b border-zinc-800 bg-zinc-950">
+          <div className="flex items-center gap-2 px-3 py-2">
+            <button className="rounded p-1.5 text-zinc-300 hover:bg-zinc-800 lg:hidden" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+              <Menu size={18} />
+            </button>
+            <span className="text-zinc-500">{isStatus ? <Terminal size={16} /> : chan ? <Hash size={16} /> : <UserIcon size={16} />}</span>
+            <h1 className="truncate text-base font-semibold text-white">{chan ? title.replace(/^#/, "") : title}</h1>
+            <span className="hidden shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-400 sm:inline">{net.name}</span>
+            {chan && buf?.topic && (
+              <button onClick={() => setTopicOpen((o) => !o)} className="ml-2 flex min-w-0 flex-1 items-center gap-1 text-left text-sm text-zinc-400 hover:text-zinc-200" title="Toggle full topic">
+                <span className={cx("min-w-0 flex-1", topicOpen ? "invisible" : "truncate")}>
+                  <Formatted text={buf.topic.replace(/[\r\n]+/g, " ")} />
+                </span>
+                {topicOpen ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />}
+              </button>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <button className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.showEvents ? "text-zinc-400" : "text-amber-400")} onClick={() => setPrefs({ showEvents: !prefs.showEvents })} title={prefs.showEvents ? "Hide joins/parts/quits" : "Show joins/parts/quits"} aria-label="Toggle join/part events">
+                {prefs.showEvents ? <Eye size={16} /> : <EyeOff size={16} />}
+              </button>
+              {chan && (
+                <button
+                  className={cx("flex items-center gap-1 rounded p-1.5 text-sm hover:bg-zinc-800", (prefs.userListOpen && "text-indigo-300") || "text-zinc-400")}
+                  onClick={() => (window.matchMedia("(min-width: 1024px)").matches ? setPrefs({ userListOpen: !prefs.userListOpen }) : setUsersDrawer((o) => !o))}
+                  title="Toggle user list"
+                  aria-label="Toggle user list"
+                >
+                  <Users size={16} />
+                  <span className="text-xs tabular-nums">{buf?.users.length ?? 0}</span>
+                </button>
+              )}
+              {chan && (
+                <Btn kind="ghost" onClick={() => void sendText(active.networkId, active.target, `/part ${active.target}`)} title="Leave channel">
+                  <LogOut size={14} /> <span className="hidden sm:inline">Part</span>
+                </Btn>
+              )}
+              {!chan && !isStatus && (
+                <Btn kind="ghost" onClick={() => closeQuery(active.networkId, active.target)} title="Close conversation">
+                  <X size={14} /> <span className="hidden sm:inline">Close</span>
+                </Btn>
+              )}
+            </div>
+          </div>
+          {topicOpen && buf?.topic && (
+            <div className="max-h-40 overflow-y-auto border-t border-zinc-800/70 bg-zinc-900/50 px-4 py-2 text-sm text-zinc-300 msg-text">
+              <Formatted text={buf.topic} />
+            </div>
+          )}
+          {notJoined && <div className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">You are not in this channel. Use /join {active.target}</div>}
+          {ns && ns.status !== "connected" && (
+            <div className="border-t border-zinc-800 bg-zinc-900 px-4 py-1.5 text-xs text-zinc-400">
+              {ns.status === "disconnected" ? "Disconnected." : "Connecting…"} Use the plug button in the sidebar to {ns.status === "disconnected" ? "connect" : "disconnect"}.
+            </div>
+          )}
+        </header>
+
+        <MessageLog networkId={active.networkId} target={active.target} ownNick={ns?.nick ?? net.nick} />
+        <Composer networkId={active.networkId} target={active.target} />
+      </div>
+
+      {showUsers && (
+        <div className="hidden w-56 shrink-0 border-l border-zinc-800 lg:block xl:w-60">
+          <UserList networkId={active.networkId} target={active.target} onClose={() => setPrefs({ userListOpen: false })} />
+        </div>
+      )}
+      {usersDrawer && chan && (
+        <div className="fixed inset-0 z-30 flex justify-end bg-black/60 lg:hidden" onClick={() => setUsersDrawer(false)}>
+          <div className="h-full w-64 max-w-[80vw] border-l border-zinc-800" onClick={(e) => e.stopPropagation()}>
+            <UserList networkId={active.networkId} target={active.target} onClose={() => setUsersDrawer(false)} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MobileBar({ title }: { title: string }) {
+  return (
+    <div className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-3 py-2 lg:hidden">
+      <button className="rounded p-1.5 text-zinc-300 hover:bg-zinc-800" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+        <Menu size={18} />
+      </button>
+      <span className="text-base font-semibold text-white">{title}</span>
+    </div>
+  );
+}

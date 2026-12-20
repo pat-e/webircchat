@@ -1,0 +1,17 @@
+{
+  "name": "@webircchat/server",
+  "private": true,
+  "dependencies": {
+    "@fastify/static": "10.1.2",
+    "@fastify/websocket": "^11",
+    "@webircchat/shared": "*",
+    "better-sqlite3": "^11.10",
+    "fastify": "^5",
+    "irc-framework": "^4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7",
+    "@types/ws": "^8"
+  }
+}
