@@ -141,10 +141,16 @@ export interface State {
   offers: PendingDccOffer[];
   settings: Settings;
 }
+export interface ChannelListItem {
+  channel: string;
+  users: number;
+  topic: string;
+}
 export interface Events {
   init_state: State;
   network_state: NetworkState;
   channel_update: BufferState & { networkId: string };
+  channel_list: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] };
   message: Message;
   users_update: { networkId: string; target: string; users: User[] };
   transfer_update: Transfer;

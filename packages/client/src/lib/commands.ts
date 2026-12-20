@@ -13,6 +13,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "me", usage: "/me <action>", help: "Send an action" },
   { name: "notice", usage: "/notice <target> <message>", help: "Send a notice" },
   { name: "whois", usage: "/whois <nick>", help: "Look up a user (result appears in *status)" },
+  { name: "list", usage: "/list [filter]", help: "List public channels on the server (e.g. /list *anime*)" },
   { name: "topic", usage: "/topic [#channel] [new topic]", help: "Set the channel topic" },
   { name: "kick", usage: "/kick <nick> [reason]", help: "Kick a user (needs op)" },
   { name: "mode", usage: "/mode [target] <modes> [args]", help: "Change channel or user modes" },

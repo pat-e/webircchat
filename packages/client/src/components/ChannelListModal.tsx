@@ -1,0 +1,134 @@
+import { useMemo, useState } from "react";
+import { Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
+import { closeChannelList, requestFocus, sendText, STATUS, useStore } from "../lib/store";
+import { Formatted } from "./Formatted";
+import { Btn, inputCls, Modal } from "./ui";
+
+export function ChannelListModal() {
+  const list = useStore((s) => s.channelList);
+  const networks = useStore((s) => s.networks);
+  const [filter, setFilter] = useState("");
+  const [minUsers, setMinUsers] = useState("1");
+
+  const net = list ? networks.find((n) => n.id === list.networkId) : undefined;
+
+  const filtered = useMemo(() => {
+    if (!list) return [];
+    const q = filter.trim().toLowerCase();
+    const min = Math.max(0, Number(minUsers) || 0);
+    return list.channels.filter(
+      (c) =>
+        c.users >= min &&
+        (!q || c.channel.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)),
+    );
+  }, [list, filter, minUsers]);
+
+  if (!list) return null;
+
+  const join = async (channel: string) => {
+    requestFocus(list.networkId, channel);
+    closeChannelList();
+    await sendText(list.networkId, STATUS, `/join ${channel}`);
+  };
+
+  const refresh = () => {
+    void sendText(list.networkId, STATUS, "/list");
+  };
+
+  const shown = filtered.slice(0, 300);
+
+  return (
+    <Modal
+      title={`Channel list${net ? ` — ${net.name}` : ""}`}
+      onClose={closeChannelList}
+      wide
+      footer={
+        <>
+          <span className="mr-auto text-xs text-zinc-500">
+            {list.status === "loading"
+              ? "Fetching channels from server…"
+              : `${filtered.length} matching (${list.channels.length} total)${filtered.length > shown.length ? ` · showing top ${shown.length}` : ""}`}
+          </span>
+          <Btn kind="ghost" onClick={refresh} disabled={list.status === "loading"}>
+            <RefreshCw size={14} className={list.status === "loading" ? "animate-spin" : ""} /> Refresh
+          </Btn>
+          <Btn kind="outline" onClick={closeChannelList}>
+            Close
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <div className="relative min-w-[14rem] flex-1">
+            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <input
+              autoFocus
+              className={`${inputCls} pl-8`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter by channel name or topic…"
+            />
+          </div>
+          <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+            <span>Min users</span>
+            <input
+              type="number"
+              min={0}
+              className={`${inputCls} !w-20`}
+              value={minUsers}
+              onChange={(e) => setMinUsers(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
+          {list.status === "loading" ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-zinc-400">
+              <Loader2 size={18} className="animate-spin text-emerald-400" /> Loading channel list…
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="py-12 text-center text-sm text-zinc-500">No matching channels.</div>
+          ) : (
+            <table className="w-full border-collapse text-sm">
+              <thead className="sticky top-0 bg-zinc-900/95 text-xs uppercase tracking-wide text-zinc-500">
+                <tr className="border-b border-zinc-800">
+                  <th className="px-3 py-2 text-left font-medium">Channel</th>
+                  <th className="px-3 py-2 text-right font-medium">Users</th>
+                  <th className="hidden px-3 py-2 text-left font-medium sm:table-cell">Topic</th>
+                  <th className="px-3 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((c) => (
+                  <tr key={c.channel} className="border-b border-zinc-900 hover:bg-zinc-900/60">
+                    <td className="whitespace-nowrap px-3 py-1.5 font-medium text-emerald-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Hash size={13} className="opacity-60" />
+                        {c.channel.replace(/^#/, "")}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Users size={12} className="opacity-50" />
+                        {c.users}
+                      </span>
+                    </td>
+                    <td className="hidden max-w-[24rem] truncate px-3 py-1.5 text-xs text-zinc-400 sm:table-cell" title={c.topic}>
+                      <Formatted text={c.topic} />
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right">
+                      <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
+                        Join
+                      </Btn>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}

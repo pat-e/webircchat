@@ -270,6 +270,25 @@ export class IrcManager {
             this.queue.notice(id, e.nick, e.message);
         }
       });
+    let listItems: { channel: string; users: number; topic: string }[] = [];
+    on("channel list start", () => {
+      listItems = [];
+      this.push("channel_list", { networkId: id, status: "loading", channels: [] });
+    });
+    on("channel list", (batch: any[]) => {
+      for (const ch of batch || []) {
+        if (!ch?.channel || listItems.length >= 5000) continue;
+        listItems.push({
+          channel: String(ch.channel),
+          users: Number(ch.num_users) || 0,
+          topic: String(ch.topic || ""),
+        });
+      }
+    });
+    on("channel list end", () => {
+      listItems.sort((a, b) => b.users - a.users || a.channel.localeCompare(b.channel));
+      this.push("channel_list", { networkId: id, status: "done", channels: listItems });
+    });
     c.connect({
       host: n.host,
       port: n.port,
@@ -340,6 +359,9 @@ export class IrcManager {
         return void c.changeNick(atom.parse(first));
       case "whois":
         return void c.raw("WHOIS", atom.parse(first));
+      case "list":
+        this.push("channel_list", { networkId: id, status: "loading", channels: [] });
+        return void (args.length ? c.list(...args) : c.list());
       case "raw":
         return void c.raw(body);
       case "topic":

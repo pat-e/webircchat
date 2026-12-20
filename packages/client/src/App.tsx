@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { bootstrap, useStore } from "./lib/store";
+import { ChannelListModal } from "./components/ChannelListModal";
 import { ChatView } from "./components/ChatView";
 import { DownloadsView } from "./components/DownloadsView";
 import { LoginModal } from "./components/LoginModal";
@@ -66,6 +67,7 @@ export function App() {
         </main>
       </div>
       <TransferBar />
+      <ChannelListModal />
       <Toasts />
     </div>
   );

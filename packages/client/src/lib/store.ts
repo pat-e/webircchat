@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   BufferState,
+  ChannelListItem,
   Message,
   NetworkState,
   PendingDccOffer,
@@ -52,6 +53,7 @@ export interface AppState {
   sidebarOpen: boolean;
   prefs: Prefs;
   focusRequest: ActiveBuffer | null;
+  channelList: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] } | null;
 }
 
 export const bufKey = (networkId: string, target: string) => `${networkId}\n${target.toLowerCase()}`;
@@ -93,6 +95,7 @@ let state: AppState = {
   sidebarOpen: false,
   prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true }),
   focusRequest: null,
+  channelList: null,
 };
 const listeners = new Set<() => void>();
 export const getState = () => state;
@@ -272,6 +275,9 @@ export function handleEvent(ev: ServerEvent) {
     case "settings_update":
       setState({ settings: ev.data });
       break;
+    case "channel_list":
+      setState({ channelList: ev.data });
+      break;
     case "error":
       toast("error", ev.data);
       break;
@@ -443,6 +449,10 @@ export async function sendText(networkId: string, target: string, text: string):
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
     return false;
   }
+}
+
+export function closeChannelList() {
+  setState({ channelList: null });
 }
 
 export function requestFocus(networkId: string, target: string) {
