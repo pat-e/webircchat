@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  Bot,
   ChevronDown,
   ChevronRight,
   Download,
@@ -136,9 +137,9 @@ export function Sidebar() {
   );
 }
 
-function BufferRow({ networkId, b, active, dim, onClose }: { networkId: string; b: BufferState; active: boolean; dim?: boolean; onClose?: () => void }) {
+function BufferRow({ networkId, b, active, dim, isBot, onClose }: { networkId: string; b: BufferState; active: boolean; dim?: boolean; isBot?: boolean; onClose?: () => void }) {
   const isStatus = b.target === STATUS;
-  const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : <UserIcon size={14} />;
+  const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : isBot ? <Bot size={14} className="text-emerald-400" /> : <UserIcon size={14} />;
   return (
     <div
       className={cx(
@@ -179,7 +180,10 @@ function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: (
   const active = useStore((s) => s.active);
   const view = useStore((s) => s.view);
   const hidden = useStore((s) => s.hidden);
+  const transfers = useStore((s) => s.transfers);
+  const offers = useStore((s) => s.offers);
   const [collapsed, setCollapsed] = useState(false);
+  const [botsCollapsed, setBotsCollapsed] = useState(false);
   const [joining, setJoining] = useState(false);
   const [chan, setChan] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -187,15 +191,24 @@ function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: (
   const connected = status === "connected";
   const isActive = (t: string) => view === "chat" && active?.networkId === n.id && active.target.toLowerCase() === t.toLowerCase();
 
-  const { statusBuf, channels, queries } = useMemo(() => {
+  const botNicks = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of transfers) if (t.networkId === n.id && t.bot) s.add(t.bot.toLowerCase());
+    for (const o of offers) if (o.networkId === n.id && o.bot) s.add(o.bot.toLowerCase());
+    return s;
+  }, [transfers, offers, n.id]);
+
+  const { statusBuf, channels, queries, botQueries } = useMemo(() => {
     const bufs = ns?.buffers ?? [];
     const sorted = bufs.slice().sort((a, b) => a.target.localeCompare(b.target, undefined, { sensitivity: "base" }));
+    const visibleQueries = sorted.filter((b) => b.target !== STATUS && !isChannel(b.target) && !hidden[bufKey(n.id, b.target)]);
     return {
       statusBuf: bufs.find((b) => b.target === STATUS) ?? { target: STATUS, topic: "", users: [], unread: 0, mentions: 0, joined: false },
       channels: sorted.filter((b) => isChannel(b.target) && (b.joined || !connected)),
-      queries: sorted.filter((b) => b.target !== STATUS && !isChannel(b.target) && !hidden[bufKey(n.id, b.target)]),
+      queries: visibleQueries.filter((b) => !botNicks.has(b.target.toLowerCase())),
+      botQueries: visibleQueries.filter((b) => botNicks.has(b.target.toLowerCase())),
     };
-  }, [ns, connected, hidden, n.id]);
+  }, [ns, connected, hidden, n.id, botNicks]);
 
   const totals = useMemo(() => (ns?.buffers ?? []).reduce((a, b) => ({ u: a.u + b.unread, m: a.m + b.mentions }), { u: 0, m: 0 }), [ns]);
 
@@ -254,6 +267,24 @@ function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: (
           {queries.map((b) => (
             <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} onClose={() => closeQuery(n.id, b.target)} />
           ))}
+          {botQueries.length > 0 && (
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => setBotsCollapsed((c) => !c)}
+                className="flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300"
+              >
+                {botsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                <Bot size={12} className="text-emerald-400/80" />
+                <span>XDCC Bots</span>
+                <span className="ml-auto text-[10px] font-normal text-zinc-600">{botQueries.length}</span>
+              </button>
+              {!botsCollapsed &&
+                botQueries.map((b) => (
+                  <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} isBot onClose={() => closeQuery(n.id, b.target)} />
+                ))}
+            </div>
+          )}
           {joining && connected && (
             <form
               className="py-1 pl-6 pr-1.5"
