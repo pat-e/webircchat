@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
@@ -153,6 +153,16 @@ export function ChatView() {
               </button>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {chan && (
+                <button
+                  className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.hideAnnounces ? "text-amber-400" : "text-zinc-400")}
+                  onClick={() => setPrefs({ hideAnnounces: !prefs.hideAnnounces })}
+                  title={prefs.hideAnnounces ? "Show XDCC bot announces (still indexed for Search)" : "Hide XDCC bot announce spam (still indexed for Search)"}
+                  aria-label="Toggle XDCC announce filter"
+                >
+                  <Filter size={16} />
+                </button>
+              )}
               <button className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.showEvents ? "text-zinc-400" : "text-amber-400")} onClick={() => setPrefs({ showEvents: !prefs.showEvents })} title={prefs.showEvents ? "Hide joins/parts/quits" : "Show joins/parts/quits"} aria-label="Toggle join/part events">
                 {prefs.showEvents ? <Eye size={16} /> : <EyeOff size={16} />}
               </button>

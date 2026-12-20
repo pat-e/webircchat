@@ -26,6 +26,7 @@ export interface Toast {
 export interface Prefs {
   monospace: boolean;
   showEvents: boolean;
+  hideAnnounces: boolean;
   userListOpen: boolean;
 }
 interface HistoryState {
@@ -90,7 +91,7 @@ let state: AppState = {
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
   toasts: [],
   sidebarOpen: false,
-  prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, userListOpen: true }),
+  prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true }),
   focusRequest: null,
 };
 const listeners = new Set<() => void>();

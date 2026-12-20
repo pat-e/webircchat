@@ -1,20 +1,32 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, History, Loader2 } from "lucide-react";
 import type { Message } from "@webircchat/shared";
-import { dayKey } from "../lib/format";
+import { dayKey, isChannel } from "../lib/format";
 import { bufKey, loadHistory, useStore } from "../lib/store";
 import { MessageRow } from "./MessageRow";
 
 const EMPTY: Message[] = [];
 const EVENT_TYPES = new Set(["join", "part", "quit", "nick"]);
+const ANNOUNCE_RE = /\b(?:total offered:|to request a file,? type|packs offered|xdcc\s+(?:send|list|info)|bandwidth usage:|slots open)\b/i;
+const isXdccAnnounce = (m: Message) =>
+  (m.type === "privmsg" || m.type === "notice") &&
+  (m.detectedPacks.length > 0 || ANNOUNCE_RE.test(m.text.replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")));
 
 export function MessageLog({ networkId, target, ownNick }: { networkId: string; target: string; ownNick: string }) {
   const key = bufKey(networkId, target);
   const all = useStore((s) => s.messages[key]) ?? EMPTY;
   const hist = useStore((s) => s.history[key]);
   const showEvents = useStore((s) => s.prefs.showEvents);
+  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
   const mono = useStore((s) => s.prefs.monospace);
-  const msgs = useMemo(() => (showEvents ? all : all.filter((m) => !EVENT_TYPES.has(m.type))), [all, showEvents]);
+  const chan = isChannel(target);
+  const msgs = useMemo(
+    () =>
+      all.filter(
+        (m) => (showEvents || !EVENT_TYPES.has(m.type)) && (!chan || !hideAnnounces || !isXdccAnnounce(m)),
+      ),
+    [all, showEvents, hideAnnounces, chan],
+  );
 
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
