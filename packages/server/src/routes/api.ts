@@ -159,10 +159,9 @@ export function api(
     const p = z
       .object({
         q: z.string().trim().min(1),
-        source: z.enum(["all", "local", "nibl", "sunxdcc"]).default("all"),
       })
       .parse(r.query);
-    return search.search(p.q, p.source);
+    return search.search(p.q);
   });
   app.get("/settings", async () => db.settings);
   app.route({

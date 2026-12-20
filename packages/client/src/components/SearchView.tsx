@@ -1,38 +1,26 @@
 import { useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, Download, Loader2, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Download, Loader2, Search } from "lucide-react";
 import type { SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatBytes, parseSizeText } from "../lib/format";
 import { errText, getState, toast } from "../lib/store";
-import { Badge, Btn, cx, Empty, inputCls, PageHeader } from "./ui";
-
-type Source = "all" | "nibl" | "sunxdcc" | "local";
-const SOURCES: { id: Source; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "nibl", label: "NIBL" },
-  { id: "sunxdcc", label: "SunXDCC" },
-  { id: "local", label: "Joined Channels" },
-];
-const sourceTone = { nibl: "indigo", sunxdcc: "amber", local: "emerald" } as const;
-const sourceLabel = { nibl: "NIBL", sunxdcc: "SunXDCC", local: "Joined" } as const;
+import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 type SortKey = "filename" | "size" | "bot" | "packNumber";
-const keyOf = (r: SearchResult) => `${r.source}|${r.host}|${r.channel}|${r.bot}|${r.packNumber}`;
+const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumber}`;
 const sizeOf = (r: SearchResult) => r.sizeBytes ?? parseSizeText(r.size);
 
 export function SearchView() {
   const [q, setQ] = useState("");
-  const [source, setSource] = useState<Source>("all");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [queued, setQueued] = useState<Record<string, true>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
 
-  const run = async (src = source) => {
+  const run = async () => {
     const term = q.trim();
     if (!term) return;
     abort.current?.abort();
@@ -40,9 +28,8 @@ export function SearchView() {
     setLoading(true);
     setError("");
     try {
-      const r = await api.search(term, src, ac.signal);
+      const r = await api.search(term, "local", ac.signal);
       setResults(r.results);
-      setWarnings(r.warnings);
     } catch (e) {
       if (ac.signal.aborted) return;
       setResults(null);
@@ -95,7 +82,7 @@ export function SearchView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="XDCC Search" icon={<Search size={18} />} subtitle="Search NIBL, SunXDCC and packs seen in your joined channels" />
+      <PageHeader title="Channel Pack Search" icon={<Search size={18} />} subtitle="Search XDCC packs announced in your joined channels" />
       <div className="border-b border-zinc-800 bg-zinc-950 p-3 sm:px-5">
         <form
           className="flex gap-2"
@@ -106,42 +93,19 @@ export function SearchView() {
         >
           <div className="relative flex-1">
             <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search packs, e.g. “ubuntu 24.04 iso”" className={cx(inputCls, "!py-2 pl-9")} />
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search packs seen in joined channels…" className={cx(inputCls, "!py-2 pl-9")} />
           </div>
           <Btn kind="primary" type="submit" disabled={loading || !q.trim()}>
             {loading ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />} Search
           </Btn>
         </form>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {SOURCES.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => {
-                setSource(s.id);
-                if (q.trim() && results) void run(s.id);
-              }}
-              className={cx("rounded-full border px-3 py-1 text-xs font-medium", source === s.id ? "border-indigo-500 bg-indigo-500/20 text-indigo-200" : "border-zinc-700 text-zinc-400 hover:bg-zinc-800")}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {warnings.length > 0 && (
-          <div className="m-3 space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200 sm:mx-5">
-            {warnings.map((w, i) => (
-              <div key={i} className="flex items-start gap-2">
-                <AlertTriangle size={14} className="mt-0.5 shrink-0" /> <span className="break-all">{w}</span>
-              </div>
-            ))}
-          </div>
-        )}
         {error && <div className="m-3 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300 sm:mx-5">{error}</div>}
         {loading && !results && <Empty icon={<Loader2 size={32} className="animate-spin" />} title="Searching…" />}
-        {!loading && !results && !error && <Empty icon={<Search size={36} />} title="Find packs">Type a name above. Queueing a result connects to its network and joins its channel automatically.</Empty>}
-        {sorted && sorted.length === 0 && !loading && <Empty icon={<Search size={36} />} title="No results">Try different keywords or another source.</Empty>}
+        {!loading && !results && !error && <Empty icon={<Search size={36} />} title="Find packs">Search pack announcements captured from your joined IRC channels. For external search engines, paste their links into Downloads → Smart Paste.</Empty>}
+        {sorted && sorted.length === 0 && !loading && <Empty icon={<Search size={36} />} title="No results">No matching packs have been seen in your joined channels yet.</Empty>}
         {sorted && sorted.length > 0 && (
           <table className="w-full min-w-[40rem] border-collapse text-sm">
             <thead className="sticky top-0 z-10 bg-zinc-950 text-xs uppercase tracking-wide text-zinc-500">
@@ -151,7 +115,6 @@ export function SearchView() {
                 <SortHead k="bot">Bot</SortHead>
                 <SortHead k="packNumber">Pack</SortHead>
                 <th className="hidden px-3 py-2 text-left font-medium md:table-cell">Network / Channel</th>
-                <th className="px-3 py-2 text-left font-medium">Source</th>
                 <th className="px-3 py-2 sm:pr-5" />
               </tr>
             </thead>
@@ -171,9 +134,6 @@ export function SearchView() {
                     <td className="hidden px-3 py-2 text-zinc-400 md:table-cell">
                       <div className="truncate">{r.host}</div>
                       <div className="truncate text-xs text-zinc-500">{r.channel}</div>
-                    </td>
-                    <td className="px-3 py-2">
-                      <Badge tone={sourceTone[r.source]}>{sourceLabel[r.source]}</Badge>
                     </td>
                     <td className="px-3 py-2 text-right sm:pr-5">
                       <Btn kind={queued[k] ? "outline" : "primary"} className="!px-2.5 !py-1" disabled={busy === k} onClick={() => void queue(r)}>

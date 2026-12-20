@@ -122,7 +122,7 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
 
   for (const [tab, expected] of [
     ["Downloads", "Quick import"],
-    ["XDCC Search", "Find packs"],
+    ["Search", "Find packs"],
     ["Settings", "Max concurrent downloads"],
   ] as const) {
     const nav = [...host.querySelectorAll("nav button")].find((b) => b.textContent?.includes(tab))!;

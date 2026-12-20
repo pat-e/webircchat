@@ -59,7 +59,7 @@ export function Sidebar() {
   const tabs: { id: View; label: string; icon: JSX.Element; badge?: number }[] = [
     { id: "chat", label: "Chat", icon: <MessageSquare size={16} /> },
     { id: "downloads", label: "Downloads", icon: <Download size={16} />, badge: busy },
-    { id: "search", label: "XDCC Search", icon: <Search size={16} /> },
+    { id: "search", label: "Search", icon: <Search size={16} /> },
     { id: "settings", label: "Settings", icon: <SettingsIcon size={16} /> },
   ];
 

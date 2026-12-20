@@ -282,23 +282,3 @@ it("retries timed out requests up to the configured count", async () => {
   expect(irc.say).toHaveBeenCalledTimes(2);
   expect(t.status).toBe("failed");
 });
-it("retains NIBL results when SunXDCC rate limits and caches bots", async () => {
-  const opts = await temp();
-  const app = await buildServer({ ...opts, basePath: "", password: "" });
-  cleanup.push(() => app.close());
-  const mock = vi.fn(async (url: string) =>
-    url.endsWith("bots")
-      ? Response.json({ content: [{ id: 1, name: "Bot" }] })
-      : url.includes("sunxdcc")
-        ? new Response(null, { status: 429 })
-        : Response.json({ content: [{ botId: 1, number: 4, name: "test" }] }),
-  );
-  vi.stubGlobal("fetch", mock);
-  cleanup.push(() => vi.unstubAllGlobals());
-  for (let i = 0; i < 2; i++) {
-    const response = (await app.inject("/api/xdcc/search?q=test")).json();
-    expect(response.results[0].bot).toBe("Bot");
-    expect(response.warnings[0]).toContain("429");
-  }
-  expect(mock).toHaveBeenCalledTimes(5);
-});

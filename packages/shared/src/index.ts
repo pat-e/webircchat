@@ -124,7 +124,7 @@ export interface PendingDccOffer {
   expiresAt: number;
 }
 export interface SearchResult extends Pack {
-  source: "local" | "nibl" | "sunxdcc";
+  source: "local";
   host: string;
   networkId?: string;
   channel: string;
