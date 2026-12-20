@@ -57,8 +57,21 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
     .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")
     .trim();
   const m = clean.match(
-    /^\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$/i,
+    /^[^\w#\[/]*\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$/i,
   );
   if (m) return [{ bot, packNumber: +m[1], size: m[2], filename: m[3] }];
-  return parseSmartPaste(clean, bot).requests;
+  const reqs = parseSmartPaste(clean, bot).requests;
+  if (reqs.length === 1) {
+    const sizeMatch = clean.match(/[\[(]\s*([\d.]+\s*[KMGT]i?B?)\s*[\])]/i);
+    const beforeCmd = clean
+      .replace(/(?:\/msg\s+[^\s]+\s+)?xdcc\s+(?:send|batch)\s+#?\d+.*$/i, "")
+      .replace(/^\s*(?:\[(?:NEW|PACK|XDCC)\]|New Pack:)\s*/i, "")
+      .replace(/\s*(?:::|--|\||-)\s*$/, "")
+      .replace(/[\[(]\s*[\d.]+\s*[KMGT]i?B?\s*[\])]\s*$/i, "")
+      .trim();
+    if (beforeCmd.length >= 3) {
+      return [{ ...reqs[0], size: sizeMatch?.[1], filename: beforeCmd }];
+    }
+  }
+  return reqs;
 }

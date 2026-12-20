@@ -157,10 +157,11 @@ export class DB {
     return { ...m, id };
   }
   search(q: string) {
+    const like = "%" + q + "%";
     return this.sql
       .prepare(
-        "SELECT 'local' source,host,networkId,channel,bot,packNumber,filename,sizeText size,sizeBytes FROM channel_packs JOIN networks ON networks.id=networkId WHERE filename LIKE ? ORDER BY updatedAt DESC LIMIT 500",
+        "SELECT 'local' source,host,networkId,channel,bot,packNumber,filename,sizeText size,sizeBytes FROM channel_packs JOIN networks ON networks.id=networkId WHERE filename LIKE ? OR bot LIKE ? ORDER BY updatedAt DESC LIMIT 500",
       )
-      .all("%" + q + "%") as SearchResult[];
+      .all(like, like) as SearchResult[];
   }
 }

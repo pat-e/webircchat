@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Download, Loader2, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, Download, Loader2, RefreshCw, Search, X } from "lucide-react";
 import type { SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatBytes, parseSizeText } from "../lib/format";
-import { errText, getState, toast } from "../lib/store";
+import { errText, getState, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 type SortKey = "filename" | "size" | "bot" | "packNumber";
@@ -11,7 +11,10 @@ const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumb
 const sizeOf = (r: SearchResult) => r.sizeBytes ?? parseSizeText(r.size);
 
 export function SearchView() {
+  const view = useStore((s) => s.view);
   const [q, setQ] = useState("");
+  const [botFilter, setBotFilter] = useState("");
+  const [chanFilter, setChanFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [error, setError] = useState("");
@@ -20,16 +23,14 @@ export function SearchView() {
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
 
-  const run = async () => {
-    const term = q.trim();
-    if (!term) return;
+  const run = useCallback(async (term: string) => {
     abort.current?.abort();
     const ac = (abort.current = new AbortController());
     setLoading(true);
     setError("");
     try {
-      const r = await api.search(term, "local", ac.signal);
-      setResults(r.results);
+      const r = await api.search(term.trim(), "local", ac.signal);
+      setResults(Array.isArray(r?.results) ? r.results : []);
     } catch (e) {
       if (ac.signal.aborted) return;
       setResults(null);
@@ -37,16 +38,29 @@ export function SearchView() {
     } finally {
       if (abort.current === ac) setLoading(false);
     }
-  };
+  }, []);
+
+  // Auto-load captured packs whenever the user opens the Search / Pack Browser tab.
+  useEffect(() => {
+    if (view === "search") void run(q);
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const bots = useMemo(() => [...new Set((results ?? []).map((r) => r.bot).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results]);
+  const channels = useMemo(() => [...new Set((results ?? []).map((r) => r.channel).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results]);
+
+  const filtered = useMemo(() => {
+    if (!results) return null;
+    return results.filter((r) => (!botFilter || r.bot === botFilter) && (!chanFilter || r.channel === chanFilter));
+  }, [results, botFilter, chanFilter]);
 
   const sorted = useMemo(() => {
-    if (!results || !sort) return results;
+    if (!filtered || !sort) return filtered;
     const { key, dir } = sort;
-    return results.slice().sort((a, b) => {
+    return filtered.slice().sort((a, b) => {
       const v = key === "size" ? sizeOf(a) - sizeOf(b) : key === "packNumber" ? a.packNumber - b.packNumber : String(a[key] ?? "").localeCompare(String(b[key] ?? ""), undefined, { sensitivity: "base", numeric: true });
       return v * dir;
     });
-  }, [results, sort]);
+  }, [filtered, sort]);
 
   const toggleSort = (key: SortKey) => setSort((s) => (s?.key === key ? (s.dir === 1 ? { key, dir: -1 } : null) : { key, dir: 1 }));
 
@@ -57,8 +71,6 @@ export function SearchView() {
       const nets = getState().networks;
       const net = (r.networkId && nets.find((n) => n.id === r.networkId)) || nets.find((n) => n.host.toLowerCase() === r.host.toLowerCase());
       const cmd = `xdcc send #${r.packNumber}`;
-      // The import endpoint connects / joins automatically. Reuse a saved network
-      // for the same host; otherwise let the server create one from an ircs:// URL.
       const out = net
         ? await api.importPaste({ text: cmd, networkId: net.id, channel: r.channel || undefined, bot: r.bot })
         : await api.importPaste({ text: `${r.channel ? `ircs://${r.host}/${encodeURIComponent(r.channel)}` : `ircs://${r.host}`}\n${cmd}`, bot: r.bot });
@@ -82,20 +94,63 @@ export function SearchView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="Channel Pack Search" icon={<Search size={18} />} subtitle="Search XDCC packs announced in your joined channels" />
+      <PageHeader
+        title="Pack Browser & Search"
+        icon={<Search size={18} />}
+        subtitle="Browse and search XDCC packs announced in your joined channels"
+        actions={
+          <Btn kind="outline" onClick={() => void run(q)} disabled={loading}>
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
+          </Btn>
+        }
+      />
       <div className="border-b border-zinc-800 bg-zinc-950 p-3 sm:px-5">
         <form
-          className="flex gap-2"
+          className="flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void run();
+            void run(q);
           }}
         >
-          <div className="relative flex-1">
+          <div className="relative min-w-[14rem] flex-1">
             <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search packs seen in joined channels…" className={cx(inputCls, "!py-2 pl-9")} />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Filter by filename or bot (leave blank to browse all)…"
+              className={cx(inputCls, "!py-2 pl-9 pr-8")}
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQ("");
+                  void run("");
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                aria-label="Clear search"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
-          <Btn kind="primary" type="submit" disabled={loading || !q.trim()}>
+          {channels.length > 1 && (
+            <select className={cx(inputCls, "!w-auto !py-2")} value={chanFilter} onChange={(e) => setChanFilter(e.target.value)} aria-label="Filter by channel">
+              <option value="">All channels</option>
+              {channels.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          )}
+          {bots.length > 0 && (
+            <select className={cx(inputCls, "!w-auto !py-2")} value={botFilter} onChange={(e) => setBotFilter(e.target.value)} aria-label="Filter by bot">
+              <option value="">All bots ({bots.length})</option>
+              {bots.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          )}
+          <Btn kind="primary" type="submit" disabled={loading}>
             {loading ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />} Search
           </Btn>
         </form>
@@ -103,9 +158,14 @@ export function SearchView() {
 
       <div className="min-h-0 flex-1 overflow-auto">
         {error && <div className="m-3 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300 sm:mx-5">{error}</div>}
-        {loading && !results && <Empty icon={<Loader2 size={32} className="animate-spin" />} title="Searching…" />}
-        {!loading && !results && !error && <Empty icon={<Search size={36} />} title="Find packs">Search pack announcements captured from your joined IRC channels. For external search engines, paste their links into Downloads → Smart Paste.</Empty>}
-        {sorted && sorted.length === 0 && !loading && <Empty icon={<Search size={36} />} title="No results">No matching packs have been seen in your joined channels yet.</Empty>}
+        {loading && !results && <Empty icon={<Loader2 size={32} className="animate-spin" />} title="Loading packs…" />}
+        {sorted && sorted.length === 0 && !loading && (
+          <Empty icon={<Search size={36} />} title="Find packs">
+            {q.trim() || botFilter || chanFilter
+              ? "No matching packs found. Clear the filter to browse all captured packs."
+              : "No packs have been announced in your joined channels yet. As bots announce packs in IRC, they will appear here automatically."}
+          </Empty>
+        )}
         {sorted && sorted.length > 0 && (
           <table className="w-full min-w-[40rem] border-collapse text-sm">
             <thead className="sticky top-0 z-10 bg-zinc-950 text-xs uppercase tracking-wide text-zinc-500">
@@ -148,7 +208,12 @@ export function SearchView() {
           </table>
         )}
       </div>
-      {sorted && sorted.length > 0 && <div className="border-t border-zinc-800 bg-zinc-950 px-5 py-1.5 text-xs text-zinc-500">{sorted.length} result{sorted.length === 1 ? "" : "s"}</div>}
+      {sorted && sorted.length > 0 && (
+        <div className="border-t border-zinc-800 bg-zinc-950 px-5 py-1.5 text-xs text-zinc-500">
+          {sorted.length} pack{sorted.length === 1 ? "" : "s"}
+          {results && sorted.length !== results.length ? ` (filtered from ${results.length})` : ""}
+        </div>
+      )}
     </div>
   );
 }

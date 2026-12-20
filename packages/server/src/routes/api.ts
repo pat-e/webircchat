@@ -158,7 +158,7 @@ export function api(
   app.get("/xdcc/search", async (r) => {
     const p = z
       .object({
-        q: z.string().trim().min(1),
+        q: z.string().trim().default(""),
       })
       .parse(r.query);
     return search.search(p.q);
