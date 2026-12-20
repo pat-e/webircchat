@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Hash, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
+import { parseSmartPaste } from "@webircchat/shared";
+import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { closeQuery, markRead, sendText, setSidebarOpen, setPrefs, STATUS, useStore } from "../lib/store";
+import { closeQuery, errText, markRead, sendText, setSidebarOpen, setPrefs, STATUS, toast, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
 import { MessageLog } from "./MessageLog";
 import { NetworkModal } from "./NetworkModal";
 import { UserList } from "./UserList";
-import { Btn, cx } from "./ui";
+import { Btn, cx, inputCls } from "./ui";
 
 export function ChatView() {
   const active = useStore((s) => s.active);
@@ -18,6 +20,8 @@ export function ChatView() {
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [quickLink, setQuickLink] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
   const inChat = useStore((s) => s.view === "chat");
 
   const buf = ns?.buffers.find((b) => b.target.toLowerCase() === active?.target.toLowerCase());
@@ -37,6 +41,47 @@ export function ChatView() {
     setUsersDrawer(false);
   }, [networkId, target]);
 
+  const connectFromLink = async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const normalized = /^ircs?:\/\//i.test(trimmed) ? trimmed : `irc://${trimmed}`;
+    const { urls, requests } = parseSmartPaste(normalized);
+    if (!urls.length) {
+      toast("error", "Paste a valid link like irc://irc.rizon.net/nibl");
+      return;
+    }
+    const u = urls[0];
+    setQuickBusy(true);
+    try {
+      const existing = networks.find((n) => n.host.toLowerCase() === u.host.toLowerCase());
+      if (existing) {
+        await api.connect(existing.id);
+        for (const ch of u.channels) await api.send(existing.id, STATUS, `/join ${ch}`).catch(() => {});
+        toast("success", `Connected to ${existing.name}${u.channels.length ? ` (${u.channels.join(", ")})` : ""}`);
+      } else {
+        const created = await api.createNetwork({
+          name: u.host.replace(/^irc\./i, ""),
+          host: u.host,
+          port: u.port,
+          tls: u.tls,
+          rejectUnauthorized: true,
+          autoJoin: u.channels,
+          autoConnect: true,
+        });
+        toast("success", `Added ${created.name}${u.channels.length ? ` (${u.channels.join(", ")})` : ""}`);
+      }
+      if (requests.length) {
+        await api.importPaste({ text: trimmed });
+        toast("success", `Queued ${requests.length} XDCC pack${requests.length === 1 ? "" : "s"}`);
+      }
+      setQuickLink("");
+    } catch (e) {
+      toast("error", errText(e));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
   if (!active || !net) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -50,6 +95,32 @@ export function ChatView() {
           <Btn kind="primary" onClick={() => setAdding(true)}>
             <Plus size={16} /> Add network
           </Btn>
+          <div className="mt-2 flex w-full max-w-md flex-col gap-2">
+            <div className="flex items-center gap-3 text-xs text-zinc-500">
+              <span className="h-px flex-1 bg-zinc-800" />
+              <span>or paste an irc:// link</span>
+              <span className="h-px flex-1 bg-zinc-800" />
+            </div>
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void connectFromLink(quickLink);
+              }}
+            >
+              <input
+                className={inputCls}
+                value={quickLink}
+                onChange={(e) => setQuickLink(e.target.value)}
+                placeholder="irc://irc.rizon.net/nibl"
+                aria-label="Quick connect via irc:// link"
+                disabled={quickBusy}
+              />
+              <Btn kind="outline" type="submit" disabled={quickBusy || !quickLink.trim()}>
+                <Link2 size={15} /> {quickBusy ? "Connecting…" : "Connect"}
+              </Btn>
+            </form>
+          </div>
         </div>
         {adding && <NetworkModal onClose={() => setAdding(false)} />}
       </div>

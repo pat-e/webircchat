@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { PublicNetwork } from "@webircchat/shared";
+import { parseSmartPaste, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
 import { errText, toast } from "../lib/store";
 import { Btn, Check, Field, inputCls, Modal } from "./ui";
@@ -36,6 +36,22 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
   const [autoConnect, setAutoConnect] = useState(network?.autoConnect ?? true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [ircLink, setIrcLink] = useState("");
+
+  const applyIrcLink = (raw: string) => {
+    setIrcLink(raw);
+    const { urls } = parseSmartPaste(raw);
+    if (!urls.length) return;
+    const u = urls[0];
+    const matchedPreset = PRESETS.find((p) => p.host.toLowerCase() === u.host.toLowerCase());
+    setPreset(matchedPreset ? matchedPreset.id : "custom");
+    setName(matchedPreset ? matchedPreset.name : u.host.replace(/^irc\./i, ""));
+    setHost(u.host);
+    setPort(String(u.port));
+    setTls(u.tls);
+    setPortTouched(true);
+    if (u.channels.length) setAutoJoin(u.channels.join("\n"));
+  };
 
   const applyPreset = (id: string) => {
     setPreset(id);
@@ -115,16 +131,27 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
         }}
       >
         {!editing && (
-          <Field label="Preset" className="sm:col-span-2">
-            <select className={inputCls} value={preset} onChange={(e) => applyPreset(e.target.value)}>
-              {PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                  {p.host ? ` — ${p.host}:${p.port}` : ""}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <>
+            <Field label="Paste irc:// link (optional)" hint="Auto-fills host, port, TLS, and channels from links like irc://irc.rizon.net/nibl" className="sm:col-span-2">
+              <input
+                className={inputCls}
+                value={ircLink}
+                onChange={(e) => applyIrcLink(e.target.value)}
+                placeholder="irc://irc.rizon.net/nibl"
+                autoCapitalize="off"
+              />
+            </Field>
+            <Field label="Preset" className="sm:col-span-2">
+              <select className={inputCls} value={preset} onChange={(e) => applyPreset(e.target.value)}>
+                {PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.host ? ` — ${p.host}:${p.port}` : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </>
         )}
         <Field label="Name">
           <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="My network" />
