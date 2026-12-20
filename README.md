@@ -1,6 +1,9 @@
-# webircchat
+# webircchat (Beta)
 
-The repository contains the shared TypeScript protocol and parser, a Fastify IRC and XDCC server, and a React 18 + Vite + Tailwind web client (`packages/client`).
+> [!WARNING]
+> **Early Beta:** This project is under active development and has not been exhaustively tested across all IRC networks, bots, or edge cases. Back up `/config` before upgrading.
+
+Self-hosted single-user Web IRC client and managed XDCC download manager, built for Docker and [`sbox-pack`](https://github.com/pat-e/sbox-pack). The repository contains the shared TypeScript protocol and parser, a Fastify IRC and XDCC server, and a React 18 + Vite + Tailwind web client (`packages/client`).
 
 ## Quickstart with Docker Compose
 
@@ -63,8 +66,8 @@ All paths below are relative to `BASE_PATH/api`. IDs are strings, message IDs ar
 | GET /xdcc/offers                          | Pending unsolicited offers                                                                                                                                             |
 | POST /xdcc/offers/:id/accept or /reject   | Enqueue or discard an offer                                                                                                                                            |
 | POST /xdcc/parse or /xdcc/import          | `{text,bot?,networkId?,channel?}` returns parsed URLs and requests or queued transfers. Import connects all URLs and assigns requests to the selected or first network |
-| GET /xdcc/search                          | Query `q` and optional `source=all\|local\|nibl\|sunxdcc`. Returns `{results,warnings}`                                                                                |
+| GET /xdcc/search                          | Optional query `q` (blank browses recent packs). Filters by live channel presence and returns `{results,warnings,totalIndexed}`                                        |
 | GET, PATCH, PUT /settings                 | Read or merge settings                                                                                                                                                 |
 | GET /downloads/:id/file                   | Completed download by transfer ID                                                                                                                                      |
 
-Connect to `BASE_PATH/ws`. Server frames use `{type,data}` with an initial `init_state` snapshot. Updates include `network_state`, `channel_update`, `users_update`, `message`, `cleared`, `transfer_update`, `transfer_removed`, `pending_offer`, `offer_removed`, `settings_update` and `error`. Removal events carry an ID. Client frames use `{type:"send",networkId,target,text}` or `{type:"mark_read",networkId,target}`.
+Connect to `BASE_PATH/ws`. Server frames use `{type,data}` with an initial `init_state` snapshot. Updates include `network_state`, `channel_update`, `channel_list`, `users_update`, `message`, `cleared`, `transfer_update`, `transfer_removed`, `pending_offer`, `offer_removed`, `settings_update` and `error`. Removal events carry an ID. Client frames use `{type:"send",networkId,target,text}` or `{type:"mark_read",networkId,target}`.
