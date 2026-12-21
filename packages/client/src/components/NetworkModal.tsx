@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BUILTIN_NETWORK_PRESETS, parseSmartPaste, type NetworkPreset, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
-import { errText, getState, setView, toast, useStore } from "../lib/store";
+import { errText, getState, openBuffer, requestFocus, sendText, setView, STATUS, toast, useStore } from "../lib/store";
 import { Badge, Btn, Check, Field, inputCls, Modal } from "./ui";
 
 const custom: NetworkPreset = { id: "custom", name: "", host: "", port: 6697, tls: true };
@@ -76,26 +76,45 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ircLink, setIrcLink] = useState("");
+  const [linkedHost, setLinkedHost] = useState("");
+
+  const existingByHost = !editing ? byHost.get(hostKey(host)) : undefined;
+  const parsedChannels = splitList(autoJoin);
+  const joinOnExisting =
+    existingByHost && linkedHost === hostKey(host) && parsedChannels.length > 0
+      ? existingByHost
+      : undefined;
+  const joinLabel =
+    parsedChannels.length === 1
+      ? `Join ${parsedChannels[0]} on ${joinOnExisting?.name}`
+      : `Join ${parsedChannels.length} channels on ${joinOnExisting?.name}`;
 
   const applyIrcLink = (raw: string) => {
     setIrcLink(raw);
+    setErr("");
     const { urls } = parseSmartPaste(raw);
-    if (!urls.length) return;
+    if (!urls.length) {
+      setLinkedHost("");
+      return;
+    }
     const u = urls[0];
+    const existing = byHost.get(hostKey(u.host));
     const matches = presets.filter((p) => hostKey(p.host) === hostKey(u.host));
     const matchedPreset = matches.find((p) => p.port === u.port) ?? matches[0];
     setPreset(matchedPreset ? matchedPreset.id : "custom");
-    setName(matchedPreset ? matchedPreset.name : u.host.replace(/^irc\./i, ""));
+    setName(existing ? existing.name : matchedPreset ? matchedPreset.name : u.host.replace(/^irc\./i, ""));
     setHost(u.host);
-    setPort(String(u.port));
-    setTls(u.tls);
-    setReject(matchedPreset?.rejectUnauthorized ?? false);
+    setPort(String(existing ? existing.port : u.port));
+    setTls(existing ? existing.tls : u.tls);
+    setReject(existing ? existing.rejectUnauthorized : matchedPreset?.rejectUnauthorized ?? false);
     setPortTouched(true);
     setAutoJoin((u.channels.length ? u.channels : matchedPreset?.autoJoin ?? []).join("\n"));
+    setLinkedHost(u.channels.length ? hostKey(u.host) : "");
   };
 
   const applyPreset = (id: string) => {
     setPreset(id);
+    setLinkedHost("");
     const p = presets.find((x) => x.id === id) ?? custom;
     setName(p.name);
     setHost(p.host);
@@ -140,7 +159,54 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
     if (busy) return;
     if (multi) return saveSelected();
     const existing = !editing && existingNetwork(host);
-    if (existing) return setErr(`Already added as "${existing.name}" (${existing.host}). Edit or reconnect it from the sidebar instead.`);
+    if (existing) {
+      if (linkedHost === hostKey(host) && parsedChannels.length > 0) {
+        setErr("");
+        setBusy(true);
+        try {
+          const ns = netStates[existing.id];
+          const isConnected = ns?.status === "connected";
+          const joinedBuffers = ns?.buffers.filter((b) => b.joined) ?? [];
+          const toJoin = parsedChannels.filter(
+            (ch) => !joinedBuffers.some((b) => b.target.toLowerCase() === ch.toLowerCase()),
+          );
+          if (isConnected) {
+            if (toJoin.length) {
+              requestFocus(existing.id, toJoin[0]);
+              for (const ch of toJoin) {
+                await sendText(existing.id, STATUS, `/join ${ch}`);
+              }
+              toast("success", `Joining ${toJoin.join(", ")} on ${existing.name}`);
+            } else {
+              const first = joinedBuffers.find(
+                (b) => b.target.toLowerCase() === parsedChannels[0].toLowerCase(),
+              );
+              if (first) openBuffer(existing.id, first.target);
+              toast("info", `Already in ${parsedChannels.join(", ")} on ${existing.name}`);
+            }
+          } else {
+            const mergedAutoJoin = [...existing.autoJoin];
+            for (const ch of parsedChannels) {
+              if (!mergedAutoJoin.some((x) => x.toLowerCase() === ch.toLowerCase())) {
+                mergedAutoJoin.push(ch);
+              }
+            }
+            await api.updateNetwork(existing.id, { autoJoin: mergedAutoJoin });
+            await api.connect(existing.id);
+            requestFocus(existing.id, parsedChannels[0]);
+            toast("success", `Connecting to ${existing.name} to join ${parsedChannels.join(", ")}`);
+          }
+          setView("chat");
+          onClose();
+        } catch (e) {
+          setErr(errText(e));
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+      return setErr(`Already added as "${existing.name}" (${existing.host}). Edit or reconnect it from the sidebar instead.`);
+    }
     setErr("");
     const portNum = Number(port);
     if (!host.trim() || /\s/.test(host)) return setErr("Enter a valid host name.");
@@ -194,7 +260,9 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
           <Btn kind="primary" onClick={() => void save()} disabled={busy || (multi && !selected.size)}>
             {busy ? "Saving…" : editing ? "Save changes" : multi
               ? `${autoConnect ? "Connect" : "Add"} ${networkCount(selected.size)}`
-              : "Add network"}
+              : joinOnExisting
+                ? joinLabel
+                : "Add network"}
           </Btn>
         </>
       }
@@ -294,6 +362,14 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
                   autoCapitalize="off"
                 />
               </Field>
+              {joinOnExisting && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 sm:col-span-2">
+                  <span>
+                    <strong>Already on {joinOnExisting.name}</strong> ({joinOnExisting.host}) — clicking{" "}
+                    <strong>{joinLabel}</strong> will join directly on your existing connection instead of adding a duplicate server.
+                  </span>
+                </div>
+              )}
               <Field label="Preset" className="sm:col-span-2">
                 <select className={inputCls} value={preset} onChange={(e) => applyPreset(e.target.value)}>
                   {presets.map((p) => {
@@ -315,7 +391,7 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
           </Field>
           <div className="grid grid-cols-[1fr_6rem] gap-2">
             <Field label="Host">
-              <input className={inputCls} value={host} onChange={(e) => { setHost(e.target.value); setPreset("custom"); }} placeholder="irc.example.net" required />
+              <input className={inputCls} value={host} onChange={(e) => { setHost(e.target.value); setPreset("custom"); setLinkedHost(""); }} placeholder="irc.example.net" required />
             </Field>
             <Field label="Port">
               <input className={inputCls} inputMode="numeric" value={port} onChange={(e) => { setPort(e.target.value); setPortTouched(true); }} />

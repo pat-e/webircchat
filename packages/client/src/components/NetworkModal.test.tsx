@@ -158,3 +158,33 @@ it("supports Enable SASL and Use NickServ credentials in the network editor", as
     expect.objectContaining({ saslEnabled: true, saslUseNickServ: true }),
   );
 });
+
+it("joins the channel directly on an existing connected network when pasting an irc:// link", async () => {
+  setState({
+    networks: [existing],
+    netStates: {
+      [existing.id]: {
+        networkId: existing.id,
+        status: "connected",
+        nick: "me",
+        buffers: [{ target: "*status", topic: "", users: [], unread: 0, mentions: 0, joined: false }],
+      },
+    },
+  });
+  const sendSpy = vi.spyOn(api, "send").mockResolvedValue({ ok: true });
+  await open();
+
+  const linkInput = container.querySelector<HTMLInputElement>('[placeholder="irc://irc.rizon.net/nibl"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(linkInput, "irc://irc.rizon.net/nibl");
+    linkInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  expect(container.textContent).toContain("Already on Rizon");
+  expect(button("Join #nibl on Rizon")).toBeTruthy();
+  await click("Join #nibl on Rizon");
+
+  expect(api.createNetwork).not.toHaveBeenCalled();
+  expect(sendSpy).toHaveBeenCalledWith(existing.id, "*status", "/join #nibl");
+  expect(close).toHaveBeenCalledOnce();
+});
