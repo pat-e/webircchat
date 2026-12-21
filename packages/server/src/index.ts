@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { Push, State } from "@webircchat/shared";
 import { config, atom, line } from "./config";
 import { DB } from "./db";
+import { seedPresets } from "./presets";
 import { IrcManager } from "./irc/IrcManager";
 import { XdccQueueManager } from "./xdcc/XdccQueueManager";
 import { DccManager } from "./xdcc/DccManager";
@@ -19,6 +20,7 @@ export async function buildServer(
   const app = Fastify();
   const base = opts.basePath;
   const db = new DB(opts.configDir);
+  await seedPresets(opts.configDir);
   await app.register(websocket);
   const push: Push = (type, data) => {
     const json = JSON.stringify({ type, data });

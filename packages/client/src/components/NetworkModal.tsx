@@ -1,41 +1,45 @@
-import { useState } from "react";
-import { parseSmartPaste, type PublicNetwork } from "@webircchat/shared";
+import { useEffect, useState } from "react";
+import { BUILTIN_NETWORK_PRESETS, parseSmartPaste, type NetworkPreset, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
 import { errText, toast, useStore } from "../lib/store";
 import { Btn, Check, Field, inputCls, Modal } from "./ui";
 
-const PRESETS = [
-  { id: "rizon", label: "Rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true },
-  { id: "libera", label: "Libera.Chat", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true },
-  { id: "abandoned", label: "Abandoned-IRC", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true },
-  { id: "abjects", label: "Abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true },
-  { id: "arabaphenix", label: "ArabaPhenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6697, tls: true },
-  { id: "coreirc", label: "CoreIRC", name: "CoreIRC", host: "irc.coreirc.net", port: 6697, tls: true },
-  { id: "devilirc", label: "DevilIRC", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false },
-  { id: "ircfiles", label: "IRC-Files", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false },
-  { id: "irchighway", label: "IRCHighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true },
-  { id: "openjoke", label: "OpenJoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true },
-  { id: "pureirc", label: "PureIRC", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true },
-  { id: "relaxedirc", label: "RelaxedIRC", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true },
-  { id: "scenep2p", label: "SceneP2P", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true },
-  { id: "terrachat", label: "TerraChat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true },
-  { id: "undernet", label: "UnderNet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false },
-  { id: "williamgattone", label: "WilliamGattone", name: "WilliamGattone", host: "irc.williamgattone.it", port: 6697, tls: true },
-  { id: "custom", label: "Custom…", name: "", host: "", port: 6697, tls: true },
-];
+const custom: NetworkPreset = { id: "custom", name: "", host: "", port: 6697, tls: true };
 
 const splitList = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean).map((c) => (/^[#&+!]/.test(c) ? c : "#" + c));
 
-export function NetworkModal({ network, onClose }: { network?: PublicNetwork; onClose: () => void }) {
+type Props = { network?: PublicNetwork; onClose: () => void };
+
+export function NetworkModal(props: Props) {
+  const [presets, setPresets] = useState<NetworkPreset[]>();
+  useEffect(() => {
+    if (props.network) return;
+    let active = true;
+    api.presets().then((result) => {
+      if (!active) return;
+      setPresets(Array.isArray(result.presets) ? result.presets : BUILTIN_NETWORK_PRESETS);
+      if (result.warning) toast("error", result.warning);
+    }).catch(() => {
+      if (active) setPresets(BUILTIN_NETWORK_PRESETS);
+    });
+    return () => { active = false; };
+  }, [props.network]);
+
+  if (!props.network && !presets)
+    return <Modal title="Add network" onClose={props.onClose}>Loading presets…</Modal>;
+  return <NetworkForm {...props} presets={presets ?? []} />;
+}
+
+function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPreset[] }) {
   const editing = !!network;
   const settings = useStore((s) => s.settings);
-  const [preset, setPreset] = useState(editing ? "custom" : "rizon");
-  const init = network ?? PRESETS[0];
-  const [name, setName] = useState(network?.name ?? PRESETS[0].name);
+  const [preset, setPreset] = useState(network ? "custom" : presets[0]?.id ?? "custom");
+  const init = network ?? presets[0] ?? custom;
+  const [name, setName] = useState(init.name);
   const [host, setHost] = useState(init.host);
   const [port, setPort] = useState(String(init.port));
   const [portTouched, setPortTouched] = useState(editing);
-  const [tls, setTls] = useState(network?.tls ?? true);
+  const [tls, setTls] = useState(init.tls);
   const [reject, setReject] = useState(network?.rejectUnauthorized ?? true);
   const [nick, setNick] = useState(network?.nick ?? settings?.defaultNick ?? "");
   const [altNick, setAltNick] = useState(network?.altNick ?? settings?.defaultAltNick ?? "");
@@ -44,7 +48,7 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
   const [password, setPassword] = useState("");
   const [saslUser, setSaslUser] = useState(network?.saslUsername ?? "");
   const [saslPass, setSaslPass] = useState("");
-  const [autoJoin, setAutoJoin] = useState((network?.autoJoin ?? []).join("\n"));
+  const [autoJoin, setAutoJoin] = useState((init.autoJoin ?? []).join("\n"));
   const [perform, setPerform] = useState("");
   const [performTouched, setPerformTouched] = useState(false);
   const [autoConnect, setAutoConnect] = useState(network?.autoConnect ?? true);
@@ -57,26 +61,26 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
     const { urls } = parseSmartPaste(raw);
     if (!urls.length) return;
     const u = urls[0];
-    const matchedPreset = PRESETS.find((p) => p.host.toLowerCase() === u.host.toLowerCase());
+    const matches = presets.filter((p) => p.host.toLowerCase() === u.host.toLowerCase());
+    const matchedPreset = matches.find((p) => p.port === u.port) ?? matches[0];
     setPreset(matchedPreset ? matchedPreset.id : "custom");
     setName(matchedPreset ? matchedPreset.name : u.host.replace(/^irc\./i, ""));
     setHost(u.host);
     setPort(String(u.port));
     setTls(u.tls);
     setPortTouched(true);
-    if (u.channels.length) setAutoJoin(u.channels.join("\n"));
+    setAutoJoin((u.channels.length ? u.channels : matchedPreset?.autoJoin ?? []).join("\n"));
   };
 
   const applyPreset = (id: string) => {
     setPreset(id);
-    const p = PRESETS.find((x) => x.id === id)!;
-    if (id !== "custom") {
-      setName(p.name);
-      setHost(p.host);
-      setPort(String(p.port));
-      setTls(p.tls);
-      setPortTouched(false);
-    }
+    const p = presets.find((x) => x.id === id) ?? custom;
+    setName(p.name);
+    setHost(p.host);
+    setPort(String(p.port));
+    setTls(p.tls);
+    setPortTouched(false);
+    setAutoJoin((p.autoJoin ?? []).join("\n"));
   };
   const toggleTls = (v: boolean) => {
     setTls(v);
@@ -157,12 +161,12 @@ export function NetworkModal({ network, onClose }: { network?: PublicNetwork; on
             </Field>
             <Field label="Preset" className="sm:col-span-2">
               <select className={inputCls} value={preset} onChange={(e) => applyPreset(e.target.value)}>
-                {PRESETS.map((p) => (
+                {presets.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label}
-                    {p.host ? ` — ${p.host}:${p.port}` : ""}
+                    {p.name} — {p.host}:{p.port}
                   </option>
                 ))}
+                <option value="custom">Custom…</option>
               </select>
             </Field>
           </>

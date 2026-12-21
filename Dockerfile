@@ -14,6 +14,7 @@ WORKDIR /app
 RUN apk add --no-cache su-exec tini tzdata ca-certificates
 COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
+COPY presets.yml ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
 COPY packages/client/package.json packages/client/

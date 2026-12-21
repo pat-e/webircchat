@@ -39,6 +39,25 @@ If `AUTH_PASSWORD` is set:
 - All `/api/*` and `/ws` requests require either `Authorization: Bearer <password>`, HTTP Basic auth (any username, password = `AUTH_PASSWORD`), or `?token=<password>` on the WebSocket URL.
 - Avoid logging query strings in reverse-proxy access logs when using `?token=`.
 
+## Custom server presets (`presets.yml`)
+
+On first startup, `webircchat` copies the repo's [`presets.yml`](../presets.yml) into `${CONFIG_DIR}/presets.yml` (normally `/config/presets.yml`) if it doesn't already exist. Existing files are never overwritten, so you can pre-drop a custom `presets.yml` before first launch or edit it later without restarting the container (just reopen **Add network**).
+
+```yaml
+# Set to false to hide all built-in presets and show only your own (or Custom…)
+includeBuiltIn: true
+
+presets:
+  - name: My Private IRC
+    host: irc.example.org
+    port: 6697
+    tls: true
+    autoJoin: ["#welcome", "#chat"] # quote channels so YAML keeps the #
+```
+
+- **Custom Docker builds:** Edit `presets.yml` at the repository root before running `docker build` to bake your own defaults into the image.
+- **Runtime overrides:** Entries in `/config/presets.yml` merge with image/built-in presets (preferring runtime entries on matching `host` + `port`). Set `includeBuiltIn: false` to hide the shipped defaults completely.
+
 ## Passive / Reverse DCC
 
 Standard DCC `SEND` uses outbound TCP connections from your server to the bot and requires **no inbound ports**.

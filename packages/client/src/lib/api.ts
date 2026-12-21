@@ -1,6 +1,7 @@
 import type {
   Message,
   NetworkState,
+  NetworkPreset,
   PendingDccOffer,
   PublicNetwork,
   SearchResult,
@@ -173,6 +174,7 @@ export interface NetworkInput {
 const enc = encodeURIComponent;
 
 export const api = {
+  presets: () => request<{ presets: NetworkPreset[]; includeBuiltIn: boolean; configPath: string; warning?: string }>("GET", "/presets"),
   config: () => request<ServerConfig>("GET", "/config"),
   state: () => request<State>("GET", "/state"),
   createNetwork: (n: NetworkInput) => request<PublicNetwork>("POST", "/networks", n),

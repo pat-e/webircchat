@@ -7,6 +7,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | Method & path | Description |
 | --- | --- |
 | `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `configDir`, `historyLimit`, `authEnabled`). |
+| `GET /presets` | Active network presets merged from built-ins, image `presets.yml`, and `${CONFIG_DIR}/presets.yml` (`{ presets, includeBuiltIn, configPath, warning? }`). |
 | `GET /state` | Full initial snapshot: networks, live connection states, transfers, pending DCC offers, and settings. |
 | `GET /networks` | List configured networks (passwords and perform commands redacted). |
 | `POST /networks` | Create a network (only `host` is required; defaults inherit from Settings). |

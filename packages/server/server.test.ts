@@ -14,6 +14,7 @@ import {
 import { DB } from "./src/db";
 import { XdccQueueManager } from "./src/xdcc/XdccQueueManager";
 import { buildServer } from "./src/index";
+import { loadPresets, seedPresets } from "./src/presets";
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!();
@@ -281,4 +282,128 @@ it("retries timed out requests up to the configured count", async () => {
   }
   expect(irc.say).toHaveBeenCalledTimes(2);
   expect(t.status).toBe("failed");
+});
+
+it("seeds presets once and preserves runtime edits", async () => {
+  const { configDir } = await temp();
+  const file = path.join(configDir, "presets.yml");
+  await seedPresets(configDir);
+  expect(await fs.readFile(file, "utf8")).toBe(
+    await fs.readFile(path.resolve(__dirname, "../../presets.yml"), "utf8"),
+  );
+  await fs.writeFile(file, "# user edits");
+  await seedPresets(configDir);
+  expect(await fs.readFile(file, "utf8")).toBe("# user edits");
+});
+
+it("loads custom presets alone with TLS-dependent ports and channels", async () => {
+  const { configDir } = await temp();
+  await fs.writeFile(
+    path.join(configDir, "presets.yml"),
+    `
+includeBuiltIn: false
+presets:
+  - {name: A, host: a.example, autoJoin: ["#welcome"]}
+  - {name: B, host: b.example, tls: false}
+`,
+  );
+  const result = await loadPresets(
+    configDir,
+    path.join(configDir, "missing.yml"),
+  );
+  expect(result.presets).toMatchObject([
+    { name: "A", tls: true, port: 6697, autoJoin: ["#welcome"] },
+    { name: "B", tls: false, port: 6667 },
+  ]);
+});
+
+it("prefers runtime over image over built-ins by host and port", async () => {
+  const { configDir } = await temp();
+  const image = path.join(configDir, "image.yml");
+  await fs.writeFile(
+    image,
+    `
+includeBuiltIn: false
+presets:
+  - {name: Image, host: irc.rizon.net}
+  - {name: Alternate, host: irc.rizon.net, port: 7000}
+  - {name: ImageLibera, host: irc.libera.chat}
+`,
+  );
+  await fs.writeFile(
+    path.join(configDir, "presets.yml"),
+    `
+includeBuiltIn: true
+presets:
+  - {name: Runtime, host: IRC.RIZON.NET}
+`,
+  );
+  const result = await loadPresets(configDir, image);
+  expect(result.presets).toHaveLength(17);
+  expect(result.presets.slice(0, 3).map((p) => p.name)).toEqual([
+    "Runtime",
+    "Alternate",
+    "ImageLibera",
+  ]);
+  expect(result.presets[3].builtIn).toBe(true);
+});
+
+it("allows an intentionally empty preset list", async () => {
+  const { configDir } = await temp();
+  await fs.writeFile(
+    path.join(configDir, "presets.yml"),
+    "includeBuiltIn: false\npresets: []",
+  );
+  const result = await loadPresets(
+    configDir,
+    path.join(configDir, "missing.yml"),
+  );
+  expect(result.presets).toEqual([]);
+  expect(result.warning).toBeUndefined();
+});
+
+it("warns on malformed YAML and skips only invalid entries", async () => {
+  const { configDir } = await temp();
+  const file = path.join(configDir, "presets.yml");
+  const image = path.join(configDir, "missing.yml");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  await fs.writeFile(file, "presets: [");
+  const fallback = await loadPresets(configDir, image);
+  expect(fallback.warning).toContain("YAML");
+  expect(fallback.presets).toHaveLength(16);
+  await fs.writeFile(
+    file,
+    `
+includeBuiltIn: false
+presets:
+  - {name: Bad, host: bad.example, port: 65536}
+  - {name: Good, host: good.example}
+`,
+  );
+  const partial = await loadPresets(configDir, image);
+  expect(partial.warning).toContain("port");
+  expect(partial.presets).toMatchObject([{ name: "Good" }]);
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it("GET /api/presets reloads runtime edits under BASE_PATH", async () => {
+  const opts = await temp();
+  const app = await buildServer({ ...opts, basePath: "/irc", password: "" });
+  cleanup.push(() => app.close());
+  const file = path.join(opts.configDir, "presets.yml");
+  await fs.access(file);
+  for (const name of ["First", "Second"]) {
+    await fs.writeFile(
+      file,
+      `includeBuiltIn: false\npresets: [{name: ${name}, host: local.example}]`,
+    );
+    const response = await app.inject("/irc/api/presets");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      includeBuiltIn: false,
+      configPath: file,
+      presets: expect.arrayContaining([expect.objectContaining({ name })]),
+    });
+  }
 });

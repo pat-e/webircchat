@@ -8,8 +8,9 @@ import {
   type Push,
   type State,
 } from "@webircchat/shared";
-import { atom, line } from "../config";
+import { atom, config, line } from "../config";
 import type { DB } from "../db";
+import { loadPresets } from "../presets";
 import type { IrcManager } from "../irc/IrcManager";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
 import { XdccSearchService } from "../xdcc/XdccSearchService";
@@ -54,6 +55,9 @@ export function api(
     historyLimit: paths.history ?? 0,
     authEnabled: Boolean(paths.password),
   }));
+  app.get("/presets", async () =>
+    loadPresets(paths.configDir ?? config.configDir),
+  );
   app.get("/state", async () => state());
   app.get("/networks", async () => db.networks().map(redact));
   app.get("/networks/:id", async (r) => redact(db.network(id(r))));
