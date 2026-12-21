@@ -313,7 +313,10 @@ export class IrcManager {
       this.push("network_state", s);
     };
     s.identified = false;
-    const markIdentified = () => {
+    let awaitingVerification = false;
+    const markIdentified = (force = false) => {
+      if (awaitingVerification && !force) return;
+      awaitingVerification = false;
       this.alerts.resolveMatching(a => a.networkId === id && a.category === "nickserv", "Identified with NickServ");
       if (!s.identified) {
         s.identified = true;
@@ -360,6 +363,7 @@ export class IrcManager {
       this.clearNetworkPrunes(id);
       this.clearAutoJoins(id);
       s.identified = false;
+      awaitingVerification = false;
       for (const b of s.buffers) {
         b.joined = false;
         b.users = [];
@@ -558,6 +562,7 @@ export class IrcManager {
         if (type === "nick" && eq(e.nick, s.nick)) {
           s.nick = e.new_nick;
           s.identified = false;
+          awaitingVerification = false;
           status(s.status);
         }
         if (type === "quit" && !eq(e.nick, s.nick)) {
@@ -605,22 +610,31 @@ export class IrcManager {
                 title: "Wrong NickServ password", message: "NickServ authentication failed." });
             }
             if (
-              /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered|not confirmed|not (?:yet )?verified|to confirm (?:it|your)|to verify (?:it|your)|if not confirmed|confirmation code|verification code|emailed to you|check your email)\b/i.test(plain)
+              /\b(?:activation instructions|complete registration|not confirmed|not (?:yet )?verified|to confirm (?:it|your)|to verify (?:it|your)|if not confirmed|confirmation code|verification code|emailed to you|check your email)\b/i.test(plain)
             ) {
+              awaitingVerification = true;
               if (s.identified) {
                 s.identified = false;
                 status(s.status);
               }
             } else if (
-              (/\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|is now registered)\b/i.test(plain) ||
+              /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered)\b/i.test(plain)
+            ) {
+              awaitingVerification = false;
+              if (s.identified) {
+                s.identified = false;
+                status(s.status);
+              }
+            } else if (
+              /\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|(?:has (?:now )?been|is now|successfully) (?:confirmed|verified)|confirmation successful|thank you for verifying)\b/i.test(plain)
+            ) {
+              markIdentified(true);
+            } else if (
+              (/\bis now registered\b/i.test(plain) ||
                 /^nickname\s+\S+\s+(?:has been |is now )?registered\b/i.test(plain)) &&
               !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
             ) {
-              markIdentified();
-            } else if (
-              /\b(?:(?:has been|is now|successfully) (?:confirmed|verified)|confirmation successful)\b/i.test(plain)
-            ) {
-              markIdentified();
+              markIdentified(false);
             }
           }
           if (

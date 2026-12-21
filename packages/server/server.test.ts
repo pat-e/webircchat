@@ -1329,4 +1329,14 @@ it("does not stay identified when NickServ requires email confirmation after reg
 
   peer.write(":NickServ!services@irc NOTICE Me :Your email address has been confirmed.\r\n");
   await vi.waitFor(async () => expect(await identified()).toBe(true));
+
+  // Also handle Atheme/Libera.Chat order: activation instructions BEFORE "is now registered", then "has now been verified"
+  peer.write(
+    ":NickServ!services@irc NOTICE Me :An email containing nickname activation instructions has been sent to me@example.com.\r\n" +
+    ":NickServ!services@irc NOTICE Me :If you do not complete registration within one day, your nickname will expire.\r\n" +
+    ":NickServ!services@irc NOTICE Me :Me is now registered to me@example.com.\r\n",
+  );
+  await vi.waitFor(async () => expect(await identified()).toBe(false));
+  peer.write(":NickServ!services@irc NOTICE Me :Me has now been verified.\r\n");
+  await vi.waitFor(async () => expect(await identified()).toBe(true));
 });
