@@ -770,6 +770,7 @@ export class IrcManager {
       username: n.username,
       gecos: n.realname,
       password: n.password,
+      version: "webircchat 1.0 (https://github.com/pat-e/webircchat)",
       account:
         saslAccount && saslPassword
           ? { account: saslAccount, password: saslPassword }
