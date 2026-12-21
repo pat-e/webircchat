@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
-import type { PublicSettings, Settings } from "@webircchat/shared";
+import {
+  CTCP_VERSION_PRESETS,
+  DEFAULT_CTCP_VERSION,
+  type PublicSettings,
+  type Settings,
+} from "@webircchat/shared";
 import { api, BASE_PATH, type ServerConfig } from "../lib/api";
 import { errText, openFirstRun, resetAll, setPrefs, setState, toast, useStore } from "../lib/store";
 import { Btn, Card, Check, cx, Field, inputCls, Modal, PageHeader } from "./ui";
@@ -21,6 +26,7 @@ interface Draft {
   defaultAltNick: string;
   defaultUsername: string;
   defaultRealname: string;
+  ctcpVersion: string;
   defaultNickServEmail: string;
   defaultNickServPassword?: string;
   debugShowPasswords: boolean;
@@ -36,12 +42,13 @@ const toDraft = (s: PublicSettings): Draft => ({
   passiveDccEnabled: s.passiveDccEnabled,
   passivePortMin: String(s.passivePortMin),
   passivePortMax: String(s.passivePortMax),
-  publicIp: s.publicIp,
+  publicIp: s.publicIp ?? "",
   defaultNick: s.defaultNick ?? "",
   defaultAltNick: s.defaultAltNick ?? "",
   defaultUsername: s.defaultUsername ?? "",
   defaultRealname: s.defaultRealname ?? "WebIRC",
-  defaultNickServEmail: s.defaultNickServEmail,
+  ctcpVersion: s.ctcpVersion || DEFAULT_CTCP_VERSION,
+  defaultNickServEmail: s.defaultNickServEmail ?? "",
   debugShowPasswords: !!s.debugShowPasswords,
 });
 
@@ -55,6 +62,10 @@ export function SettingsView() {
   const settings = useStore((s) => s.settings);
   const prefs = useStore((s) => s.prefs);
   const [draft, setDraft] = useState<Draft | null>(settings ? toDraft(settings) : null);
+  const [customVersion, setCustomVersion] = useState<boolean>(() => {
+    const v = settings?.ctcpVersion || DEFAULT_CTCP_VERSION;
+    return !CTCP_VERSION_PRESETS.some((p) => p.value === v);
+  });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -65,7 +76,11 @@ export function SettingsView() {
     api.config().then(setCfg, () => {});
   }, []);
   useEffect(() => {
-    if (settings && !dirty) setDraft(toDraft(settings));
+    if (settings && !dirty) {
+      const next = toDraft(settings);
+      setDraft(next);
+      setCustomVersion(!CTCP_VERSION_PRESETS.some((p) => p.value === next.ctcpVersion));
+    }
   }, [settings, dirty]);
 
   if (!draft || !settings) return <div className="p-6 text-zinc-500">Loading…</div>;
@@ -93,6 +108,7 @@ export function SettingsView() {
       defaultAltNick: draft.defaultAltNick.trim(),
       defaultUsername: draft.defaultUsername.trim() || settings.defaultUsername,
       defaultRealname: draft.defaultRealname.trim() || "WebIRC",
+      ctcpVersion: draft.ctcpVersion.trim() || DEFAULT_CTCP_VERSION,
       defaultNickServEmail: draft.defaultNickServEmail.trim(),
       defaultNickServPassword: draft.defaultNickServPassword,
       debugShowPasswords: draft.debugShowPasswords,
@@ -153,6 +169,46 @@ export function SettingsView() {
               </Field>
               <Field label="Real name" hint="Shown in /whois">
                 <input className={inputCls} value={draft.defaultRealname} onChange={(e) => set("defaultRealname", e.target.value)} placeholder="WebIRC" />
+              </Field>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field
+                label="CTCP VERSION reply"
+                hint="Sent when an IRC server or channel bot queries your client version. Takes effect on next reconnect."
+              >
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <select
+                    aria-label="CTCP VERSION preset"
+                    className={cx(inputCls, customVersion && "sm:w-44 sm:shrink-0")}
+                    value={
+                      customVersion || !CTCP_VERSION_PRESETS.some((p) => p.value === draft.ctcpVersion)
+                        ? "__custom__"
+                        : draft.ctcpVersion
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === "__custom__") {
+                        setCustomVersion(true);
+                      } else {
+                        setCustomVersion(false);
+                        set("ctcpVersion", e.target.value);
+                      }
+                    }}
+                  >
+                    {CTCP_VERSION_PRESETS.map((p) => (
+                      <option key={p.value} value={p.value}>{p.label}</option>
+                    ))}
+                    <option value="__custom__">Custom…</option>
+                  </select>
+                  {customVersion && (
+                    <input
+                      className={inputCls}
+                      value={draft.ctcpVersion}
+                      onChange={(e) => set("ctcpVersion", e.target.value)}
+                      placeholder={DEFAULT_CTCP_VERSION}
+                      aria-label="Custom CTCP VERSION"
+                    />
+                  )}
+                </div>
               </Field>
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">

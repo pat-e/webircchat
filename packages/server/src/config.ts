@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { z } from "zod";
+import { DEFAULT_CTCP_VERSION } from "@webircchat/shared";
 const e = process.env;
 const dir = (key: string, path: string) =>
   resolve(e[key] || (e.NODE_ENV === "production" ? "/" : "./data/") + path);
@@ -49,6 +50,7 @@ export const settingsSchema = z
     defaultAltNick: optionalAtom.default(""),
     defaultUsername: optionalAtom.default(""),
     defaultRealname: line.default("WebIRC"),
+    ctcpVersion: line.default(DEFAULT_CTCP_VERSION),
     defaultNickServEmail: line.default(""),
     defaultNickServPassword: line.default(""),
     debugShowPasswords: z.boolean().default(false),

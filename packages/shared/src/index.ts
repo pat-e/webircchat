@@ -137,6 +137,16 @@ export interface Transfer {
   updatedAt: number;
   completedAt: number | null;
 }
+export const DEFAULT_CTCP_VERSION = "WebIRCChat 1.0";
+export const CTCP_VERSION_PRESETS = [
+  { value: "WebIRCChat 1.0", label: "WebIRCChat 1.0 (Default)" },
+  { value: "HexChat 2.16.1", label: "HexChat 2.16.1" },
+  { value: "mIRC v7.75", label: "mIRC v7.75" },
+  { value: "Irssi 1.4.5", label: "Irssi 1.4.5" },
+  { value: "WeeChat 4.2.2", label: "WeeChat 4.2.2" },
+  { value: "AdiIRC 4.2", label: "AdiIRC 4.2" },
+] as const;
+
 export interface Settings {
   maxConcurrentDownloads: number;
   maxPerBot: number;
@@ -153,6 +163,7 @@ export interface Settings {
   defaultAltNick: string;
   defaultUsername: string;
   defaultRealname: string;
+  ctcpVersion: string;
   defaultNickServEmail: string;
   defaultNickServPassword: string;
   debugShowPasswords: boolean;

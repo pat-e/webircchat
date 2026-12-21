@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AlertManager } from "../alerts";
 import {
+  DEFAULT_CTCP_VERSION,
   STATUS,
   isXdccAnnounce,
   parsePackAnnouncements,
@@ -397,6 +398,8 @@ export class IrcManager {
         b.users = [];
       }
       status("disconnected");
+      this.updateSession(id, false);
+      this.flushSession();
       log(
         `Auto-reconnect paused to avoid triggering a ban (${reason}). Reconnect manually when ready.`,
         "error",
@@ -543,8 +546,12 @@ export class IrcManager {
       const reason = String(e.reason || "Invalid nickname");
       ircError("432", e.nick, reason);
       if (s.status !== "connected") {
+        if (BAN_OR_FLOOD_RE.test(reason)) {
+          stopAutoReconnect([e.nick, reason].filter(Boolean).join(": "));
+          return;
+        }
         const hasAlt = Boolean(n.altNick && !eq(e.nick || "", n.altNick));
-        if (nickFallbacks < 2 && (!BAN_OR_FLOOD_RE.test(reason) || hasAlt)) {
+        if (nickFallbacks < 2) {
           nickFallbacks++;
           const base = (e.nick || n.nick || "user").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || "user";
           const nextNick =
@@ -553,9 +560,6 @@ export class IrcManager {
               : `${base}${Math.floor(10 + Math.random() * 90)}`;
           c.changeNick(nextNick);
           return;
-        }
-        if (BAN_OR_FLOOD_RE.test(reason)) {
-          stopAutoReconnect([e.nick, reason].filter(Boolean).join(": "));
         }
       }
     });
@@ -804,7 +808,7 @@ export class IrcManager {
       username: n.username,
       gecos: n.realname,
       password: n.password,
-      version: "webircchat 1.0 (https://github.com/pat-e/webircchat)",
+      version: this.db.settings.ctcpVersion.trim() || DEFAULT_CTCP_VERSION,
       account:
         saslAccount && saslPassword
           ? { account: saslAccount, password: saslPassword }

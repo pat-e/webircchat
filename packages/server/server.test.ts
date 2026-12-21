@@ -1431,7 +1431,7 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
     raw += chunk.toString();
     if (!sent432 && raw.includes("NICK wirc5189")) {
       sent432 = true;
-      peer.write(":irc.local 432 * wirc5189 :Nickname is unavailable: [gypsy] flood\r\n");
+      peer.write(":irc.local 432 * wirc5189 :Erroneous nickname\r\n");
     }
     if (!welcomed && raw.includes("NICK SafeNick")) {
       welcomed = true;
@@ -1439,7 +1439,7 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
     }
   });
 
-  // 432 falls back to altNick (SafeNick) and registers cleanly
+  // Normal 432 falls back to altNick (SafeNick) and registers cleanly
   await vi.waitFor(async () =>
     expect((await app.inject("/api/state")).json().states[0]).toMatchObject({ status: "connected", nick: "SafeNick" }),
   );
@@ -1449,12 +1449,14 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
   await new Promise((r) => setTimeout(r, 80));
   expect((await app.inject("/api/state")).json().states[0].status).toBe("connected");
 
-  // Server Q-Line / flood Closing Link pauses auto-reconnect cleanly as disconnected (no hammering)
+  // Server Q-Line / flood Closing Link pauses auto-reconnect cleanly as disconnected AND marks connected: false in session.yml
   peer.write("ERROR :Closing Link: SafeNick[host] (services.relaxedirc.net (Q-Lined: [gypsy] flood))\r\n");
   peer.end();
   await vi.waitFor(async () =>
     expect((await app.inject("/api/state")).json().states[0].status).toBe("disconnected"),
   );
+  const savedSession = await fs.readFile(path.join(opts.configDir, "session.yml"), "utf8");
+  expect(savedSession).toContain("connected: false");
   const alerts = (await app.inject("/api/alerts")).json();
   expect(alerts).toEqual(
     expect.arrayContaining([
@@ -1466,6 +1468,61 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
     ]),
   );
   expect(connections).toBe(1);
+
+  // A 432 ban/flood rejection must immediately pause auto-reconnect instead of evading via altNick
+  const secondConn = once(server, "connection");
+  await app.inject({ method: "POST", url: `/api/networks/${network.id}/connect` });
+  const [peer2] = await secondConn;
+  cleanup.push(() => peer2.destroy());
+  let raw2 = "";
+  let sentFlood432 = false;
+  peer2.on("data", (chunk: Buffer) => {
+    raw2 += chunk.toString();
+    if (!sentFlood432 && raw2.includes("NICK wirc5189")) {
+      sentFlood432 = true;
+      peer2.write(":irc.local 432 * wirc5189 :Nickname is unavailable: [gypsy] flood\r\n");
+    }
+  });
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].status).toBe("disconnected"),
+  );
+  expect(raw2).not.toContain("NICK SafeNick");
+});
+
+it("replies to CTCP VERSION with WebIRCChat 1.0 by default and honors configured presets", async () => {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+
+  expect((await app.inject("/api/state")).json().settings.ctcpVersion).toBe("WebIRCChat 1.0");
+  await app.inject({
+    method: "PATCH",
+    url: "/api/settings",
+    payload: { ctcpVersion: "HexChat 2.16.1" },
+  });
+
+  const conn = once(server, "connection");
+  await app.inject({
+    method: "POST",
+    url: "/api/networks",
+    payload: { host: "127.0.0.1", port, nick: "Me", autoConnect: true },
+  });
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let raw = "";
+  let welcomed = false;
+  peer.on("data", (chunk: Buffer) => {
+    raw += chunk.toString();
+    if (!welcomed && raw.includes("NICK Me")) {
+      welcomed = true;
+      peer.write(":irc.local 001 Me :Welcome\r\n");
+      peer.write(":TVguard!bot@irc.local PRIVMSG Me :\x01VERSION\x01\r\n");
+    }
+  });
+  await vi.waitFor(() =>
+    expect(raw).toContain("NOTICE TVguard :\x01VERSION HexChat 2.16.1\x01"),
+  );
 });
 
 it("reports internal, external, and reverse-proxy authentication status via /api/config", async () => {

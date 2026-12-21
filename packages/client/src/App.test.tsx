@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.0", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -578,4 +578,14 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   expect(document.activeElement).toBe(cancelBtn);
   await act(async () => cancelBtn.click());
   expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+  const versionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="CTCP VERSION preset"]')!;
+  expect(versionSelect.value).toBe("WebIRCChat 1.0");
+  await act(async () => {
+    versionSelect.value = "HexChat 2.16.1";
+    versionSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click("Save");
+  await flush();
+  expect(lastPayload("/settings")).toMatchObject({ ctcpVersion: "HexChat 2.16.1" });
 });
