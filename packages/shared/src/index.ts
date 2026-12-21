@@ -102,6 +102,8 @@ export interface NetworkState {
   status: "connected" | "connecting" | "reconnecting" | "disconnected";
   nick: string;
   identified?: boolean;
+  connectedAt?: number;
+  nickSince?: number;
   buffers: BufferState[];
 }
 export interface Transfer {
@@ -267,11 +269,37 @@ export interface ChannelListItem {
   users: number;
   topic: string;
 }
+export function parseWaitDurationSeconds(
+  text: string,
+): { seconds: number; kind: "nick" | "connect" | "wait" } | null {
+  const plain = text.replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "");
+  const m = plain.match(
+    /(using this nick|connected|online|wait|try again|cooldown|please wait).{0,45}?(?:at least\s+|for\s+|in\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?)\b/i,
+  );
+  if (!m) return null;
+  const n = Number(m[2]);
+  if (!Number.isFinite(n) || n <= 0 || n > 3600) return null;
+  const unit = m[3].toLowerCase();
+  const seconds = unit.startsWith("m") ? n * 60 : n;
+  const cue = m[1].toLowerCase();
+  const kind = cue.includes("nick")
+    ? "nick"
+    : cue.includes("connect") || cue.includes("online")
+      ? "connect"
+      : "wait";
+  return { seconds, kind };
+}
 export interface Events {
   init_state: State;
   network_state: NetworkState;
   channel_update: BufferState & { networkId: string };
-  channel_list: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] };
+  channel_list: {
+    networkId: string;
+    status: "loading" | "done" | "cooldown";
+    channels: ChannelListItem[];
+    message?: string;
+    retryAt?: number;
+  };
   message: Message;
   messages_masked: { id: number; networkId: string; target: string; text: string }[];
   users_update: { networkId: string; target: string; users: User[] };

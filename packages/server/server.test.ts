@@ -1,5 +1,5 @@
 import { AlertManager } from "./src/alerts";
-import { BUILTIN_NETWORK_PRESETS, type Message, type ServerEvent } from "@webircchat/shared";
+import { BUILTIN_NETWORK_PRESETS, parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import { parse, stringify } from "yaml";
@@ -1692,4 +1692,76 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
   });
   expect(putPw.statusCode).toBe(200);
   expect(putPw.json().count).toBe(2);
+});
+
+it("turns /list connection-warmup cooldowns into a channel_list timer instead of an error alert", async () => {
+  expect(parseWaitDurationSeconds("You must have been using this nick for at least 30 seconds to register.")).toEqual({
+    seconds: 30,
+    kind: "nick",
+  });
+  expect(parseWaitDurationSeconds("You must be connected for at least 60 seconds before you can use this command")).toEqual({
+    seconds: 60,
+    kind: "connect",
+  });
+
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+
+  const events: ServerEvent[] = [];
+  const ws = await app.injectWS("/ws", {}, {
+    onInit: (socket) => socket.on("message", (m) => events.push(JSON.parse(m.toString()))),
+  });
+  cleanup.push(() => ws.close());
+
+  const conn = once(server, "connection");
+  const net = (
+    await app.inject({
+      method: "POST",
+      url: "/api/networks",
+      payload: { host: "127.0.0.1", port, nick: "Me", autoConnect: true },
+    })
+  ).json();
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+
+  let raw = "";
+  let welcomed = false;
+  let replied = false;
+  peer.on("data", (chunk: Buffer) => {
+    raw += chunk.toString();
+    if (!welcomed && raw.includes("NICK Me")) {
+      welcomed = true;
+      peer.write(":irc.local 001 Me :Welcome\r\n");
+    }
+    if (!replied && raw.includes("LIST")) {
+      replied = true;
+      peer.write(":irc.local 481 Me :You must be connected for at least 60 seconds before you can use this command\r\n");
+    }
+  });
+
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0]).toMatchObject({ status: "connected" }),
+  );
+  await app.inject({
+    method: "POST",
+    url: `/api/networks/${net.id}/send`,
+    payload: { target: "*status", text: "/list" },
+  });
+
+  await vi.waitFor(() =>
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "channel_list",
+          data: expect.objectContaining({
+            networkId: net.id,
+            status: "cooldown",
+          }),
+        }),
+      ]),
+    ),
+  );
+  expect((await app.inject("/api/alerts")).json()).toEqual([]);
 });

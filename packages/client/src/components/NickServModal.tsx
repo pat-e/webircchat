@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { CheckCircle2 } from "lucide-react";
-import type { NickServRequest } from "@webircchat/shared";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, Clock } from "lucide-react";
+import { parseWaitDurationSeconds, type NickServRequest } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { bufKey, guard, loadHistory, markRead, requestFocus, sendText, setState, STATUS, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
@@ -23,15 +23,51 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
   const [verification, setVerification] = useState("");
   const [busy, setBusy] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
-  if (!net || !ns || !settings) return null;
+  const [autoRetry, setAutoRetry] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const autoSentFor = useRef<number | null>(null);
+  const nsMessages = useStore((s) => s.messages[bufKey(networkId, "NickServ")]);
 
-  const connected = ns.status === "connected";
-  const identified = connected && !!ns.identified;
+  const cooldown = useMemo(() => {
+    if (!ns || ns.status !== "connected" || ns.identified) return null;
+    const replies = nsMessages?.filter((m) => m.fromNick.toLowerCase() === "nickserv");
+    const last = replies?.[replies.length - 1];
+    if (!last) return null;
+    const wait = parseWaitDurationSeconds(last.text);
+    if (!wait) return null;
+    const base =
+      wait.kind === "nick" && ns.nickSince
+        ? ns.nickSince
+        : wait.kind === "connect" && ns.connectedAt
+          ? ns.connectedAt
+          : last.timestamp;
+    const readyAt = Math.max(last.timestamp + 1000, base + (wait.seconds + 1) * 1000);
+    return { readyAt, replyId: last.id, text: last.text };
+  }, [ns, nsMessages]);
+
+  const waitSec = cooldown ? Math.max(0, Math.ceil((cooldown.readyAt - now) / 1000)) : 0;
+
+  useEffect(() => {
+    if (!cooldown || cooldown.readyAt <= Date.now()) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [cooldown?.replyId, cooldown?.readyAt]);
+
+  const connected = ns?.status === "connected";
+  const identified = connected && !!ns?.identified;
   const locked = identified && !unlocked;
-  const useDefaultPassword = settings.hasDefaultNickServPassword && useSaved;
+  const useDefaultPassword = !!settings?.hasDefaultNickServPassword && useSaved;
   const register = action === "register";
   const verify = action === "verify";
-  const canSend = connected && !busy && !locked && (verify ? verification.trim() : useDefaultPassword || password.trim());
+  const canSend =
+    !!net &&
+    !!ns &&
+    !!settings &&
+    connected &&
+    !busy &&
+    !locked &&
+    (verify ? Boolean(verification.trim()) : useDefaultPassword || Boolean(password.trim()));
 
   const submit = async () => {
     if (!canSend) return;
@@ -56,6 +92,16 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
       }
     }
   };
+
+  useEffect(() => {
+    if (!cooldown || waitSec > 0 || !autoRetry || !canSend) return;
+    if (autoSentFor.current === cooldown.replyId) return;
+    autoSentFor.current = cooldown.replyId;
+    setAutoRetry(false);
+    void submit();
+  }, [cooldown?.replyId, waitSec, autoRetry, canSend]);
+
+  if (!net || !ns || !settings) return null;
 
   const retry = async () => {
     if (!channel) return;
@@ -128,7 +174,32 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
                 {register && <Check checked={saveAsDefault} onChange={setSaveAsDefault} label="Save password / email as defaults in Settings" />}
               </>
             )}
-            <Btn kind="primary" type="submit" className="w-full" disabled={!canSend}>Send {verify ? "Verification" : tabs[action]}</Btn>
+            {waitSec > 0 && !locked && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                <span className="flex items-center gap-1.5">
+                  <Clock size={14} className="shrink-0 text-amber-400" />
+                  <span>
+                    Server cooldown: ready in <strong className="tabular-nums">{waitSec}s</strong>
+                  </span>
+                </span>
+                <label className="flex cursor-pointer items-center gap-1.5 text-amber-100">
+                  <input
+                    type="checkbox"
+                    className="accent-amber-400"
+                    checked={autoRetry}
+                    onChange={(e) => setAutoRetry(e.target.checked)}
+                  />
+                  Auto-send when ready
+                </label>
+              </div>
+            )}
+            <Btn kind="primary" type="submit" className="w-full" disabled={!canSend || (waitSec > 0 && autoRetry)}>
+              {waitSec > 0 && autoRetry
+                ? `Auto-sending in ${waitSec}s…`
+                : waitSec > 0
+                  ? `Send ${verify ? "Verification" : tabs[action]} (ready in ${waitSec}s)`
+                  : `Send ${verify ? "Verification" : tabs[action]}`}
+            </Btn>
           </fieldset>
         </form>
         <NickServReplies networkId={networkId} />

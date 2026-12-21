@@ -6,6 +6,7 @@ import {
   STATUS,
   isXdccAnnounce,
   parsePackAnnouncements,
+  parseWaitDurationSeconds,
   type Message,
   type NetworkState,
   type NickServRequest,
@@ -34,6 +35,7 @@ export class IrcManager {
     { channels: Set<string>; timer?: NodeJS.Timeout }
   >();
   private userlists = new Set<string>();
+  private listPending = new Set<string>();
   private debugOverlay = new Map<
     number,
     { networkId: string; target: string; rawText: string; maskedText: string }
@@ -294,6 +296,9 @@ export class IrcManager {
     const s = this.state(id);
     s.status = "disconnected";
     s.identified = false;
+    s.connectedAt = undefined;
+    s.nickSince = undefined;
+    this.listPending.delete(id);
     this.updateSession(id, false);
     for (const b of s.buffers) {
       b.joined = false;
@@ -330,6 +335,7 @@ export class IrcManager {
       this.clients.delete(id);
     }
     this.userlists.clear();
+    this.listPending.clear();
     this.debugOverlay.clear();
     this.states.clear();
     this.session.clear();
@@ -391,7 +397,10 @@ export class IrcManager {
       this.clients.delete(id);
       this.clearNetworkPrunes(id);
       this.clearAutoJoins(id);
+      this.listPending.delete(id);
       s.identified = false;
+      s.connectedAt = undefined;
+      s.nickSince = undefined;
       awaitingVerification = false;
       for (const b of s.buffers) {
         b.joined = false;
@@ -457,7 +466,10 @@ export class IrcManager {
       }
       this.clearNetworkPrunes(id);
       this.clearAutoJoins(id);
+      this.listPending.delete(id);
       s.identified = false;
+      s.connectedAt = undefined;
+      s.nickSince = undefined;
       awaitingVerification = false;
       for (const b of s.buffers) {
         b.joined = false;
@@ -489,6 +501,24 @@ export class IrcManager {
       const message = [target, reason].filter(Boolean).join(": ") || `IRC error ${cmd}`;
       log(`[${cmd}] ${message}`, "error");
       if (cmd === "451" && s.status !== "connected") return;
+      const wait = parseWaitDurationSeconds(message);
+      if (this.listPending.has(id) && (wait || cmd === "263")) {
+        this.listPending.delete(id);
+        const now = Date.now();
+        const secs = wait?.seconds ?? 15;
+        const retryAt =
+          wait?.kind === "connect" && s.connectedAt
+            ? Math.max(now + 2000, s.connectedAt + (secs + 1) * 1000)
+            : now + (secs + 1) * 1000;
+        this.push("channel_list", {
+          networkId: id,
+          status: "cooldown",
+          channels: [],
+          message,
+          retryAt,
+        });
+        return;
+      }
       if (cmd === "477") {
         const pending = this.pendingAutoJoins.get(id);
         if (pending) {
@@ -582,6 +612,8 @@ export class IrcManager {
         "Connected",
       );
       s.nick = e?.nick || c.user.nick;
+      s.connectedAt = Date.now();
+      s.nickSince = s.connectedAt;
       status("connected");
       this.updateSession(id, true);
       const current = this.db.network(id);
@@ -692,6 +724,7 @@ export class IrcManager {
       on(type, (e) => {
         if (type === "nick" && eq(e.nick, s.nick)) {
           s.nick = e.new_nick;
+          s.nickSince = Date.now();
           s.identified = false;
           awaitingVerification = false;
           status(s.status);
@@ -733,6 +766,24 @@ export class IrcManager {
           e.nick || "",
           e.message,
         );
+        if (type === "notice" && target === STATUS && this.listPending.has(id)) {
+          const wait = parseWaitDurationSeconds(String(e.message || ""));
+          if (wait) {
+            this.listPending.delete(id);
+            const now = Date.now();
+            const retryAt =
+              wait.kind === "connect" && s.connectedAt
+                ? Math.max(now + 2000, s.connectedAt + (wait.seconds + 1) * 1000)
+                : now + (wait.seconds + 1) * 1000;
+            this.push("channel_list", {
+              networkId: id,
+              status: "cooldown",
+              channels: [],
+              message: String(e.message || ""),
+              retryAt,
+            });
+          }
+        }
         if (e.nick && eq(e.target, s.nick)) {
           if (eq(e.nick, "NickServ") && (type === "notice" || type === "privmsg")) {
             const plain = String(e.message || "").replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "");
@@ -794,6 +845,7 @@ export class IrcManager {
       }
     });
     on("channel list end", () => {
+      this.listPending.delete(id);
       listItems.sort((a, b) => b.users - a.users || a.channel.localeCompare(b.channel));
       this.push("channel_list", { networkId: id, status: "done", channels: listItems });
     });
@@ -908,6 +960,7 @@ export class IrcManager {
       case "whois":
         return void c.raw("WHOIS", atom.parse(first));
       case "list":
+        this.listPending.add(id);
         this.push("channel_list", { networkId: id, status: "loading", channels: [] });
         return void (args.length ? c.list(...args) : c.list());
       case "raw":

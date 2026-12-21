@@ -695,3 +695,47 @@ it("marks banned channels in ChannelListModal and confirms before joining", asyn
   await flush();
   expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(0);
 });
+
+it("shows live cooldown timers in NickServModal and ChannelListModal", async () => {
+  const { App } = await import("./App");
+  const { bufKey, setState } = await import("./lib/store");
+  const now = Date.now();
+  setState({
+    view: "chat",
+    channelList: {
+      networkId: "n1",
+      status: "cooldown",
+      channels: [],
+      message: "You must be connected for at least 60 seconds before you can use this command",
+      retryAt: now + 45_000,
+    },
+    nickServModal: { networkId: "n1" },
+    netStates: {
+      n1: {
+        ...state.states[0],
+        connectedAt: now - 10_000,
+        nickSince: now - 10_000,
+      },
+    },
+    messages: {
+      [bufKey("n1", "NickServ")]: [
+        msg(99, {
+          target: "NickServ",
+          type: "notice",
+          fromNick: "NickServ",
+          text: "You must have been using this nick for at least 30 seconds to register.",
+          timestamp: now,
+        }),
+      ],
+    },
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  const text = host.textContent ?? "";
+  expect(text).toContain("Server warmup cooldown");
+  expect(text).toContain("Automatically retrying /list in");
+  expect(text).toContain("Server cooldown: ready in");
+  expect(text).toContain("Auto-send when ready");
+});

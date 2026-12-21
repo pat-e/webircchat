@@ -70,7 +70,7 @@ export interface AppState {
   prefs: Prefs;
   focusRequest: ActiveBuffer | null;
   firstRunOpen: boolean;
-  channelList: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] } | null;
+  channelList: Events["channel_list"] | null;
   channelListCache: Record<string, ChannelListItem[]>;
 }
 

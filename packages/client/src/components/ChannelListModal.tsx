@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { AlertTriangle, Ban, Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Ban, Clock, Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
 import { closeChannelList, openBuffer, requestFocus, sendText, STATUS, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { Badge, Btn, Check, inputCls, Modal } from "./ui";
@@ -13,6 +13,9 @@ export function ChannelListModal() {
   const [minUsers, setMinUsers] = useState("1");
   const [hideJoined, setHideJoined] = useState(true);
   const [wrapTopics, setWrapTopics] = useState(false);
+  const [autoRetryList, setAutoRetryList] = useState(true);
+  const [now, setNow] = useState(() => Date.now());
+  const retriedAtRef = useRef<number | null>(null);
   const [confirmBanned, setConfirmBanned] = useState<{
     channel: string;
     key?: string;
@@ -58,6 +61,26 @@ export function ChannelListModal() {
         (!q || c.channel.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)),
     );
   }, [list, filter, minUsers, hideJoined, joinedSet]);
+
+  const retrySec =
+    list?.status === "cooldown" && list.retryAt
+      ? Math.max(0, Math.ceil((list.retryAt - now) / 1000))
+      : 0;
+
+  useEffect(() => {
+    if (list?.status !== "cooldown" || !list.retryAt) return;
+    setAutoRetryList(true);
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [list?.status, list?.retryAt, list?.networkId]);
+
+  useEffect(() => {
+    if (list?.status !== "cooldown" || !list.retryAt || !autoRetryList || retrySec > 0) return;
+    if (retriedAtRef.current === list.retryAt) return;
+    retriedAtRef.current = list.retryAt;
+    void sendText(list.networkId, STATUS, "/list");
+  }, [list?.status, list?.retryAt, list?.networkId, autoRetryList, retrySec]);
 
   if (!list) return null;
 
@@ -128,7 +151,11 @@ export function ChannelListModal() {
           <span className="mr-auto text-xs text-zinc-500">
             {list.status === "loading"
               ? "Fetching channels from server…"
-              : `${filtered.length} matching (${list.channels.length} total)${filtered.length > shown.length ? ` · showing top ${shown.length}` : ""}`}
+              : list.status === "cooldown"
+                ? retrySec > 0
+                  ? `Server cooldown · ${autoRetryList ? `retrying in ${retrySec}s` : `ready in ${retrySec}s`}`
+                  : "Ready to retry /list"
+                : `${filtered.length} matching (${list.channels.length} total)${filtered.length > shown.length ? ` · showing top ${shown.length}` : ""}`}
           </span>
           <Btn kind="ghost" onClick={refresh} disabled={list.status === "loading"}>
             <RefreshCw size={14} className={list.status === "loading" ? "animate-spin" : ""} /> Refresh
@@ -198,6 +225,39 @@ export function ChannelListModal() {
           {list.status === "loading" ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm text-zinc-400">
               <Loader2 size={18} className="animate-spin text-emerald-400" /> Loading channel list…
+            </div>
+          ) : list.status === "cooldown" ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+              <div className="flex items-center gap-2 text-sm font-medium text-amber-200">
+                <Clock size={18} className="text-amber-400" />
+                <span>Server warmup cooldown</span>
+              </div>
+              {list.message && <p className="max-w-md text-xs text-zinc-400">{list.message}</p>}
+              <div className="text-sm text-zinc-200">
+                {retrySec > 0 ? (
+                  autoRetryList ? (
+                    <>Automatically retrying <code className="text-emerald-300">/list</code> in <strong className="tabular-nums text-amber-300">{retrySec}s</strong>…</>
+                  ) : (
+                    <>Ready to retry in <strong className="tabular-nums text-amber-300">{retrySec}s</strong></>
+                  )
+                ) : (
+                  "Ready to fetch channel list."
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    className="accent-emerald-500"
+                    checked={autoRetryList}
+                    onChange={(e) => setAutoRetryList(e.target.checked)}
+                  />
+                  Auto-retry when ready
+                </label>
+                <Btn kind="outline" className="!px-2.5 !py-1 text-xs" onClick={refresh}>
+                  <RefreshCw size={12} /> Retry now
+                </Btn>
+              </div>
             </div>
           ) : shown.length === 0 ? (
             <div className="space-y-3 py-10 text-center text-sm text-zinc-500">
