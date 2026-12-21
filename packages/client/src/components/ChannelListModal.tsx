@@ -93,15 +93,20 @@ export function ChannelListModal() {
             <table className="w-full table-fixed border-collapse text-sm">
               <thead className="sticky top-0 bg-zinc-900/95 text-xs uppercase tracking-wide text-zinc-500">
                 <tr className="border-b border-zinc-800">
+                  <th className="w-20 px-3 py-2" />
                   <th className="w-56 px-3 py-2 text-left font-medium">Channel</th>
                   <th className="w-24 px-3 py-2 text-right font-medium">Users</th>
                   <th className="hidden px-3 py-2 text-left font-medium sm:table-cell">Topic</th>
-                  <th className="w-20 px-3 py-2" />
                 </tr>
               </thead>
               <tbody>
                 {shown.map((c) => (
                   <tr key={c.channel} className="border-b border-zinc-900 hover:bg-zinc-900/60">
+                    <td className="whitespace-nowrap px-3 py-1.5">
+                      <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
+                        Join
+                      </Btn>
+                    </td>
                     <td className="truncate px-3 py-1.5 font-medium text-emerald-300" title={c.channel}>
                       <span className="inline-flex max-w-full items-center gap-1">
                         <Hash size={13} className="shrink-0 opacity-60" />
@@ -116,11 +121,6 @@ export function ChannelListModal() {
                     </td>
                     <td className="hidden truncate px-3 py-1.5 text-xs text-zinc-400 sm:table-cell" title={c.topic}>
                       <Formatted text={c.topic} />
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-1.5 text-right">
-                      <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
-                        Join
-                      </Btn>
                     </td>
                   </tr>
                 ))}
