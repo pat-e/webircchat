@@ -37,7 +37,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [

@@ -8,6 +8,7 @@ export interface ParsedIrcUrl {
 export interface ParsedXdccRequest {
   bot: string;
   packNumber: number;
+  ssl?: boolean;
 }
 function decode(s: string) {
   try {
@@ -38,15 +39,16 @@ export function parseSmartPaste(text: string, defaultBot = "") {
     const nibl = line.match(/nibl\.co\.uk\/bots\/([^/?\s]+)/i);
     if (nibl) last = decode(nibl[1]);
     for (const m of line.matchAll(
-      /(?:(?:\/msg\s+|!|(?:^|\s))([^\s!/:]{1,128}):?\s+)?\bxdcc\s+(?:send|batch)\s+((?:#?\d+(?:-#?\d+)?)(?:\s*,\s*#?\d+(?:-#?\d+)?)*)/gi,
+      /(?:(?:\/msg\s+|!|(?:^|\s))([^\s!/:]{1,128}):?\s+)?\bxdcc\s+(s?(?:send|batch))\s+((?:#?\d+(?:-#?\d+)?)(?:\s*,\s*#?\d+(?:-#?\d+)?)*)/gi,
     )) {
       last = m[1]?.replace(/^<|>$/g, "") || last;
-      for (const range of m[2].replaceAll("#", "").split(",")) {
+      const ssl = m[2].toLowerCase().startsWith("s") && m[2].toLowerCase() !== "send";
+      for (const range of m[3].replaceAll("#", "").split(",")) {
         const [start, end = start] = range.split("-").map(Number);
         if (!Number.isSafeInteger(end) || start < 1 || end - start > 1000)
           continue;
         for (let n = start; n <= end && requests.length < 1000; n++)
-          requests.push({ bot: last, packNumber: n });
+          requests.push(ssl ? { bot: last, packNumber: n, ssl: true } : { bot: last, packNumber: n });
       }
     }
   }
@@ -64,7 +66,7 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   if (reqs.length === 1) {
     const sizeMatch = clean.match(/[\[(]\s*([\d.]+\s*[KMGT]i?B?)\s*[\])]/i);
     const beforeCmd = clean
-      .replace(/(?:\/msg\s+[^\s]+\s+)?xdcc\s+(?:send|batch)\s+#?\d+.*$/i, "")
+      .replace(/(?:\/msg\s+[^\s]+\s+)?xdcc\s+s?(?:send|batch)\s+#?\d+.*$/i, "")
       .replace(/^\s*(?:\[(?:NEW|PACK|XDCC)\]|New Pack:)\s*/i, "")
       .replace(/\s*(?:::|--|\||-)\s*$/, "")
       .replace(/[\[(]\s*[\d.]+\s*[KMGT]i?B?\s*[\])]\s*$/i, "")

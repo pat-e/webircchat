@@ -34,6 +34,7 @@ export const settingsSchema = z
       .enum(["requested_only", "prompt", "all"])
       .default("requested_only"),
     speedLimitKBps: z.number().nonnegative().default(0),
+    preferSslDcc: z.boolean().default(false),
     passiveDccEnabled: z
       .boolean()
       .default(/^(true|1|yes)$/i.test(e.DCC_PASSIVE_ENABLED || "")),

@@ -397,7 +397,7 @@ it("retries timed out requests up to the configured count", async () => {
     join: vi.fn(),
     ctcp: vi.fn(),
   };
-  const q = new XdccQueueManager(db, irc, () => {});
+  const q = new XdccQueueManager(db, irc, () => {}, undefined, undefined, 0);
   cleanup.push(() => q.close());
   const t = q.enqueue(id, "", "bot", 2);
   for (let i = 0; i < 2; i++) {
@@ -1036,4 +1036,69 @@ it("connects and joins only for opted-in packs at startup", async () => {
   expect(parse(await fs.readFile(queuePath, "utf8")).downloads).toMatchObject(
     transfers.map(({ id }: { id: string }) => ({ id })),
   );
+});
+
+it("completes fast DCC transfers even when the sender never reads intermediate ACKs", async () => {
+  const opts = await temp(),
+    dcc = new DccManager(opts);
+  const { server, port } = await listen();
+  const total = 4 * 1024 * 1024;
+  const o = parseDcc("id", "bot", `DCC SEND big.bin 2130706433 ${port} ${total}`);
+  const conn = once(server, "connection");
+  const result = dcc.receive(
+    o,
+    settingsSchema.parse({}),
+    () => {},
+    () => {},
+    AbortSignal.timeout(5000),
+  );
+  const [socket] = await conn;
+  // Simulate an iroffer sender that blasts chunks without reading ACKs
+  socket.pause();
+  const chunk = Buffer.alloc(16 * 1024, 0x61);
+  for (let sent = 0; sent < total; sent += chunk.length) {
+    if (!socket.write(chunk)) await once(socket, "drain");
+  }
+  const done = await result;
+  expect((await fs.stat(done.localPath)).size).toBe(total);
+});
+
+it("supports DCC SSEND parsing, Smart Paste ssend, fallback to plain send, and retry backoff", async () => {
+  const parsed = parseDcc(
+    "id",
+    "zombie-alpha",
+    'DCC SSEND "movie.mkv" 2130706433 45000 1024',
+  );
+  expect(parsed).toMatchObject({
+    filename: "movie.mkv",
+    port: 45000,
+    totalBytes: 1024,
+    ssl: true,
+    accept: false,
+  });
+
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  const { id } = db.saveNetwork({ host: "localhost" });
+  const irc = {
+    ready: () => true,
+    say: vi.fn(),
+    connect: vi.fn(),
+    join: vi.fn(),
+    ctcp: vi.fn(),
+  };
+  const q = new XdccQueueManager(db, irc, () => {}, new DccManager(), undefined, 5000);
+  cleanup.push(() => q.close());
+  const [t] = q.importSmartPaste("/msg zombie-alpha xdcc ssend #1", id);
+  expect(irc.say).toHaveBeenCalledWith(id, "zombie-alpha", "xdcc ssend #1");
+  // Bot rejects ssend -> automatically falls back to plain xdcc send
+  q.notice(id, "zombie-alpha", "** Unknown command: SSEND");
+  expect(irc.say).toHaveBeenLastCalledWith(id, "zombie-alpha", "xdcc send #1");
+  // Simulate transfer timeout -> should queue with backoff instead of immediately resending
+  t.updatedAt = Date.now() - 120_000;
+  irc.say.mockClear();
+  q.tick();
+  expect(t.status).toBe("queued");
+  expect(t.statusMessage).toContain("retrying in 5s");
+  expect(irc.say).not.toHaveBeenCalled();
 });

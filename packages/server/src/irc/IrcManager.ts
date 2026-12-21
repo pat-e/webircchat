@@ -503,7 +503,7 @@ export class IrcManager {
           }
           if (
             (type === "ctcp request" || type === "ctcp response") &&
-            /^DCC (SEND|ACCEPT) /i.test(e.message)
+            /^DCC (S?SEND|ACCEPT) /i.test(e.message)
           )
             this.queue.handleDcc(id, e.nick, e.message);
           else if (type === "notice" || type === "privmsg")

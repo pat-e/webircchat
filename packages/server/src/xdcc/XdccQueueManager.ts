@@ -27,6 +27,9 @@ export class XdccQueueManager {
   offers = new Map<string, PendingDccOffer>();
   private accepted = new Map<string, Offer>();
   private running = new Map<string, AbortController>();
+  private retryAt = new Map<string, number>();
+  private forceSsl = new Set<string>();
+  private sslFallback = new Set<string>();
   private timer: NodeJS.Timeout;
   private closing = false;
   private saveTimer?: NodeJS.Immediate;
@@ -36,6 +39,7 @@ export class XdccQueueManager {
     private push: Push,
     private dcc = new DccManager(),
     private configDir?: string,
+    private retryDelayMs = 6000,
   ) {
     this.items = db.transfers();
     if (configDir) this.restore(configDir);
@@ -177,6 +181,7 @@ export class XdccQueueManager {
     bot: string,
     packNumber: number,
     offer?: Offer,
+    ssl = false,
   ) {
     this.db.network(networkId);
     atom.parse(bot);
@@ -193,6 +198,7 @@ export class XdccQueueManager {
       autoResume: false,
     });
     this.items.push(t);
+    if (ssl) this.forceSsl.add(t.id);
     this.update(t, {});
     this.scheduleSave();
     if (offer) this.accepted.set(t.id, offer);
@@ -234,7 +240,7 @@ export class XdccQueueManager {
         this.irc.join(networkId, atom.parse(channel));
     }
     return requests.map((r) =>
-      this.enqueue(networkId!, channel, r.bot, r.packNumber),
+      this.enqueue(networkId!, channel, r.bot, r.packNumber, undefined, !!r.ssl),
     );
   }
   tick() {
@@ -247,18 +253,28 @@ export class XdccQueueManager {
         ["requesting", "waiting_bot"].includes(t.status) &&
         !this.running.has(t.id) &&
         Date.now() - t.updatedAt > s.requestTimeoutSec * 1000
-      )
+      ) {
+        if (
+          t.status === "requesting" &&
+          !this.sslFallback.has(t.id) &&
+          (this.forceSsl.has(t.id) || s.preferSslDcc)
+        )
+          this.sslFallback.add(t.id);
         this.fail(t, "Request timed out");
+      }
     const active = this.items.filter(busy);
     for (const t of this.items) {
       if (active.length >= s.maxConcurrentDownloads) break;
       if (
         t.status !== "queued" ||
         this.running.has(t.id) ||
+        (this.retryAt.get(t.id) ?? 0) > Date.now() ||
         !this.irc.ready(t.networkId, t.channel) ||
         active.filter((a) => same(a, t.networkId, t.bot)).length >= s.maxPerBot
       )
         continue;
+      this.retryAt.delete(t.id);
+    this.sslFallback.delete(t.id);
       const offer = this.accepted.get(t.id);
       if (!offer && !t.packNumber) {
         this.fail(t, "Offer expired", false);
@@ -274,7 +290,14 @@ export class XdccQueueManager {
       if (offer) this.start(t, offer);
       else
         try {
-          this.irc.say(t.networkId, t.bot, "xdcc send #" + t.packNumber);
+          const useSsl =
+            !this.sslFallback.has(t.id) &&
+            (this.forceSsl.has(t.id) || s.preferSslDcc);
+          this.irc.say(
+            t.networkId,
+            t.bot,
+            `xdcc ${useSsl ? "ssend" : "send"} #${t.packNumber}`,
+          );
         } catch (e) {
           this.fail(t, String(e));
         }
@@ -283,11 +306,17 @@ export class XdccQueueManager {
   private fail(t: Transfer, error: string, retry = true) {
     const again =
       retry && t.packNumber > 0 && t.retries < this.db.settings.retryCount;
+    if (again && this.retryDelayMs > 0)
+      this.retryAt.set(t.id, Date.now() + this.retryDelayMs);
+    else this.retryAt.delete(t.id);
     this.update(t, {
       status: again ? "queued" : "failed",
       retries: t.retries + Number(again),
       error,
-      statusMessage: error,
+      statusMessage:
+        again && this.retryDelayMs > 0
+          ? `${error} — retrying in ${Math.ceil(this.retryDelayMs / 1000)}s`
+          : error,
       speedBps: 0,
       etaSeconds: null,
     });
@@ -302,7 +331,24 @@ export class XdccQueueManager {
     if (!t) return;
     if (/invalid pack|no such pack|pack .*not found/i.test(text))
       this.fail(t, text, false);
-    else if (/queue|slots? full|already requested|sending you/i.test(text))
+    else if (
+      t.status === "requesting" &&
+      !this.sslFallback.has(t.id) &&
+      (this.forceSsl.has(t.id) || this.db.settings.preferSslDcc) &&
+      /unknown|invalid command|not supported|unsupported|try.*xdcc send|usage.*xdcc/i.test(
+        text,
+      )
+    ) {
+      this.sslFallback.add(t.id);
+      this.update(t, {
+        statusMessage: "Bot does not support SSEND — falling back to plain DCC",
+      });
+      try {
+        this.irc.say(t.networkId, t.bot, "xdcc send #" + t.packNumber);
+      } catch (e) {
+        this.fail(t, String(e));
+      }
+    } else if (/queue|slots? full|already requested|sending you/i.test(text))
       this.update(t, {
         status: "waiting_bot",
         queuePosition:
@@ -386,6 +432,9 @@ export class XdccQueueManager {
     if (!pending(t) || t.status === status) return;
     this.running.get(id)?.abort();
     this.accepted.delete(id);
+    this.retryAt.delete(id);
+    this.sslFallback.delete(id);
+    if (status === "cancelled") this.forceSsl.delete(id);
     const notifyBot = busy(t) && this.irc.ready(t.networkId, "");
     const command = t.status === "waiting_bot" ? "xdcc remove" : "xdcc cancel";
     this.update(t, {
@@ -446,6 +495,8 @@ export class XdccQueueManager {
     const t = this.get(id);
     if (!["failed", "cancelled"].includes(t.status) || !t.packNumber)
       throw Error("Cannot retry");
+    this.retryAt.delete(t.id);
+    this.sslFallback.delete(t.id);
     this.update(t, {
       status: "queued",
       statusMessage: "",
@@ -457,6 +508,8 @@ export class XdccQueueManager {
   }
   remove(id: string) {
     this.cancel(id);
+    this.forceSsl.delete(id);
+    this.sslFallback.delete(id);
     this.items = this.items.filter((t) => t.id !== id);
     this.db.sql.prepare("DELETE FROM xdcc_transfers WHERE id=?").run(id);
     this.push("transfer_removed", id);

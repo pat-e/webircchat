@@ -9,6 +9,7 @@ import {
   FileDown,
   Inbox,
   Loader2,
+  Lock,
   Pause,
   Play,
   RotateCcw,
@@ -301,7 +302,28 @@ function ActiveRow({ t }: { t: Transfer }) {
           {t.filename || `${t.bot} #${t.packNumber}`}
         </span>
         <Badge tone={meta.tone}>{meta.label}</Badge>
-        {t.mode && <Badge tone={t.mode === "passive" ? "indigo" : "zinc"}>{t.mode === "passive" ? "Passive DCC" : "Active DCC"}</Badge>}
+        {t.mode && (
+          <Badge
+            tone={
+              t.mode === "active_ssl" || t.mode === "passive_ssl"
+                ? "emerald"
+                : t.mode === "passive"
+                  ? "indigo"
+                  : "zinc"
+            }
+          >
+            {(t.mode === "active_ssl" || t.mode === "passive_ssl") && (
+              <Lock size={11} className="mr-1 inline-block" />
+            )}
+            {t.mode === "active_ssl"
+              ? "Active SSL"
+              : t.mode === "passive_ssl"
+                ? "Passive SSL"
+                : t.mode === "passive"
+                  ? "Passive DCC"
+                  : "Active DCC"}
+          </Badge>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300" title="Auto-resume on restart">
             <input

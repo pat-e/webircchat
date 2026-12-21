@@ -120,7 +120,7 @@ export interface Transfer {
     | "completed"
     | "failed"
     | "cancelled";
-  mode: "active" | "passive" | null;
+  mode: "active" | "passive" | "active_ssl" | "passive_ssl" | null;
   queuePosition: number | null;
   statusMessage: string;
   error: string | null;
@@ -138,6 +138,7 @@ export interface Settings {
   maxPerBot: number;
   autoAcceptPolicy: "requested_only" | "prompt" | "all";
   speedLimitKBps: number;
+  preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: number;
   passivePortMax: number;
@@ -175,6 +176,7 @@ export interface PendingDccOffer {
   ip: string;
   totalBytes: number | null;
   token?: string;
+  ssl?: boolean;
   expiresAt: number;
 }
 export interface SearchResult extends Pack {

@@ -12,6 +12,7 @@ interface Draft {
   retryCount: string;
   requestTimeoutSec: string;
   autoAcceptPolicy: Settings["autoAcceptPolicy"];
+  preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: string;
   passivePortMax: string;
@@ -31,6 +32,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   retryCount: String(s.retryCount),
   requestTimeoutSec: String(s.requestTimeoutSec),
   autoAcceptPolicy: s.autoAcceptPolicy,
+  preferSslDcc: !!s.preferSslDcc,
   passiveDccEnabled: s.passiveDccEnabled,
   passivePortMin: String(s.passivePortMin),
   passivePortMax: String(s.passivePortMax),
@@ -80,6 +82,7 @@ export function SettingsView() {
       retryCount: num(draft.retryCount),
       requestTimeoutSec: num(draft.requestTimeoutSec),
       autoAcceptPolicy: draft.autoAcceptPolicy,
+      preferSslDcc: draft.preferSslDcc,
       passiveDccEnabled: draft.passiveDccEnabled,
       passivePortMin: num(draft.passivePortMin),
       passivePortMax: num(draft.passivePortMax),
@@ -185,6 +188,12 @@ export function SettingsView() {
                   </label>
                 ))}
               </fieldset>
+              <Check
+                checked={draft.preferSslDcc}
+                onChange={(v) => set("preferSslDcc", v)}
+                label="Prefer encrypted transfers (XDCC SSEND)"
+                hint="Requests TLS-encrypted sends with 'xdcc ssend' and falls back to plain 'xdcc send' if a bot rejects it. Incoming DCC SSEND offers are always supported."
+              />
               <Check checked={draft.passiveDccEnabled} onChange={(v) => set("passiveDccEnabled", v)} label="Passive / Reverse DCC" hint="Lets bots receive your connection instead — needs the port range below forwarded to this server." />
               <div className={cx("grid gap-3 sm:grid-cols-2", !draft.passiveDccEnabled && "opacity-60")}>
                 {numField("Port range — min", "passivePortMin", undefined, 1)}

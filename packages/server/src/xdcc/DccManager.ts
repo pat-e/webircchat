@@ -1,4 +1,5 @@
 import net from "node:net";
+import tls from "node:tls";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
@@ -23,11 +24,13 @@ function address(ip: string) {
 export function parseDcc(networkId: string, bot: string, text: string) {
   const match = text
     .replaceAll("\x01", "")
-    .match(/^(?:DCC )?(SEND|ACCEPT) (?:"([^"]+)"|(\S+))\s+(.+)$/i);
+    .match(/^(?:DCC )?(SSEND|SEND|ACCEPT) (?:"([^"]+)"|(\S+))\s+(.+)$/i);
   if (!match) throw Error("Malformed DCC");
   const filename = sanitizeFilename(match[2] || match[3]),
     args = match[4].trim().split(/\s+/);
-  const accept = match[1].toUpperCase() === "ACCEPT";
+  const cmd = match[1].toUpperCase();
+  const accept = cmd === "ACCEPT";
+  const ssl = cmd === "SSEND";
   const ip = accept ? "" : address(args.shift()!);
   const [p, s, token] = args,
     port = Number(p),
@@ -42,7 +45,7 @@ export function parseDcc(networkId: string, bot: string, text: string) {
       (!Number.isSafeInteger(totalBytes) || totalBytes < 0))
   )
     throw Error("Invalid DCC parameters");
-  return { networkId, bot, filename, port, totalBytes, ip, token, accept };
+  return { networkId, bot, filename, port, totalBytes, ip, token, accept, ssl };
 }
 export async function finishFile(source: string, dir: string, name: string) {
   const { name: stem, ext } = path.parse(sanitizeFilename(name));
@@ -122,6 +125,8 @@ export class DccManager {
     try {
       abort.throwIfAborted();
       if (!o.port && !s.passiveDccEnabled) throw Error("Passive DCC disabled");
+      if (!o.port && o.ssl)
+        throw Error("Passive SSL DCC (reverse SSEND) is not supported");
       await Promise.all(
         [this.dirs.downloadDir, this.dirs.incompleteDir].map((d) =>
           fs.mkdir(d, { recursive: true }),
@@ -137,7 +142,13 @@ export class DccManager {
         totalBytes: total,
         receivedBytes: count,
         incompletePath: source,
-        mode: o.port ? "active" : "passive",
+        mode: o.port
+          ? o.ssl
+            ? "active_ssl"
+            : "active"
+          : o.ssl
+            ? "passive_ssl"
+            : "passive",
       });
       if (count) {
         const key = this.key(o, count);
@@ -171,8 +182,18 @@ export class DccManager {
       abort.throwIfAborted();
       const signal = AbortSignal.any([abort, AbortSignal.timeout(timeout)]);
       if (o.port) {
-        socket = net.createConnection({ host: o.ip, port: o.port });
-        await once(socket, "connect", { signal });
+        if (o.ssl) {
+          const tlsSock = tls.connect({
+            host: o.ip,
+            port: o.port,
+            rejectUnauthorized: false,
+          });
+          socket = tlsSock;
+          await once(tlsSock, "secureConnect", { signal });
+        } else {
+          socket = net.createConnection({ host: o.ip, port: o.port });
+          await once(socket, "connect", { signal });
+        }
       } else {
         const ip = await publicIp(s.publicIp);
         for (let port = s.passivePortMin; port <= s.passivePortMax; port++) {
@@ -208,7 +229,8 @@ export class DccManager {
         if (!socket) throw Error("No passive port available");
       }
       socket.on("error", () => {});
-      socket.setTimeout(timeout, () =>
+      const dataTimeout = Math.min(timeout, 30_000);
+      socket.setTimeout(dataTimeout, () =>
         socket?.destroy(Error("DCC idle timeout")),
       );
       abort.throwIfAborted();
@@ -221,7 +243,42 @@ export class DccManager {
       );
       const start = Date.now(),
         offset = count;
-      let last = start;
+      let last = start,
+        lastBytes = count,
+        lastDataAt = start,
+        lastAckAt = 0,
+        lastAcked = count,
+        stalled = false;
+      const makeAck = (bytes: number) => {
+        const ack = Buffer.alloc(
+          total !== null && total > 0xffffffff ? 8 : 4,
+        );
+        if (ack.length === 8) ack.writeBigUInt64BE(BigInt(bytes));
+        else ack.writeUInt32BE(bytes >>> 0);
+        return ack;
+      };
+      const sendAck = () => {
+        if (!socket || socket.destroyed || !socket.writable) return;
+        // Never block the reader loop waiting for ACK backpressure: fast XDCC bots
+        // often ignore intermediate ACKs until EOF, and awaiting socket.write()
+        // fills both TCP buffers and deadlocks the transfer.
+        if (socket.writableLength >= 16384) return;
+        socket.write(makeAck(count));
+        lastAcked = count;
+        lastAckAt = Date.now();
+      };
+      const heartbeat = setInterval(() => {
+        if (abort.aborted) return;
+        if (Date.now() - lastDataAt >= 3000 && !stalled) {
+          stalled = true;
+          progress({
+            receivedBytes: count,
+            speedBps: 0,
+            etaSeconds: null,
+            statusMessage: "Stalled — waiting for data...",
+          });
+        }
+      }, 1000);
       try {
         progress({ status: "downloading", statusMessage: "Receiving" });
         if (total !== 0)
@@ -232,48 +289,74 @@ export class DccManager {
             count += chunk.length;
             if (total !== null && count > total)
               throw Error("DCC size exceeded");
-            await file.writeFile(chunk);
+            let written = 0;
+            while (written < chunk.length) {
+              const res = await file.write(
+                chunk,
+                written,
+                chunk.length - written,
+              );
+              if (!res.bytesWritten) throw Error("Short write to partial file");
+              written += res.bytesWritten;
+            }
+            const now = Date.now();
+            lastDataAt = now;
             if (s.speedLimitKBps) {
               const wait =
                 ((count - offset) * 1000) / (1024 * s.speedLimitKBps) -
-                (Date.now() - start);
+                (now - start);
               if (wait > 0) {
                 socket.setTimeout(0);
                 await delay(wait, undefined, { signal: abort });
-                socket.setTimeout(timeout);
+                socket.setTimeout(dataTimeout);
               }
             }
-            const ack = Buffer.alloc(
-              total !== null && total > 0xffffffff ? 8 : 4,
-            );
-            if (ack.length === 8) ack.writeBigUInt64BE(BigInt(count));
-            else ack.writeUInt32BE(count >>> 0);
-            await new Promise<void>((resolve, reject) =>
-              socket!.write(ack, (e) => (e ? reject(e) : resolve())),
-            );
-            const now = Date.now();
-            if (now - last >= 500 || count === total) {
-              const speedBps = Math.round(
-                ((count - offset) * 1000) / Math.max(1, now - start),
-              );
+            if (
+              count !== total &&
+              (count - lastAcked >= 262144 || now - lastAckAt >= 200)
+            )
+              sendAck();
+            if (stalled || now - last >= 500 || count === total) {
+              const elapsedMs = Math.max(1, now - last);
+              const recentBps =
+                elapsedMs >= 200
+                  ? Math.round(((count - lastBytes) * 1000) / elapsedMs)
+                  : Math.round(
+                      ((count - offset) * 1000) / Math.max(1, now - start),
+                    );
               progress({
                 receivedBytes: count,
-                speedBps,
+                speedBps: recentBps,
                 etaSeconds:
-                  total && speedBps
-                    ? Math.ceil((total - count) / speedBps)
+                  total && recentBps
+                    ? Math.ceil((total - count) / recentBps)
                     : null,
+                ...(stalled ? { statusMessage: "Receiving" } : {}),
               });
+              stalled = false;
               last = now;
+              lastBytes = count;
             }
             if (count === total) break;
           }
       } finally {
+        clearInterval(heartbeat);
         await file.close();
       }
       abort.throwIfAborted();
       if (total !== null && count !== total)
         throw Error("Incomplete DCC transfer");
+      if (socket && !socket.destroyed && socket.writable) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(flushTimer);
+            resolve();
+          };
+          const flushTimer = setTimeout(done, 1000);
+          socket!.write(makeAck(count), done);
+        });
+        socket.end();
+      }
       const localPath = await finishFile(source, this.dirs.downloadDir, name);
       return {
         localPath,
