@@ -1444,9 +1444,15 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
     expect((await app.inject("/api/state")).json().states[0]).toMatchObject({ status: "connected", nick: "SafeNick" }),
   );
 
-  // Channel ban (474) must NOT disconnect the server
+  // Channel ban (474) must NOT disconnect the server, and drops the banned channel from session.yml
+  peer.write(":SafeNick!u@h JOIN :#banned\r\n");
+  await vi.waitFor(async () =>
+    expect(await fs.readFile(path.join(opts.configDir, "session.yml"), "utf8")).toContain("#banned"),
+  );
   peer.write(":irc.local 474 SafeNick #banned :Cannot join channel (+b)\r\n");
-  await new Promise((r) => setTimeout(r, 80));
+  await vi.waitFor(async () =>
+    expect(await fs.readFile(path.join(opts.configDir, "session.yml"), "utf8")).not.toContain("#banned"),
+  );
   expect((await app.inject("/api/state")).json().states[0].status).toBe("connected");
 
   // Server Q-Line / flood Closing Link pauses auto-reconnect cleanly as disconnected AND marks connected: false in session.yml

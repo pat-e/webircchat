@@ -497,6 +497,14 @@ export class IrcManager {
         }
         this.push("nickserv_prompt", { networkId: id, channel: target, reason: reason || message });
       }
+      if (cmd === "474" && channel(target)) {
+        const b = this.buffer(id, target);
+        b.joined = false;
+        b.users = [];
+        this.updateSession(id, s.status === "connected", target, false);
+        this.flushSession();
+        this.publish(id, b);
+      }
       const join = ["471", "473", "474", "475", "477"].includes(cmd);
       const nick = ["432", "433", "436"].includes(cmd);
       if (!join && !nick && !channel(target) && (cmd === "465" || BAN_OR_FLOOD_RE.test(message))) {
