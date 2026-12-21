@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
+import { AlertTriangle, Ban, Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
 import { closeChannelList, openBuffer, requestFocus, sendText, STATUS, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { Badge, Btn, Check, inputCls, Modal } from "./ui";
@@ -8,16 +8,43 @@ export function ChannelListModal() {
   const list = useStore((s) => s.channelList);
   const networks = useStore((s) => s.networks);
   const netStates = useStore((s) => s.netStates);
+  const alerts = useStore((s) => s.alerts);
   const [filter, setFilter] = useState("");
   const [minUsers, setMinUsers] = useState("1");
   const [hideJoined, setHideJoined] = useState(true);
   const [wrapTopics, setWrapTopics] = useState(false);
+  const [confirmBanned, setConfirmBanned] = useState<{
+    channel: string;
+    key?: string;
+    message: string;
+    updatedAt: number;
+  } | null>(null);
 
   const net = list ? networks.find((n) => n.id === list.networkId) : undefined;
   const joinedSet = useMemo(() => {
     const bufs = list ? (netStates[list.networkId]?.buffers ?? []) : [];
     return new Set(bufs.filter((b) => b.joined).map((b) => b.target.toLowerCase()));
   }, [list, netStates]);
+
+  const bannedMap = useMemo(() => {
+    const map = new Map<string, { message: string; updatedAt: number }>();
+    if (!list) return map;
+    for (const a of alerts) {
+      if (
+        a.networkId === list.networkId &&
+        a.category === "channel" &&
+        a.target &&
+        a.status !== "resolved" &&
+        /\(\+b\)|\bbanned\b|cannot join channel.*\+b/i.test(a.message)
+      ) {
+        const key = a.target.toLowerCase();
+        if (!joinedSet.has(key) && !map.has(key)) {
+          map.set(key, { message: a.message, updatedAt: a.updatedAt });
+        }
+      }
+    }
+    return map;
+  }, [list, alerts, joinedSet]);
 
   const filtered = useMemo(() => {
     if (!list) return [];
@@ -45,8 +72,9 @@ export function ChannelListModal() {
     return { channel, key };
   })();
   const directJoined = directTarget ? joinedSet.has(directTarget.channel.toLowerCase()) : false;
+  const directBan = directTarget && !directJoined ? bannedMap.get(directTarget.channel.toLowerCase()) : undefined;
 
-  const join = async (channel: string, key?: string) => {
+  const doJoin = async (channel: string, key?: string) => {
     const existing = (netStates[list.networkId]?.buffers ?? []).find(
       (b) => b.joined && b.target.toLowerCase() === channel.toLowerCase(),
     );
@@ -58,6 +86,18 @@ export function ChannelListModal() {
     requestFocus(list.networkId, channel);
     closeChannelList();
     await sendText(list.networkId, STATUS, key ? `/join ${channel} ${key}` : `/join ${channel}`);
+  };
+
+  const join = async (channel: string, key?: string) => {
+    const k = channel.toLowerCase();
+    if (!joinedSet.has(k)) {
+      const ban = bannedMap.get(k);
+      if (ban) {
+        setConfirmBanned({ channel, key, ...ban });
+        return;
+      }
+    }
+    await doJoin(channel, key);
   };
 
   const refresh = () => {
@@ -77,9 +117,11 @@ export function ChannelListModal() {
   };
 
   return (
+    <>
     <Modal
       title={`Channel list${net ? ` — ${net.name}` : ""}`}
       onClose={closeChannelList}
+      dismissable={!confirmBanned}
       extraWide
       footer={
         <>
@@ -117,11 +159,23 @@ export function ChannelListModal() {
           </div>
           {directTarget && (
             <Btn
-              kind={directJoined ? "outline" : "primary"}
+              kind={directJoined ? "outline" : directBan ? "outline" : "primary"}
+              className={directBan ? "!border-red-500/40 !text-red-300 hover:!bg-red-950/50" : undefined}
               onClick={() => void join(directTarget.channel, directTarget.key)}
-              title={directJoined ? `Open ${directTarget.channel}` : `Join ${directTarget.channel} directly`}
+              title={
+                directJoined
+                  ? `Open ${directTarget.channel}`
+                  : directBan
+                    ? `${directBan.message} — click to confirm before trying to join again`
+                    : `Join ${directTarget.channel} directly`
+              }
             >
-              {directJoined ? `Open ${directTarget.channel}` : `Join ${directTarget.channel}`}
+              {directBan && <Ban size={13} />}
+              {directJoined
+                ? `Open ${directTarget.channel}`
+                : directBan
+                  ? `Join ${directTarget.channel} (Banned)`
+                  : `Join ${directTarget.channel}`}
             </Btn>
           )}
           <label className="flex items-center gap-1.5 text-xs text-zinc-400">
@@ -172,21 +226,47 @@ export function ChannelListModal() {
               <tbody>
                 {shown.map((c) => {
                   const isJoined = joinedSet.has(c.channel.toLowerCase());
+                  const ban = !isJoined ? bannedMap.get(c.channel.toLowerCase()) : undefined;
                   return (
-                    <tr key={c.channel} className={`border-b border-zinc-900 ${isJoined ? "opacity-60" : "hover:bg-zinc-900/60"}`}>
+                    <tr
+                      key={c.channel}
+                      className={`border-b border-zinc-900 ${
+                        isJoined
+                          ? "opacity-60"
+                          : ban
+                            ? "bg-red-950/20 hover:bg-red-950/30"
+                            : "hover:bg-zinc-900/60"
+                      }`}
+                    >
                       <td className={`whitespace-nowrap px-3 py-1.5 ${wrapTopics ? "align-top" : ""}`}>
                         {isJoined ? (
                           <Badge tone="emerald">Joined</Badge>
+                        ) : ban ? (
+                          <Btn
+                            kind="outline"
+                            className="!border-red-500/40 !px-2.5 !py-1 text-xs !text-red-300 hover:!bg-red-950/50"
+                            title={`${ban.message} — click to confirm before retrying`}
+                            onClick={() => void join(c.channel)}
+                          >
+                            Join
+                          </Btn>
                         ) : (
                           <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
                             Join
                           </Btn>
                         )}
                       </td>
-                      <td className={`truncate px-3 py-1.5 font-medium text-emerald-300 ${wrapTopics ? "align-top" : ""}`} title={c.channel}>
-                        <span className="inline-flex max-w-full items-center gap-1">
+                      <td className={`truncate px-3 py-1.5 font-medium ${ban ? "text-red-200" : "text-emerald-300"} ${wrapTopics ? "align-top" : ""}`} title={c.channel}>
+                        <span className="inline-flex max-w-full items-center gap-1.5">
                           <Hash size={13} className="shrink-0 opacity-60" />
                           <span className="truncate">{c.channel.replace(/^#/, "")}</span>
+                          {ban && (
+                            <span title={`${ban.message} (${new Date(ban.updatedAt).toLocaleString()})`}>
+                              <Badge tone="red" className="shrink-0">
+                                <Ban size={10} /> Banned
+                              </Badge>
+                            </span>
+                          )}
                         </span>
                       </td>
                       <td className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300 ${wrapTopics ? "align-top" : ""}`}>
@@ -210,5 +290,42 @@ export function ChannelListModal() {
         </div>
       </div>
     </Modal>
+    {confirmBanned && (
+      <Modal
+        title={`Join banned channel ${confirmBanned.channel}?`}
+        onClose={() => setConfirmBanned(null)}
+        footer={
+          <>
+            <Btn kind="outline" autoFocus onClick={() => setConfirmBanned(null)}>
+              Cancel
+            </Btn>
+            <Btn
+              kind="danger"
+              onClick={() => {
+                const target = confirmBanned;
+                setConfirmBanned(null);
+                void doJoin(target.channel, target.key);
+              }}
+            >
+              Try joining anyway
+            </Btn>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm text-zinc-300">
+          <div className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+            <AlertTriangle size={16} className="mt-0.5 shrink-0 text-red-400" />
+            <div className="space-y-1">
+              <div className="font-medium text-red-100">{confirmBanned.message}</div>
+              <div className="text-red-300/80">Last seen {new Date(confirmBanned.updatedAt).toLocaleString()}</div>
+            </div>
+          </div>
+          <p className="text-zinc-400">
+            Repeatedly trying to join a channel you&apos;re banned from can trigger a server flood/ban. Only continue if you believe the ban has expired or been lifted.
+          </p>
+        </div>
+      </Modal>
+    )}
+    </>
   );
 }

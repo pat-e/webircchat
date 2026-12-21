@@ -589,3 +589,78 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   await flush();
   expect(lastPayload("/settings")).toMatchObject({ ctcpVersion: "HexChat 2.16.1" });
 });
+
+it("marks banned channels in ChannelListModal and confirms before joining", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const bannedState: State = {
+    ...state,
+    alerts: [
+      {
+        id: "a-ban",
+        key: "chan:n1:#zw-chat",
+        category: "channel",
+        networkId: "n1",
+        networkName: "Rizon",
+        target: "#ZW-CHAT",
+        title: "Cannot join channel",
+        message: "#ZW-CHAT: Cannot join channel (+b)",
+        status: "acknowledged",
+        resolutionNote: null,
+        count: 1,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        resolvedAt: null,
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      const body = url.includes("/messages") ? history : url.includes("/state") ? bannedState : { basePath: "" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  setState({
+    view: "chat",
+    channelList: {
+      networkId: "n1",
+      status: "done",
+      channels: [
+        { channel: "#ZW-CHAT", users: 42, topic: "Chat room" },
+        { channel: "#general", users: 100, topic: "General" },
+      ],
+    },
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+
+  const listDialog = host.querySelector('[role="dialog"]')!;
+  expect(listDialog.textContent).toContain("Banned");
+
+  const zwRow = [...listDialog.querySelectorAll("tr")].find((r) => r.textContent?.includes("ZW-CHAT"))!;
+  const joinBtn = zwRow.querySelector("button")!;
+  await act(async () => joinBtn.click());
+
+  const dialogs = [...host.querySelectorAll('[role="dialog"]')];
+  expect(dialogs).toHaveLength(2);
+  const confirm = dialogs[1];
+  expect(confirm.textContent).toContain("Join banned channel #ZW-CHAT?");
+  const cancelBtn = [...confirm.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel")!;
+  expect(document.activeElement).toBe(cancelBtn);
+
+  // Cancel prevents joining
+  await act(async () => cancelBtn.click());
+  expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+  // Confirming proceeds with the join
+  await act(async () => joinBtn.click());
+  const confirm2 = host.querySelectorAll('[role="dialog"]')[1];
+  const retryBtn = [...confirm2.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Try joining anyway")!;
+  await act(async () => retryBtn.click());
+  await flush();
+  expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+});
