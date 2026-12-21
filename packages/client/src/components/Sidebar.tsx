@@ -158,11 +158,23 @@ export function Sidebar() {
             <MessageSquare size={16} strokeWidth={2.5} />
           </span>
           <span className="text-base font-semibold tracking-tight text-white">webircchat</span>
+          {hasToken() && (
+            <button
+              type="button"
+              onClick={logout}
+              className="ml-auto rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut size={14} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPrefs({ streamerMode: !prefs.streamerMode })}
             className={cx(
-              "ml-auto rounded p-1 transition-colors",
+              "rounded p-1 transition-colors",
+              !hasToken() && "ml-auto",
               prefs.streamerMode
                 ? "bg-purple-500/20 text-purple-300 ring-1 ring-purple-500/40 hover:bg-purple-500/30"
                 : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
@@ -265,11 +277,6 @@ export function Sidebar() {
           <Btn kind="outline" className="flex-1" onClick={() => setEditing("new")}>
             <Plus size={14} /> Add Network
           </Btn>
-          {hasToken() && (
-            <Btn kind="ghost" onClick={logout} title="Sign out" aria-label="Sign out">
-              <LogOut size={16} />
-            </Btn>
-          )}
         </div>
       </aside>
       {editing && <NetworkModal network={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
