@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
+  CHANNEL_REQUEST_RULES,
   DEFAULT_UI_PREFS,
   type Alert,
   type BufferState,
@@ -61,6 +62,7 @@ export interface AppState {
   ws: "connecting" | "open" | "closed";
   authRequired: boolean;
   authUsernameRequired: boolean;
+  requestRules: ChannelRequestRule[];
   networks: PublicNetwork[];
   netStates: Record<string, NetworkState>;
   alerts: Alert[];
@@ -174,6 +176,7 @@ let state: AppState = {
   ws: "connecting",
   authRequired: false,
   authUsernameRequired: false,
+  requestRules: CHANNEL_REQUEST_RULES,
   networks: [],
   netStates: {},
   alerts: [],
@@ -673,6 +676,7 @@ function applyState(d: State) {
     }
     return {
       ready: true,
+      requestRules: d.requestRules ?? CHANNEL_REQUEST_RULES,
       networks: d.networks,
       nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
       nickServPrompt: s.nickServPrompt && netStates[s.nickServPrompt.networkId] ? s.nickServPrompt : null,
@@ -910,6 +914,15 @@ export function openChannelList(networkId: string) {
 
 export function closeChannelList() {
   setState({ channelList: null });
+}
+
+export async function refreshRequestRules(signal?: AbortSignal) {
+  try {
+    const { rules } = await api.requestRules();
+    if (!signal?.aborted && Array.isArray(rules)) setState({ requestRules: rules });
+  } catch {
+    // Keep the last known rules if the server is unavailable.
+  }
 }
 
 export function openChannelRequestHelper(helper: ChannelRequestHelperState) {

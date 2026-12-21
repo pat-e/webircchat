@@ -10,6 +10,7 @@ import {
 } from "@webircchat/shared";
 import { atom, config, line } from "../config";
 import { redactSettings, type DB } from "../db";
+import { loadRequestRules } from "../requestRules";
 import { loadPresets } from "../presets";
 import { readExtractPasswordsFile, saveExtractPasswordsFile } from "../xdcc/extractor";
 import type { UiPrefsStore } from "../uiPrefs";
@@ -74,6 +75,9 @@ export function api(
       externalAuth: paths.externalAuth || headerAuth,
     };
   });
+  app.get("/request-rules", async () =>
+    loadRequestRules(paths.configDir ?? config.configDir),
+  );
   app.get("/presets", async () =>
     loadPresets(paths.configDir ?? config.configDir),
   );

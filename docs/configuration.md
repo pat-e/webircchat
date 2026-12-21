@@ -46,6 +46,24 @@ Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgr
 
 On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to `WebIRCChat 1.1` with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
 
+## Manual channel requests
+
+On startup the server copies the [commented template](../request-rules.yml) to `/config/request-rules.yml` if missing. For matching packs, Search and chat open a copy-and-paste helper instead of sending an automatic XDCC request.
+
+```yaml
+includeBuiltIn: true
+rules:
+  - host: "example.net"
+    announceChannel: "#packs"
+    requestChannel: "#requests"
+    commandPrefix: "!get"
+    sslCommandPrefix: "!sget"
+```
+
+Quote channel names so YAML keeps the `#`. The optional `host` matches part of a server name. Omit it for all networks. Runtime entries override image and built-in entries with the same host and announcement channel, ignoring case. Set `includeBuiltIn: false` to disable the built-in Abjects and SceneP2P rules.
+
+Click **Refresh** in Search or reload the page after editing. No restart is needed. Check `GET /api/request-rules` for active rules and configuration warnings.
+
 ## Custom server presets (`presets.yml`)
 
 On first startup, `webircchat` copies the repo's [`presets.yml`](../presets.yml) into `${CONFIG_DIR}/presets.yml` (normally `/config/presets.yml`) if it doesn't already exist. Existing files are never overwritten, so you can pre-drop a custom `presets.yml` before first launch or edit it later without restarting the container (just reopen **Add network**).

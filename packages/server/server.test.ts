@@ -1,5 +1,6 @@
+import { loadRequestRules, seedRequestRules } from "./src/requestRules";
 import { AlertManager } from "./src/alerts";
-import { BUILTIN_NETWORK_PRESETS, parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
+import { BUILTIN_NETWORK_PRESETS, CHANNEL_REQUEST_RULES, parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import { parse, stringify } from "yaml";
@@ -418,6 +419,86 @@ it("retries timed out requests up to the configured count", async () => {
   expect(db.alerts()).toMatchObject([{ key: `xdcc:${t.id}`, title: "Download failed", count: 1 }]);
   q.retry(t.id);
   expect(db.alerts()[0]).toMatchObject({ status: "resolved", resolutionNote: "Retrying" });
+});
+
+it("seeds request rules once and falls back when the image file is missing", async () => {
+  const { configDir } = await temp();
+  const file = path.join(configDir, "request-rules.yml");
+  await seedRequestRules(configDir);
+  expect(await fs.readFile(file, "utf8")).toBe(
+    await fs.readFile(path.resolve(__dirname, "../../request-rules.yml"), "utf8"),
+  );
+  await fs.writeFile(file, "# user edits");
+  await seedRequestRules(configDir);
+  expect(await fs.readFile(file, "utf8")).toBe("# user edits");
+  await fs.unlink(file);
+  await seedRequestRules(configDir, path.join(configDir, "missing.yml"));
+  expect(parse(await fs.readFile(file, "utf8"))).toEqual({ includeBuiltIn: true, rules: [] });
+});
+
+it("merges runtime request rules over image and built-in rules ignoring case", async () => {
+  const { configDir } = await temp();
+  const image = path.join(configDir, "image.yml");
+  await fs.writeFile(image, `rules:
+  - host: abjects.net
+    announceChannel: "#beast-xdcc"
+    requestChannel: "#image"
+    commandPrefix: "!get"
+`);
+  await fs.writeFile(path.join(configDir, "request-rules.yml"), `rules:
+  - host: " Abjects.NET "
+    announceChannel: " #BEAST-XDCC "
+    requestChannel: " #custom "
+    commandPrefix: " !fetch "
+    sslCommandPrefix: " !secure "
+`);
+  const { rules, warning } = loadRequestRules(configDir, image);
+  expect(warning).toBeUndefined();
+  expect(rules).toHaveLength(CHANNEL_REQUEST_RULES.length);
+  expect(rules[0]).toMatchObject({
+    host: "Abjects.NET", announceChannel: "#BEAST-XDCC", requestChannel: "#custom",
+    commandPrefix: "!fetch", sslCommandPrefix: "!secure",
+    note: "Packs announced in #BEAST-XDCC are requested manually in #custom using !fetch.",
+  });
+});
+
+it("warns on malformed YAML and skips only invalid request rules", async () => {
+  const { configDir } = await temp();
+  const file = path.join(configDir, "request-rules.yml");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  await fs.writeFile(file, "rules: [");
+  const fallback = loadRequestRules(configDir);
+  expect(fallback.rules).toEqual(CHANNEL_REQUEST_RULES);
+  expect(fallback.warning).toContain("YAML");
+  expect(warn).toHaveBeenCalledWith(fallback.warning);
+  await fs.writeFile(file, `includeBuiltIn: false
+rules:
+  - {announceChannel: packs, requestChannel: "#chat", commandPrefix: "!get"}
+  - {announceChannel: "#packs", requestChannel: "#chat", commandPrefix: "!get", note: " Ask here "}
+`);
+  const partial = loadRequestRules(configDir);
+  expect(partial.warning).toContain("skipped rule 1");
+  expect(partial.rules).toMatchObject([{ note: "Ask here" }]);
+});
+
+it("GET /api/request-rules and state reload runtime edits under BASE_PATH", async () => {
+  const opts = await temp();
+  const app = await buildServer({ ...opts, basePath: "/irc", password: "" });
+  cleanup.push(() => app.close());
+  const file = path.join(opts.configDir, "request-rules.yml");
+  await fs.access(file);
+  for (const commandPrefix of ["!fetch", "!get"]) {
+    const rule = { announceChannel: "#packs", requestChannel: "#chat", commandPrefix };
+    await fs.writeFile(file, stringify({ includeBuiltIn: false, rules: [rule] }));
+    const response = await app.inject("/irc/api/request-rules");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      includeBuiltIn: false, configPath: file, rules: [rule],
+    });
+    const snapshot = await app.inject("/irc/api/state");
+    expect(snapshot.json().requestRules).toEqual(response.json().rules);
+  }
 });
 
 it("seeds presets once and preserves runtime edits", async () => {

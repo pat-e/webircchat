@@ -1,6 +1,7 @@
 *
 !package.json
 !presets.yml
+!request-rules.yml
 !package-lock.json
 !docker-entrypoint.sh
 !packages/

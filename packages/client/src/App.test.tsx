@@ -758,6 +758,43 @@ it("shows live cooldown timers in NickServModal and ChannelListModal", async () 
   expect(text).toContain("Auto-send when ready");
 });
 
+it("uses custom request rules from state in Search and reloads them on Refresh", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const rule = {
+    id: "custom", host: "rizon.net", announceChannel: "#packs",
+    requestChannel: "#chat", commandPrefix: "!fetch", note: "Use the chat channel.",
+  };
+  let refreshed = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    calls.push(url);
+    if (url.includes("/request-rules")) {
+      if (!refreshed) return new Response(null, { status: 503 });
+      return Response.json({ rules: [{ ...rule, commandPrefix: "!new" }] });
+    }
+    if (url.includes("/state")) return Response.json({ ...state, requestRules: [rule] });
+    if (url.includes("/messages")) return Response.json(history);
+    if (url.includes("/xdcc/search")) return Response.json({
+      results: [{ source: "local", host: "irc.rizon.net", networkId: "n1", channel: "#packs",
+        bot: "Bot", packNumber: 8, filename: "example.mkv" }],
+    });
+    return Response.json({ basePath: "" });
+  }));
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await click("!fetch Helper");
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Manual request — #chat");
+  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!.value).toBe("!fetch example.mkv");
+  await act(async () => setState({ channelRequestHelper: null }));
+  refreshed = true;
+  await click("Refresh");
+  expect(host.textContent).toContain("!new Helper");
+  expect(calls.some((url) => url.includes("/xdcc/import") || url.includes("/xdcc/transfers"))).toBe(false);
+});
+
 it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without auto-sending", async () => {
   const { App } = await import("./App");
   const { getState, setState } = await import("./lib/store");

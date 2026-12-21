@@ -1,4 +1,5 @@
 import type {
+  ChannelRequestRule,
   Message,
   NetworkState,
   NickServRequest,
@@ -12,6 +13,13 @@ import type {
   Transfer,
   UiPrefs,
 } from "@webircchat/shared";
+
+export interface RequestRulesResponse {
+  rules: ChannelRequestRule[];
+  includeBuiltIn: boolean;
+  configPath: string;
+  warning?: string;
+}
 
 declare global {
   interface Window {
@@ -184,6 +192,7 @@ export const api = {
   purgeAlerts: (body: { olderThanDays?: number | null; includeActive?: boolean }) =>
     request("POST", "/alerts/purge", body),
   exportAlerts: () => downloadAttachment(apiUrl("/alerts/export"), "webircchat-alerts.txt"),
+  requestRules: () => request<RequestRulesResponse>("GET", "/request-rules"),
   presets: () => request<{ presets: NetworkPreset[]; includeBuiltIn: boolean; configPath: string; warning?: string }>("GET", "/presets"),
   config: () => request<ServerConfig>("GET", "/config"),
   state: () => request<State>("GET", "/state"),

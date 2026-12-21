@@ -18,6 +18,7 @@ COPY --from=unrar /usr/bin/unrar-alpine /usr/bin/unrar
 COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
 COPY presets.yml ./
+COPY request-rules.yml ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
 COPY packages/client/package.json packages/client/

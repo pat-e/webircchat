@@ -138,7 +138,8 @@ function PackChips({ m }: { m: Message }) {
   const [busy, setBusy] = useState<string | null>(null);
   const netHost = useStore((s) => s.networks.find((n) => n.id === m.networkId)?.host);
   const channel = isChannel(m.target) ? m.target : "";
-  const requestRule = findChannelRequestRule(netHost, channel);
+  const requestRules = useStore((s) => s.requestRules);
+  const requestRule = findChannelRequestRule(netHost, channel, requestRules);
   const key = (p: Pack) => `${p.bot}#${p.packNumber}`;
 
   const queue = async (packs: Pack[]) => {

@@ -248,11 +248,12 @@ export const CHANNEL_REQUEST_RULES: ChannelRequestRule[] = [
 export function findChannelRequestRule(
   host: string | undefined,
   channel: string | undefined,
+  rules: readonly ChannelRequestRule[] = CHANNEL_REQUEST_RULES,
 ): ChannelRequestRule | undefined {
   if (!channel) return undefined;
   const ch = channel.trim().toLowerCase();
   const h = (host || "").trim().toLowerCase();
-  return CHANNEL_REQUEST_RULES.find(
+  return rules.find(
     (r) =>
       r.announceChannel.toLowerCase() === ch &&
       (!r.host || !h || h.includes(r.host.toLowerCase())),
@@ -318,6 +319,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 };
 
 export interface State {
+  requestRules?: ChannelRequestRule[];
   alerts: Alert[];
   networks: PublicNetwork[];
   states: NetworkState[];

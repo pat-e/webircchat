@@ -1,0 +1,44 @@
+# Manual channel requests
+# Some channels announce packs but require you to request them elsewhere.
+# For matching packs in Search and chat, clicking the helper opens a command
+# you can copy and paste instead of automatically sending /msg <bot> xdcc send.
+# Edit /config/request-rules.yml, then click Refresh in Search or reload the
+# page. Changes apply live without restarting the container.
+#
+# Built-in rules (already active when includeBuiltIn is true — no need to copy):
+#   Abjects (abjects.net): #BEAST-XDCC -> #beast-chat (!get)
+#   SceneP2P (scenep2p.net): #THE.SOURCE and #THE.SOURCE.NOSPAM
+#     -> #THE.LOUNGE (!get or !sget for TLS)
+# Set this to false to disable the built-in rules.
+includeBuiltIn: true
+
+# How to find rules for a new network/channel:
+#   Check the channel topic or join the companion chat/lounge channel (e.g.
+#   #beast-chat or #THE.LOUNGE) and type "!help" to see the bot's request
+#   commands (such as !get, !sget, or !send).
+#
+# Always quote "#channel" names because YAML treats # as a comment.
+# host: optional text to match anywhere in the IRC server's hostname.
+#   Omit it to match all networks. Host and channel matching ignores case.
+# announceChannel: the channel where you see the pack announcement.
+# requestChannel: the channel where you paste the request.
+# commandPrefix: the command before the filename (or pack number if unknown).
+# sslCommandPrefix: optional alternative command for TLS requests.
+# note: optional single line of instructions shown in the helper. If omitted,
+#   the helper describes where and how to request the pack.
+# A rule with the same host and announceChannel overrides a built-in rule.
+#
+# To try these examples, change "rules: []" to "rules:" and remove the first
+# "# " from each line of the entries you want. Keep the remaining indentation.
+rules: []
+#   - host: "example.net"
+#     announceChannel: "#releases"
+#     requestChannel: "#requests"
+#     commandPrefix: "!get"
+#
+#   - host: "example.org"
+#     announceChannel: "#packs"
+#     requestChannel: "#lounge"
+#     commandPrefix: "!get"
+#     sslCommandPrefix: "!sget"
+#     note: "Join #lounge first, then paste the command there."

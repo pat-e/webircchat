@@ -10,6 +10,7 @@ import type { Push, State } from "@webircchat/shared";
 import { config, atom, line } from "./config";
 import { DB, redactSettings } from "./db";
 import { loadSession } from "./session";
+import { loadRequestRules, seedRequestRules } from "./requestRules";
 import { seedPresets } from "./presets";
 import { seedExtractPasswords } from "./xdcc/extractor";
 import { UiPrefsStore } from "./uiPrefs";
@@ -25,6 +26,7 @@ export async function buildServer(
   const base = opts.basePath;
   const db = new DB(opts.configDir);
   await seedPresets(opts.configDir);
+  await seedRequestRules(opts.configDir);
   seedExtractPasswords(opts.configDir);
   await app.register(websocket);
   const push: Push = (type, data) => {
@@ -47,6 +49,7 @@ export async function buildServer(
     alerts,
   ));
   const state = (): State => ({
+    requestRules: loadRequestRules(opts.configDir).rules,
     networks: db.networks().map(redact),
     states: db.networks().map((n) => irc.state(n.id)),
     alerts: alerts.list(),

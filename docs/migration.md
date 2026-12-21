@@ -8,8 +8,10 @@ Every file created by the container belongs strictly to the single `PUID:PGID` u
 
 | Volume | What's inside | Required for migration? |
 | --- | --- | --- |
-| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, pack index, transfer history), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
+| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, pack index, transfer history), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `request-rules.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
 | `/irc` (`downloads/`, `incomplete/`) | Completed downloads and in-progress/staging files | **Optional** — if empty on the new host, `downloads/` and `incomplete/` are recreated automatically on startup |
+
+Keep `/config/request-rules.yml` to preserve manual channel requests. If missing, the server copies the image template on startup. Verify the restored rules with `GET /api/request-rules`.
 
 ## Step-by-step migration
 

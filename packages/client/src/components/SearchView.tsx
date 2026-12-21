@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Check, Download, Loader2, MessageSquare, RefreshCw,
 import { findChannelRequestRule, type SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatBytes, parseSizeText } from "../lib/format";
-import { errText, getState, openChannelRequestHelper, toast, useStore } from "../lib/store";
+import { errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 type SortKey = "filename" | "size" | "bot" | "packNumber";
@@ -11,6 +11,7 @@ const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumb
 const sizeOf = (r: SearchResult) => r.sizeBytes ?? parseSizeText(r.size);
 
 export function SearchView() {
+  const requestRules = useStore((s) => s.requestRules);
   const view = useStore((s) => s.view);
   const [q, setQ] = useState("");
   const [botFilter, setBotFilter] = useState("");
@@ -27,6 +28,7 @@ export function SearchView() {
   const run = useCallback(async (term: string) => {
     abort.current?.abort();
     const ac = (abort.current = new AbortController());
+    void refreshRequestRules(ac.signal);
     setLoading(true);
     setError("");
     try {
@@ -199,7 +201,7 @@ export function SearchView() {
                     </td>
                     <td className="px-3 py-2 text-right sm:pr-5">
                       {(() => {
-                        const rule = findChannelRequestRule(r.host, r.channel);
+                        const rule = findChannelRequestRule(r.host, r.channel, requestRules);
                         if (rule && !queued[k]) {
                           return (
                             <Btn
