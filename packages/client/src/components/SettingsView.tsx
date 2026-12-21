@@ -114,24 +114,6 @@ export function SettingsView() {
         title="Settings"
         icon={<SettingsIcon size={18} />}
         subtitle="Download manager, DCC and interface"
-        actions={
-          <>
-            {dirty && (
-              <Btn
-                kind="ghost"
-                onClick={() => {
-                  setDraft(toDraft(settings));
-                  setDirty(false);
-                }}
-              >
-                <RotateCcw size={14} /> Reset
-              </Btn>
-            )}
-            <Btn kind="primary" onClick={() => void save()} disabled={!dirty || saving}>
-              <Save size={14} /> Save
-            </Btn>
-          </>
-        }
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
@@ -218,6 +200,23 @@ export function SettingsView() {
             </dl>
             <p className="mt-3 text-xs text-zinc-500">These are set with environment variables on the server and are read-only here.</p>
           </Card>
+
+          <div className="flex items-center justify-end gap-2 pt-1 lg:col-span-2">
+            {dirty && (
+              <Btn
+                kind="ghost"
+                onClick={() => {
+                  setDraft(toDraft(settings));
+                  setDirty(false);
+                }}
+              >
+                <RotateCcw size={14} /> Reset
+              </Btn>
+            )}
+            <Btn kind="primary" onClick={() => void save()} disabled={!dirty || saving}>
+              <Save size={14} /> Save
+            </Btn>
+          </div>
         </div>
       </div>
     </div>
