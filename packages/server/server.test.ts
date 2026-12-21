@@ -1,5 +1,5 @@
 import { AlertManager } from "./src/alerts";
-import type { Message, ServerEvent } from "@webircchat/shared";
+import { BUILTIN_NETWORK_PRESETS, type Message, type ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import { parse, stringify } from "yaml";
@@ -475,7 +475,7 @@ presets:
 `,
   );
   const result = await loadPresets(configDir, image);
-  expect(result.presets).toHaveLength(17);
+  expect(result.presets).toHaveLength(BUILTIN_NETWORK_PRESETS.length + 1);
   expect(result.presets.slice(0, 3).map((p) => p.name)).toEqual([
     "Runtime",
     "Alternate",
@@ -507,7 +507,7 @@ it("warns on malformed YAML and skips only invalid entries", async () => {
   await fs.writeFile(file, "presets: [");
   const fallback = await loadPresets(configDir, image);
   expect(fallback.warning).toContain("YAML");
-  expect(fallback.presets).toHaveLength(16);
+  expect(fallback.presets).toHaveLength(BUILTIN_NETWORK_PRESETS.length);
   await fs.writeFile(
     file,
     `
@@ -1464,7 +1464,7 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
   expect((await app.inject("/api/state")).json().states[0].status).toBe("connected");
 
   // Server Q-Line / flood Closing Link pauses auto-reconnect cleanly as disconnected AND marks connected: false in session.yml
-  peer.write("ERROR :Closing Link: SafeNick[host] (services.relaxedirc.net (Q-Lined: [gypsy] flood))\r\n");
+  peer.write("ERROR :Closing Link: SafeNick[host] (services.irc.local (Q-Lined: [oper] flood))\r\n");
   peer.end();
   await vi.waitFor(async () =>
     expect((await app.inject("/api/state")).json().states[0].status).toBe("disconnected"),
@@ -1494,7 +1494,7 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
     raw2 += chunk.toString();
     if (!sentFlood432 && raw2.includes("NICK wirc5189")) {
       sentFlood432 = true;
-      peer2.write(":irc.local 432 * wirc5189 :Nickname is unavailable: [gypsy] flood\r\n");
+      peer2.write(":irc.local 432 * wirc5189 :Nickname is unavailable: [oper] flood\r\n");
     }
   });
   await vi.waitFor(async () =>

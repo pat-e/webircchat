@@ -23,7 +23,6 @@ export const BUILTIN_NETWORK_PRESETS: NetworkPreset[] = [
   { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, language: "English / Intl", builtIn: true },
   { id: "openjoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true, rejectUnauthorized: false, language: "Italian", builtIn: true },
   { id: "pureirc", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true, rejectUnauthorized: false, language: "English", builtIn: true },
-  { id: "relaxedirc", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true, language: "English", builtIn: true },
   { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, language: "English", builtIn: true },
   { id: "scenep2p", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true, language: "English", builtIn: true },
   { id: "terrachat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true, rejectUnauthorized: false, language: "Spanish", builtIn: true },
