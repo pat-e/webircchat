@@ -1,0 +1,112 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PublicNetwork, Settings } from "@webircchat/shared";
+import { api } from "../lib/api";
+import { getState, setState } from "../lib/store";
+import { NetworkModal } from "./NetworkModal";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const presets = ["Rizon", "Second", "Third", "Fourth"].map((name) => ({
+  id: name, name, host: `irc.${name.toLowerCase()}.net`, port: 6697, tls: true, autoJoin: ["#chat"],
+}));
+const existing: PublicNetwork = {
+  ...presets[0], host: "IRC.RIZON.NET", rejectUnauthorized: true, nick: "me", altNick: "", username: "u",
+  realname: "r", saslUsername: "", autoConnect: true, createdAt: 1,
+};
+const initial = getState();
+let root: Root;
+let container: HTMLElement;
+const close = vi.fn();
+const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+const click = async (label: string) => act(async () => button(label).click());
+const open = async () => act(async () => root.render(<NetworkModal onClose={close} />));
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  close.mockClear();
+  setState({
+    networks: [existing],
+    settings: { defaultNick: "testnick", defaultAltNick: "alt", defaultUsername: "user", defaultRealname: "Test User" } as Settings,
+  });
+  vi.spyOn(api, "presets").mockResolvedValue({ presets, includeBuiltIn: true, configPath: "" });
+  vi.spyOn(api, "createNetwork").mockResolvedValue(existing);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  setState(initial);
+  vi.restoreAllMocks();
+});
+
+it("disables saved hosts and starts on the first available preset", async () => {
+  await open();
+  const select = container.querySelector("select")!;
+  expect(select.options[0].disabled).toBe(true);
+  expect(select.options[0].textContent).toContain("already added");
+  expect(select.value).toBe("Second");
+  expect(container.querySelector<HTMLInputElement>('[placeholder="irc.example.net"]')!.value).toBe("irc.second.net");
+});
+
+it("starts on blank Custom when every preset is saved", async () => {
+  setState({ networks: presets.map((p) => ({ ...existing, ...p })) });
+  await open();
+  expect(container.querySelector("select")!.value).toBe("custom");
+  for (const placeholder of ["My network", "irc.example.net"])
+    expect(container.querySelector<HTMLInputElement>(`[placeholder="${placeholder}"]`)!.value).toBe("");
+});
+
+it("blocks custom duplicates regardless of case or surrounding whitespace", async () => {
+  await open();
+  const input = container.querySelector<HTMLInputElement>('[placeholder="irc.example.net"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " irc.Rizon.net ");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Add network");
+  expect(container.textContent).toContain('Already added as "Rizon"');
+  expect(api.createNetwork).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("checks only available presets and creates the remaining selections with the default identity", async () => {
+  await open();
+  await click("Multi-connect");
+  const boxes = [...container.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')];
+  expect(boxes.map((b) => b.checked)).toEqual([true, false, true, true, true]);
+  expect(boxes[1].disabled).toBe(true);
+  await click("Deselect all");
+  expect(button("Connect 0 networks").disabled).toBe(true);
+  await click("Select all");
+  expect(boxes[1].checked).toBe(false);
+  act(() => boxes[3].click());
+  await click("Connect 2 networks");
+  expect(vi.mocked(api.createNetwork).mock.calls.map(([body]) => body)).toEqual(
+    ["Second", "Fourth"].map((name) => ({
+      name, host: `irc.${name.toLowerCase()}.net`, port: 6697, tls: true, autoJoin: ["#chat"],
+      rejectUnauthorized: true, autoConnect: true, nick: "testnick", altNick: "alt", username: "user", realname: "Test User",
+    })),
+  );
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("continues after errors and skips hosts added during the batch", async () => {
+  vi.mocked(api.createNetwork).mockImplementationOnce(async () => {
+    setState({ networks: [existing, { ...existing, ...presets[2] }] });
+    throw new Error("failed");
+  });
+  await open();
+  await click("Multi-connect");
+  act(() => container.querySelector<HTMLInputElement>("fieldset input")!.click());
+  await click("Add 3 networks");
+  expect(vi.mocked(api.createNetwork).mock.calls.map(([body]) => [body.name, body.autoConnect])).toEqual([
+    ["Second", false], ["Fourth", false],
+  ]);
+  expect(getState().toasts.at(-1)?.text).toBe("Added 1 network, 1 failed");
+  expect(close).toHaveBeenCalledOnce();
+});
