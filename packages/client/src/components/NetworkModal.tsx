@@ -7,7 +7,20 @@ import { Btn, Check, Field, inputCls, Modal } from "./ui";
 const PRESETS = [
   { id: "rizon", label: "Rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true },
   { id: "libera", label: "Libera.Chat", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true },
+  { id: "abandoned", label: "Abandoned-IRC", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true },
+  { id: "abjects", label: "Abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true },
+  { id: "arabaphenix", label: "ArabaPhenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6697, tls: true },
   { id: "coreirc", label: "CoreIRC", name: "CoreIRC", host: "irc.coreirc.net", port: 6697, tls: true },
+  { id: "devilirc", label: "DevilIRC", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false },
+  { id: "ircfiles", label: "IRC-Files", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false },
+  { id: "irchighway", label: "IRCHighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true },
+  { id: "openjoke", label: "OpenJoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true },
+  { id: "pureirc", label: "PureIRC", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true },
+  { id: "relaxedirc", label: "RelaxedIRC", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true },
+  { id: "scenep2p", label: "SceneP2P", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true },
+  { id: "terrachat", label: "TerraChat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true },
+  { id: "undernet", label: "UnderNet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false },
+  { id: "williamgattone", label: "WilliamGattone", name: "WilliamGattone", host: "irc.williamgattone.it", port: 6697, tls: true },
   { id: "custom", label: "Custom…", name: "", host: "", port: 6697, tls: true },
 ];
 
