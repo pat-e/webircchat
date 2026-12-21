@@ -1,7 +1,6 @@
-FROM node:20-bookworm-slim AS builder
+FROM node:20-alpine AS builder
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
@@ -10,10 +9,9 @@ RUN npm ci
 COPY packages/ packages/
 RUN npm run build && npm prune --omit=dev
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:20-alpine AS runtime
 WORKDIR /app
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gosu tini tzdata ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache su-exec tini tzdata ca-certificates
 COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
 COPY packages/shared/package.json packages/shared/
@@ -28,4 +26,4 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=9000 BASE_PATH="" \
     PUID=1000 PGID=1000 UMASK=002 TZ=UTC
 EXPOSE 9000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||9000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
