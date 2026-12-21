@@ -401,7 +401,7 @@ export class XdccQueueManager {
         networkId: t.networkId,
         networkName: this.db.network(t.networkId).name,
         target: t.bot,
-        message: `${t.filename || `${t.bot} #${t.packNumber}`}: ${error}`,
+        message: `${t.filename || (t.packNumber > 0 ? `${t.bot} #${t.packNumber}` : t.bot)}: ${error}`,
       });
     this.update(t, {
       status: again ? "queued" : "failed",

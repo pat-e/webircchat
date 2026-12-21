@@ -26,7 +26,7 @@ export function TransferBar() {
       <DownloadCloud size={18} className="shrink-0 text-emerald-400" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate font-medium text-zinc-100">{main.filename || `${main.bot} #${main.packNumber}`}</span>
+          <span className="min-w-0 flex-1 truncate font-medium text-zinc-100">{main.filename || (main.packNumber > 0 ? `${main.bot} #${main.packNumber}` : main.bot)}</span>
           <span className="hidden shrink-0 text-zinc-500 sm:inline">
             {active} active{queued ? ` · ${queued} queued` : ""}
           </span>

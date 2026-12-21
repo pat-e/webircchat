@@ -149,10 +149,12 @@ it("keeps Remove without a Download button on completed transfers", async () => 
   await act(async () => root.render(<App />));
   await flush();
   await flush();
-  const completed = { ...state.transfers[0], status: "completed", localPath: "/downloads/file.bin", completedAt: 2 };
+  const completed = { ...state.transfers[0], packNumber: 0, status: "completed", localPath: "/downloads/file.bin", completedAt: 2 };
   await act(async () => FakeWS.last!.onmessage!({ data: JSON.stringify({ type: "transfer_update", data: completed }) }));
   await click("Downloads");
   const row = host.querySelector('[title="/downloads/file.bin"]')!.closest("li")!;
+  expect(row.textContent).toContain("Bot · direct DCC");
+  expect(row.textContent).not.toContain("#0");
   expect(row.textContent).not.toContain("Download");
   const remove = row.querySelector<HTMLButtonElement>('button[aria-label="Remove"]')!;
   await act(async () => remove.click());

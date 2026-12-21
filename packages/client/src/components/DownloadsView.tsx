@@ -300,7 +300,7 @@ function ActiveRow({ t }: { t: Transfer }) {
     <li className="space-y-1.5 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 basis-36 truncate text-sm font-medium text-white" title={t.filename || undefined}>
-          {t.filename || `${t.bot} #${t.packNumber}`}
+          {t.filename || (t.packNumber > 0 ? `${t.bot} #${t.packNumber}` : t.bot)}
         </span>
         <Badge tone={meta.tone}>
           {ext && <Loader2 size={11} className="animate-spin" />}
@@ -364,7 +364,7 @@ function ActiveRow({ t }: { t: Transfer }) {
         {dl && <span className="tabular-nums">ETA {formatEta(t.etaSeconds)}</span>}
         {t.queuePosition != null && <span className="text-amber-300">Bot queue position {t.queuePosition}</span>}
         <span className="text-zinc-500">
-          {t.bot} #{t.packNumber} · {net ?? "?"}
+          {t.bot} {t.packNumber > 0 ? `#${t.packNumber}` : "· direct DCC"} · {net ?? "?"}
           {t.channel ? ` ${t.channel}` : ""}
         </span>
         {t.retries > 0 && <span className="text-zinc-500">retry {t.retries}</span>}
@@ -425,7 +425,7 @@ function HistoryRow({ t }: { t: Transfer }) {
       <div className="min-w-0 flex-1 basis-64">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-zinc-100" title={t.filename || undefined}>
-            {t.filename || `${t.bot} #${t.packNumber}`}
+            {t.filename || (t.packNumber > 0 ? `${t.bot} #${t.packNumber}` : t.bot)}
           </span>
           <Badge tone={meta.tone}>{meta.label}</Badge>
         </div>
@@ -433,7 +433,7 @@ function HistoryRow({ t }: { t: Transfer }) {
           <span>{formatBytes(t.status === "completed" ? (t.totalBytes ?? t.receivedBytes) : t.totalBytes)}</span>
           <span>{formatDateTime(t.completedAt ?? t.updatedAt)}</span>
           <span>
-            {t.bot} #{t.packNumber}
+            {t.bot} {t.packNumber > 0 ? `#${t.packNumber}` : "· direct DCC"}
           </span>
         </div>
         {t.localPath && t.status === "completed" && (
