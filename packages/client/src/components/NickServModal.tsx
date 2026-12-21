@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CheckCircle2 } from "lucide-react";
 import type { NickServRequest } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { bufKey, guard, loadHistory, markRead, requestFocus, sendText, setState, STATUS, useStore } from "../lib/store";
@@ -20,13 +21,16 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
   const [saveAsDefault, setSaveAsDefault] = useState(!settings?.hasDefaultNickServPassword && !email);
   const [verification, setVerification] = useState("");
   const [busy, setBusy] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
   if (!net || !ns || !settings) return null;
 
   const connected = ns.status === "connected";
+  const identified = connected && !!ns.identified;
+  const locked = identified && !unlocked;
   const useDefaultPassword = settings.hasDefaultNickServPassword && useSaved;
   const register = action === "register";
   const verify = action === "verify";
-  const canSend = connected && !busy && (verify ? verification.trim() : useDefaultPassword || password.trim());
+  const canSend = connected && !busy && !locked && (verify ? verification.trim() : useDefaultPassword || password.trim());
 
   const submit = async () => {
     if (!canSend) return;
@@ -73,20 +77,33 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
         <div className="space-y-1 text-sm text-zinc-300">
           <p>{connected ? <>Connected as <strong className="text-emerald-300">{ns.nick}</strong></> : "Network disconnected"}</p>
           {reason && <p className="break-words text-xs text-zinc-400">{channel} {reason}</p>}
-          {register && /^wirc\d{4}$/.test(ns.nick) && (
+          {identified && (
+            <div className="mt-2 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200">
+              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-400" />
+              <div className="min-w-0 flex-1">
+                <strong>Already identified on {net.name}.</strong> You don't need to register, identify, or verify again.
+              </div>
+              {locked && (
+                <button type="button" onClick={() => setUnlocked(true)} className="shrink-0 text-emerald-300 underline hover:text-white">
+                  Unlock
+                </button>
+              )}
+            </div>
+          )}
+          {!identified && register && /^wirc\d{4}$/.test(ns.nick) && (
             <p className="text-amber-300">You're currently using a random nick — consider changing it with <code>/nick YourNick</code> before registering!</p>
           )}
         </div>
-        <div className="flex rounded-lg bg-zinc-950 p-1" role="group" aria-label="NickServ action">
+        <div className={cx("flex rounded-lg bg-zinc-950 p-1", locked && "opacity-50")} role="group" aria-label="NickServ action">
           {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => (
-            <button key={key} aria-pressed={action === key} disabled={busy} onClick={() => setAction(key)}
-              className={cx("flex-1 rounded-md py-1.5 text-sm font-medium", action === key ? "bg-zinc-800 text-white" : "text-zinc-400 hover:text-white")}>
+            <button key={key} aria-pressed={action === key} disabled={busy || locked} onClick={() => setAction(key)}
+              className={cx("flex-1 rounded-md py-1.5 text-sm font-medium disabled:cursor-not-allowed", action === key ? "bg-zinc-800 text-white" : "text-zinc-400 hover:text-white")}>
               {tabs[key]}
             </button>
           ))}
         </div>
         <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <fieldset disabled={busy || locked} className={cx("min-w-0 space-y-3", locked && "opacity-50")}>
             {verify ? (
               <Field label="Verification code or command" hint="Paste the code or the full /msg NickServ VERIFY command from your email.">
                 <input className={inputCls} type="password" autoComplete="off" value={verification} onChange={(e) => setVerification(e.target.value)} />

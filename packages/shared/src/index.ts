@@ -98,6 +98,7 @@ export interface NetworkState {
   networkId: string;
   status: "connected" | "connecting" | "reconnecting" | "disconnected";
   nick: string;
+  identified?: boolean;
   buffers: BufferState[];
 }
 export interface Transfer {

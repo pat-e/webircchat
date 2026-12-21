@@ -321,7 +321,12 @@ function NetworkTree({
           )}
           {connected && (
             <>
-              <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="NickServ Helper" aria-label={`NickServ Helper — ${n.name}`} onClick={() => openNickServ(n.id)}>
+              <button
+                className={cx("rounded p-1 hover:bg-zinc-800", ns?.identified ? "text-emerald-400 hover:text-emerald-300" : "text-zinc-400 hover:text-white")}
+                title={ns?.identified ? "NickServ Helper (identified)" : "NickServ Helper"}
+                aria-label={`NickServ Helper — ${n.name}`}
+                onClick={() => openNickServ(n.id)}
+              >
                 <KeyRound size={13} />
               </button>
               <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Browse channel list (/list)" aria-label="Browse channel list" onClick={() => void sendText(n.id, STATUS, "/list")}>
