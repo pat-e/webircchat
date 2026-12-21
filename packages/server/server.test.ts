@@ -1619,12 +1619,13 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
   expect(await fs.readFile(path.join(kept.outputPath, "hello.txt"), "utf8")).toBe("hello world");
   expect(await fs.stat(tarPath)).toBeTruthy();
 
-  // Password file parsing & API round-trip
-  expect(parseExtractPasswords("# comment\n\npass1\n  # indented\npass2\npass1\n")).toEqual([
-    "pass1",
+  // Password file parsing (including passwords starting with #) & API round-trip
+  expect(parseExtractPasswords("#change_me\n\n#www.example.org\npass2\n#change_me\n")).toEqual([
+    "#change_me",
+    "#www.example.org",
     "pass2",
   ]);
-  const savedPw = saveExtractPasswordsFile(dirs.configDir, "# header\nwrongpw\nmy-secret-pw\n");
+  const savedPw = saveExtractPasswordsFile(dirs.configDir, "wrongpw\n#my-secret-pw\n");
   expect(savedPw.count).toBe(2);
 
   // End-to-end auto-extract + delete source on DCC transfer completion (staged in incompleteDir!)
@@ -1687,7 +1688,7 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
   const putPw = await app.inject({
     method: "PUT",
     url: "/api/extract-passwords",
-    payload: { content: "# list\nsecret1\nsecret2" },
+    payload: { content: "#secret1\nsecret2" },
   });
   expect(putPw.statusCode).toBe(200);
   expect(putPw.json().count).toBe(2);

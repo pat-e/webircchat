@@ -23,17 +23,12 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const EXTRACT_PASSWORDS_FILE = "extract-passwords.txt";
-export const EXTRACT_PASSWORDS_HEADER = `# Archive passwords for auto-extract (one password per line).
-# Blank lines and lines starting with # are ignored.
-# Edit this file directly or in Settings -> Downloads (no restart needed).
-`;
 
 export function parseExtractPasswords(text: string): string[] {
   const seen = new Set<string>();
   const list: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!raw.trim()) continue;
     if (!seen.has(raw)) {
       seen.add(raw);
       list.push(raw);
@@ -46,7 +41,7 @@ export function seedExtractPasswords(configDir: string): string {
   const filePath = join(configDir, EXTRACT_PASSWORDS_FILE);
   if (!existsSync(filePath)) {
     mkdirSync(configDir, { recursive: true });
-    writeFileSync(filePath, EXTRACT_PASSWORDS_HEADER, "utf8");
+    writeFileSync(filePath, "", "utf8");
   }
   return filePath;
 }
@@ -57,7 +52,7 @@ export function readExtractPasswordsFile(configDir: string): {
   path: string;
 } {
   const filePath = join(configDir, EXTRACT_PASSWORDS_FILE);
-  let content = EXTRACT_PASSWORDS_HEADER;
+  let content = "";
   try {
     content = readFileSync(filePath, "utf8");
   } catch (err) {

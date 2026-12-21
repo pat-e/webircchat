@@ -85,7 +85,7 @@ beforeEach(() => {
         : url.includes("/state")
           ? state
           : url.includes("/extract-passwords")
-            ? { content: "# passwords\n", count: 0, path: "/config/extract-passwords.txt" }
+            ? { content: "", count: 0, path: "/config/extract-passwords.txt" }
             : url.includes("/config")
               ? { basePath: "" }
               : {};
@@ -615,10 +615,10 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   await click("Edit list");
   const pwBox = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Archive passwords"]')!;
   expect(pwBox).toBeTruthy();
-  typeValue(pwBox, "# passwords\nexample.org\n");
+  typeValue(pwBox, "#change_me\nexample.org\n");
   await click("Save passwords");
   await flush();
-  expect(lastPayload("/extract-passwords")).toMatchObject({ content: "# passwords\nexample.org\n" });
+  expect(lastPayload("/extract-passwords")).toMatchObject({ content: "#change_me\nexample.org\n" });
 });
 
 it("marks banned channels in ChannelListModal and confirms before joining", async () => {

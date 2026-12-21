@@ -78,7 +78,7 @@ The queue is saved separately from the IRC session in `${CONFIG_DIR}/downloads-q
 Enable **Auto-extract archives on download complete** in **Settings → Downloads** to unpack `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.rar` (including multi-part & nested RAR-inside-TAR), `.zip`, and `.7z` archives automatically.
 
 - **Clean staging:** Archives stay and extract inside `INCOMPLETE_DIR` (`/irc/incomplete`); only the final extracted output (and the source archive if *Delete source archive* is off) is moved to `DOWNLOAD_DIR` (`/irc/downloads`).
-- **Password list:** On first startup, `webircchat` creates `${CONFIG_DIR}/extract-passwords.txt` (one password per line; blank lines and `#` comments are ignored). You can edit it from **Settings → Downloads → Archive passwords** or directly on disk — it is re-read fresh on every extraction with no restart needed.
+- **Password list:** On first startup, `webircchat` creates an empty `${CONFIG_DIR}/extract-passwords.txt` (one password per line; blank lines are ignored, with no comment syntax so passwords starting with `#` work literally). You can edit it from **Settings → Downloads → Archive passwords** or directly on disk — it is re-read fresh on every extraction with no restart needed.
 
 ## Synced UI preferences (`ui.yml`)
 

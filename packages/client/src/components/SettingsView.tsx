@@ -293,7 +293,7 @@ export function SettingsView() {
                         </span>
                       </div>
                       <div className="text-[11px] text-zinc-500">
-                        Plain text in <code className="text-zinc-400">/config/extract-passwords.txt</code> (one per line; editable here or externally).
+                        Plain text in <code className="text-zinc-400">/config/extract-passwords.txt</code> — one password per line, no comments (passwords starting with <code>#</code> work literally).
                       </div>
                     </div>
                     <Btn kind="ghost" className="!px-2 !py-1 text-xs" onClick={() => setPwOpen((o) => !o)}>
@@ -312,6 +312,7 @@ export function SettingsView() {
                             aria-label="Archive passwords"
                             rows={6}
                             spellCheck={false}
+                            placeholder={"One password per line (blank lines ignored)\n#example_password"}
                             className={cx(inputCls, "font-mono text-xs")}
                             value={pwText}
                             onChange={(e) => {
