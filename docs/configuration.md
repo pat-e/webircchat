@@ -65,6 +65,12 @@ As you connect to networks and join or part channels, `webircchat` automatically
 - **Clean start:** Stop the container and delete `/config/session.yml` — on next start, `webircchat` uses only each network's saved `Auto-connect` and `Auto-join` settings.
 - **Manual edits:** Stop the container and edit `/config/session.yml` (e.g. with `nano`) to add/remove channels or set `connected: false` for a network before starting it back up.
 
+## Download queue (`downloads-queue.yml`)
+
+Downloads pause after a restart by default to limit disk activity at boot. In **Downloads**, choose **Resume** or **Resume all** to request packs again. Partial files stay in `INCOMPLETE_DIR` for `DCC RESUME`. Enable **Auto-resume** on individual packs or the whole current queue to request them automatically after a restart. New downloads always start with this option off.
+
+The queue is saved separately from the IRC session in `${CONFIG_DIR}/downloads-queue.yml`. Stop the container before editing the file. Set `autoResume` to `true` or `false`, remove a pack to cancel it, or delete the file to cancel all pending downloads on next startup. Completed and failed history stays in SQLite. On the first upgrade from a version without a queue file, existing unfinished transfers are imported paused.
+
 ## Passive / Reverse DCC
 
 Standard DCC `SEND` uses outbound TCP connections from your server to the bot and requires **no inbound ports**.

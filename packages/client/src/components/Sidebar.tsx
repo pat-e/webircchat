@@ -54,7 +54,7 @@ const dot: Record<NetworkState["status"], string> = {
   disconnected: "bg-red-500",
 };
 
-export const ACTIVE_STATUSES = ["queued", "requesting", "waiting_bot", "downloading"] as const;
+export const ACTIVE_STATUSES = ["queued", "paused", "requesting", "waiting_bot", "downloading"] as const;
 
 export function Sidebar() {
   const view = useStore((s) => s.view);

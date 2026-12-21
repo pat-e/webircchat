@@ -167,6 +167,21 @@ export function api(
     q.remove(id(r));
     return { ok: true };
   });
+  app.post("/xdcc/transfers/:id/pause", async (r) => q.pause(id(r)));
+  app.post("/xdcc/transfers/:id/resume", async (r) => q.resume(id(r)));
+  app.post("/xdcc/transfers/resume-all", async () => {
+    q.resumeAll();
+    return { ok: true };
+  });
+  app.patch("/xdcc/transfers/:id", async (r) => {
+    const { autoResume } = z.object({ autoResume: z.boolean() }).parse(r.body);
+    return q.setAutoResume(id(r), autoResume);
+  });
+  app.post("/xdcc/transfers/auto-resume", async (r) => {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(r.body);
+    q.setAutoResumeAll(enabled);
+    return { ok: true };
+  });
   app.post("/xdcc/transfers/:id/cancel", async (r) => {
     q.cancel(id(r));
     return q.get(id(r));

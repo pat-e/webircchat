@@ -22,11 +22,16 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/send` | Send chat text or a slash command (`{ target, text }`). |
 | `POST /networks/:id/nickserv` | Run NickServ `register`, `identify`, or `verify` (supports using saved default password, updating Perform commands, and saving defaults). |
 | `POST /networks/:id/read` | Mark a buffer as read (`{ target }`). |
-| `GET /xdcc/transfers` | List all queued, active, and historical transfers. |
+| `GET /xdcc/transfers` | List queued, paused, active, and historical transfers. |
 | `POST /xdcc/transfers` | Enqueue a pack (`{ networkId, channel?, bot, packNumber }`). |
 | `GET /xdcc/transfers/:id` | Read a single transfer record. |
 | `DELETE /xdcc/transfers/:id` | Remove a transfer record (files on disk are never deleted). |
-| `POST /xdcc/transfers/:id/cancel` | Cancel an active or queued transfer. |
+| `POST /xdcc/transfers/:id/pause` | Pause a queued or active transfer and keep its partial file. |
+| `POST /xdcc/transfers/:id/resume` | Requeue a paused transfer and connect or join as needed. |
+| `POST /xdcc/transfers/resume-all` | Resume all paused transfers within the configured concurrency limits. |
+| `PATCH /xdcc/transfers/:id` | Set `{ autoResume: boolean }` for one unfinished transfer. Defaults to `false`. |
+| `POST /xdcc/transfers/auto-resume` | Set `{ enabled: boolean }` for all currently unfinished transfers on the next restart. |
+| `POST /xdcc/transfers/:id/cancel` | Cancel an active, paused, or queued transfer. |
 | `POST /xdcc/transfers/:id/retry` | Re-queue a failed or cancelled transfer. |
 | `POST /xdcc/transfers/clear` | Clear completed transfer records. |
 | `GET /xdcc/offers` | List pending unsolicited DCC offers awaiting approval. |

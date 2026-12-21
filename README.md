@@ -29,7 +29,7 @@ By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webirc
 
 | Host path | Purpose |
 | --- | --- |
-| `./config` | SQLite database, `presets.yml` (custom server presets), and `session.yml` (auto-rejoin snapshot). Keep private. |
+| `./config` | SQLite database, `presets.yml` (custom server presets), `session.yml` (auto-rejoin), and `downloads-queue.yml` (pending downloads). Keep private. |
 | `~/irc/incomplete` | Active transfers while downloading. |
 | `~/irc/downloads` | Completed files (same mount as `incomplete` for instant atomic moves). |
 

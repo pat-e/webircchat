@@ -9,6 +9,8 @@ import {
   FileDown,
   Inbox,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
   Trash2,
   X,
@@ -25,12 +27,13 @@ const statusMeta: Record<Transfer["status"], { label: string; tone: "emerald" | 
   waiting_bot: { label: "Waiting for bot", tone: "amber" },
   requesting: { label: "Requesting", tone: "sky" },
   queued: { label: "Queued", tone: "zinc" },
+  paused: { label: "Paused", tone: "amber" },
   completed: { label: "Completed", tone: "emerald" },
   failed: { label: "Failed", tone: "red" },
   cancelled: { label: "Cancelled", tone: "zinc" },
 };
 const isActive = (t: Transfer) => (ACTIVE_STATUSES as readonly string[]).includes(t.status);
-const order: Record<string, number> = { downloading: 0, waiting_bot: 1, requesting: 2, queued: 3 };
+const order: Record<string, number> = { downloading: 0, waiting_bot: 1, requesting: 2, queued: 3, paused: 4 };
 
 export function DownloadsView() {
   const transfers = useStore((s) => s.transfers);
@@ -42,7 +45,7 @@ export function DownloadsView() {
       <PageHeader
         title="Downloads"
         icon={<DownloadCloud size={18} />}
-        subtitle={active.length ? `${active.length} in progress · ${formatSpeed(speed)}` : "XDCC download manager"}
+        subtitle={active.length ? `${active.length} pending · ${formatSpeed(speed)}` : "XDCC download manager"}
       />
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 sm:p-5">
         <SmartPaste />
@@ -243,8 +246,34 @@ function Offers({ offers }: { offers: PendingDccOffer[] }) {
 
 // ------------------------------------------------------------ active
 function ActiveList({ active }: { active: Transfer[] }) {
+  const paused = active.filter((t) => t.status === "paused").length;
+  const enabled = active.filter((t) => t.autoResume).length;
+  const allEnabled = enabled === active.length;
   return (
-    <Card title={`Active & queued (${active.length})`} icon={<Download size={16} className="text-emerald-400" />}>
+    <Card
+      title={`Active & queued (${active.length})`}
+      icon={<Download size={16} className="text-emerald-400" />}
+      className="[&>header]:flex-wrap"
+      actions={active.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {paused > 0 && (
+            <Btn kind="primary" onClick={() => void guard(api.resumeAll())}>
+              <Play size={14} /> Resume all ({paused})
+            </Btn>
+          )}
+          <Btn
+            kind={allEnabled ? "indigo" : "outline"}
+            onClick={() => void guard(api.setAutoResumeAll(!allEnabled))}
+            title={allEnabled ? "Disable auto-resume for all" : "Enable auto-resume for all"}
+          >
+            Auto-resume all: {allEnabled ? "On" : enabled ? "Mixed" : "Off"}
+          </Btn>
+        </div>
+      )}
+    >
+      <p className="mb-2 text-xs leading-relaxed text-zinc-400">
+        Downloads pause after a restart by default to avoid heavy disk activity at boot. Enable Auto-resume for individual downloads or the whole queue to start them automatically.
+      </p>
       {active.length === 0 ? (
         <Empty icon={<DownloadCloud size={36} />} title="Nothing downloading">
           Paste a link above, click “Queue” on a pack announced in chat, or use XDCC Search.
@@ -268,14 +297,34 @@ function ActiveRow({ t }: { t: Transfer }) {
   return (
     <li className="space-y-1.5 py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={t.filename || undefined}>
+        <span className="min-w-0 flex-1 basis-36 truncate text-sm font-medium text-white" title={t.filename || undefined}>
           {t.filename || `${t.bot} #${t.packNumber}`}
         </span>
         <Badge tone={meta.tone}>{meta.label}</Badge>
         {t.mode && <Badge tone={t.mode === "passive" ? "indigo" : "zinc"}>{t.mode === "passive" ? "Passive DCC" : "Active DCC"}</Badge>}
-        <Btn kind="dangerGhost" className="!px-2 !py-1" onClick={() => void guard(api.cancel(t.id))} title="Cancel">
-          <Ban size={14} /> Cancel
-        </Btn>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300" title="Auto-resume on restart">
+            <input
+              type="checkbox"
+              className="accent-emerald-500"
+              checked={t.autoResume}
+              onChange={(e) => void guard(api.setAutoResume(t.id, e.target.checked))}
+            />
+            Auto-resume
+          </label>
+          {t.status === "paused" ? (
+            <Btn kind="primary" className="!px-2 !py-1" onClick={() => void guard(api.resume(t.id))}>
+              <Play size={14} /> Resume
+            </Btn>
+          ) : (
+            <Btn className="!px-2 !py-1" onClick={() => void guard(api.pause(t.id))}>
+              <Pause size={14} /> Pause
+            </Btn>
+          )}
+          <Btn kind="dangerGhost" className="!px-2 !py-1" onClick={() => void guard(api.cancel(t.id))} title="Cancel">
+            <Ban size={14} /> Cancel
+          </Btn>
+        </div>
       </div>
       <ProgressBar value={pct} active={dl} tone={dl ? "emerald" : "amber"} />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-zinc-400">

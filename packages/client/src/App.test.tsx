@@ -32,7 +32,7 @@ const state: State = {
   ],
   transfers: [
     {
-      id: "t1", networkId: "n1", channel: "#chat", bot: "Bot", packNumber: 7, filename: "file.bin", totalBytes: 1000, receivedBytes: 500, status: "downloading", mode: "active",
+      id: "t1", networkId: "n1", channel: "#chat", bot: "Bot", packNumber: 7, filename: "file.bin", totalBytes: 1000, receivedBytes: 500, status: "downloading", mode: "active", autoResume: false,
       queuePosition: null, statusMessage: "", error: null, localPath: null, incompletePath: null, speedBps: 2 * 1024 * 1024, etaSeconds: 30, retries: 0, createdAt: 1, updatedAt: 1, completedAt: null,
     },
   ],
@@ -204,4 +204,37 @@ it("omits an untouched password from settings and clears only on explicit reques
   await click("Save");
   expect(lastPayload("/settings").defaultNickServPassword).toBe("");
   expect(input.placeholder).toBe("");
+});
+
+it("keeps paused downloads in the queue and sends row and bulk actions", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "downloads" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await click("Pause");
+  expect(calls).toContain("POST /api/xdcc/transfers/t1/pause");
+
+  const paused = { ...state.transfers[0], status: "paused" as const, speedBps: 0 };
+  act(() => handleEvent({ type: "transfer_update", data: paused }));
+  expect(host.textContent).toContain("Active & queued (1)");
+  expect(host.textContent).toContain("Paused");
+  expect(host.textContent).toContain("No finished transfers yet.");
+  expect(host.querySelector('[title="Open Downloads"]')).toBeNull();
+  const checkbox = host.querySelector<HTMLInputElement>('label[title="Auto-resume on restart"] input')!;
+  await act(async () => checkbox.click());
+  expect(calls).toContain("PATCH /api/xdcc/transfers/t1");
+  expect(lastPayload("/transfers/t1")).toEqual({ autoResume: true });
+  await click("Resume");
+  expect(calls).toContain("POST /api/xdcc/transfers/t1/resume");
+  act(() => handleEvent({ type: "transfer_update", data: { ...paused, id: "t2", autoResume: true } }));
+  await click("Auto-resume all: Mixed");
+  expect(lastPayload("/transfers/auto-resume")).toEqual({ enabled: true });
+  act(() => handleEvent({ type: "transfer_update", data: { ...paused, autoResume: true } }));
+  expect(checkbox.checked).toBe(true);
+  await click("Auto-resume all: On");
+  expect(lastPayload("/transfers/auto-resume")).toEqual({ enabled: false });
+  await click("Resume all (2)");
+  expect(calls).toContain("POST /api/xdcc/transfers/resume-all");
 });

@@ -1,7 +1,7 @@
 import type { Message, ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { loadSession } from "./src/session";
 import net from "node:net";
 import fs from "node:fs/promises";
@@ -655,7 +655,7 @@ async function sessionFixture(autoConnect = false) {
     peer.write(":irc.local 001 Me :Welcome\r\n");
     return { app, peer, waitFor, lines: () => lines };
   }
-  return { file, network, read, start, register };
+  return { file, network, read, start, register, server };
 }
 
 it("persists self membership, restores pending joins and honors hand edits", async () => {
@@ -780,4 +780,227 @@ it("prefers session IDs over case-insensitive host matches", async () => {
     connected: true,
     channels: ["#room", "&local"],
   });
+});
+
+async function queueFixture() {
+  const opts = await temp();
+  const db = new DB(opts.configDir);
+  cleanup.push(() => db.sql.close());
+  const { id: networkId } = db.saveNetwork({ host: "localhost" });
+  const irc = {
+    ready: vi.fn(() => false),
+    say: vi.fn(),
+    connect: vi.fn(),
+    join: vi.fn(),
+    ctcp: vi.fn(),
+  };
+  const push = vi.fn();
+  const file = path.join(opts.configDir, "downloads-queue.yml");
+  const read = async () => parse(await fs.readFile(file, "utf8")).downloads;
+  const start = () => {
+    const q = new XdccQueueManager(db, irc, push, new DccManager(opts), opts.configDir);
+    cleanup.push(() => q.close());
+    return q;
+  };
+  return { db, irc, push, networkId, file, read, start, opts };
+}
+
+it("snapshots pending packs, flushes changes on close and restores only opted-in requests", async () => {
+  const { db, irc, push, networkId, read, start } = await queueFixture();
+  const q = start();
+  irc.ready.mockReturnValue(true);
+  const a = q.enqueue(networkId, "#files", "A", 1);
+  const b = q.enqueue(networkId, "#files", "B", 2);
+  q.notice(networkId, "A", "Queue position 5");
+  await vi.waitFor(async () => expect(await read()).toEqual(
+    [a, b].map(({ id, channel, bot, packNumber }) => ({
+      id, networkId, channel, bot, packNumber, filename: "", autoResume: false,
+    })),
+  ));
+  q.setAutoResume(b.id, true);
+  expect(push).toHaveBeenLastCalledWith("transfer_update", expect.objectContaining({ id: b.id, autoResume: true }));
+  q.close();
+  expect((await read())[1].autoResume).toBe(true);
+  expect(db.transfers().map((t) => t.autoResume)).toEqual([false, true]);
+  const next = start();
+  expect(next.get(a.id)).toMatchObject({
+    status: "paused", queuePosition: null, autoResume: false,
+    statusMessage: "Paused after restart — click Resume to continue",
+  });
+  expect(next.get(b.id)).toMatchObject({ status: "queued", autoResume: true });
+  irc.say.mockClear();
+  next.tick();
+  expect(irc.say).toHaveBeenCalledTimes(1);
+  expect(irc.say).toHaveBeenCalledWith(networkId, "B", "xdcc send #2");
+});
+
+it("keeps partial data through pause, DCC RESUME and shutdown of a live download", async () => {
+  const { irc, networkId, read, start, opts } = await queueFixture();
+  irc.ready.mockReturnValue(true);
+  const { server, port } = await listen();
+  const q = start();
+  const t = q.enqueue(networkId, "", "Bot", 42);
+  const offer = "DCC SEND part.bin 2130706433 " + port + " 10";
+  const first = once(server, "connection");
+  q.handleDcc(networkId, "Bot", offer);
+  const [peer] = await first;
+  cleanup.push(() => peer.destroy());
+  const ack = once(peer, "data");
+  peer.write("abc");
+  await ack;
+  q.pause(t.id);
+  expect(t.status).toBe("paused");
+  expect(await fs.readFile(path.join(opts.incompleteDir, "part.bin"), "utf8")).toBe("abc");
+  q.resume(t.id);
+  await vi.waitFor(() => expect(t.status).toBe("requesting"));
+  q.handleDcc(networkId, "Bot", offer);
+  await vi.waitFor(() => expect(irc.ctcp).toHaveBeenCalledWith(networkId, "Bot", "DCC RESUME part.bin " + port + " 3"));
+  const second = once(server, "connection");
+  q.handleDcc(networkId, "Bot", "DCC ACCEPT part.bin " + port + " 3");
+  const [resumed] = await second;
+  cleanup.push(() => resumed.destroy());
+  await vi.waitFor(() => expect(t.status).toBe("downloading"));
+  const closed = once(resumed, "close");
+  q.close();
+  await closed;
+  expect(await read()).toMatchObject([{ id: t.id, filename: "part.bin" }]);
+  expect(start().get(t.id)).toMatchObject({ status: "paused", receivedBytes: 3, speedBps: 0 });
+});
+
+it("clears unfinished downloads when the snapshot is deleted and preserves history", async () => {
+  const { db, networkId, file, read, start } = await queueFixture();
+  const q = start();
+  const [a, b, c, d] = [1, 2, 3, 4].map((n) => q.enqueue(networkId, "", "Bot", n));
+  q.pause(a.id);
+  q.setAutoResume(b.id, true);
+  q.close();
+  db.saveTransfer({ ...c, status: "completed", completedAt: 123 });
+  db.saveTransfer({ ...d, status: "failed", error: "No pack" });
+  await fs.unlink(file);
+  const next = start();
+  for (const t of [a, b])
+    expect(next.get(t.id)).toMatchObject({
+      status: "cancelled", statusMessage: "Cleared (downloads-queue.yml removed)",
+    });
+  expect(next.get(c.id)).toMatchObject({ status: "completed", completedAt: 123 });
+  expect(next.get(d.id)).toMatchObject({ status: "failed", error: "No pack" });
+  expect(await read()).toEqual([]);
+});
+
+it("honors edits, additions and removals in the stopped download queue", async () => {
+  const { db, networkId, file, read, start } = await queueFixture();
+  const q = start();
+  const a = q.enqueue(networkId, "", "Bot", 1);
+  const b = q.enqueue(networkId, "", "Bot", 2);
+  q.close();
+  const [row] = await read();
+  await fs.writeFile(file, stringify({ downloads: [
+    { ...row, autoResume: true },
+    { networkId, id: "extra", channel: "#room", bot: "Other", packNumber: 3 },
+  ] }));
+  const next = start();
+  expect(next.get(a.id)).toMatchObject({ status: "queued", autoResume: true });
+  expect(next.get(b.id)).toMatchObject({ status: "cancelled", statusMessage: "Removed from downloads-queue.yml" });
+  expect(next.get("extra")).toMatchObject({ status: "paused", autoResume: false, packNumber: 3 });
+  expect(db.transfers()).toEqual(next.items);
+  next.setAutoResumeAll(true);
+  next.close();
+  expect(await read()).toMatchObject([{ id: a.id, autoResume: true }, { id: "extra", autoResume: true }]);
+  expect(db.transfers().map((t) => t.autoResume)).toEqual([true, false, true]);
+});
+
+it("migrates a legacy SQLite queue once without mistaking the upgrade for a deletion", async () => {
+  const { db, networkId, irc, opts, read } = await queueFixture();
+  const old = new XdccQueueManager(db, irc, () => {});
+  const t = old.enqueue(networkId, "", "Bot", 1);
+  old.close();
+  db.sql.exec("ALTER TABLE xdcc_transfers DROP COLUMN autoResume");
+  const migrated = new DB(opts.configDir);
+  cleanup.push(() => migrated.sql.close());
+  expect(migrated.transfers()[0].autoResume).toBe(false);
+  const q = new XdccQueueManager(migrated, irc, () => {}, undefined, opts.configDir);
+  cleanup.push(() => q.close());
+  expect(q.get(t.id).status).toBe("paused");
+  expect(await read()).toMatchObject([{ id: t.id, autoResume: false }]);
+});
+
+it("pauses safely on malformed queue YAML without overwriting it on close", async () => {
+  const { networkId, file, start } = await queueFixture();
+  const q = start();
+  const t = q.enqueue(networkId, "", "Bot", 1);
+  q.setAutoResume(t.id, true);
+  q.close();
+  await fs.writeFile(file, "downloads: [");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const next = start();
+  expect(next.get(t.id).status).toBe("paused");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("downloads-queue.yml"));
+  next.close();
+  expect(await fs.readFile(file, "utf8")).toBe("downloads: [");
+});
+
+it("keeps paused packs offline and supports individual and bulk queue controls over REST", async () => {
+  const { file, network, start, server } = await sessionFixture();
+  const queuePath = path.join(path.dirname(file), "downloads-queue.yml");
+  const downloads = ["one", "two"].map((id, i) => ({
+    id, networkId: network.id, bot: "Bot", channel: "#" + id, packNumber: i + 1,
+  }));
+  await fs.writeFile(queuePath, stringify({ downloads }));
+  const app = await start();
+  const url = "/api/xdcc/transfers";
+  const post = (suffix: string, payload?: object) => app.inject({ method: "POST", url: url + suffix, payload });
+  const state = async () => (await app.inject("/api/state")).json();
+  expect((await state()).states[0].status).toBe("disconnected");
+  expect((await post("/auto-resume", { enabled: "yes" })).statusCode).toBe(400);
+  const patch = await app.inject({ method: "PATCH", url: url + "/one", payload: { autoResume: true } });
+  expect(patch.json()).toMatchObject({ status: "paused", autoResume: true });
+  expect((await post("/auto-resume", { enabled: true })).statusCode).toBe(200);
+  expect((await state()).transfers).toMatchObject([{ autoResume: true }, { autoResume: true }]);
+  expect((await state()).states[0].status).toBe("disconnected");
+  const connection = once(server, "connection");
+  expect((await post("/one/resume")).json().status).toBe("queued");
+  const [peer] = await connection;
+  cleanup.push(() => peer.destroy());
+  let lines = "";
+  peer.on("data", (chunk: Buffer) => (lines += chunk.toString()));
+  await vi.waitFor(() => expect(lines).toContain("NICK Me"));
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await vi.waitFor(() => expect(lines).toContain("JOIN #one"));
+  expect(lines).not.toContain("JOIN #two");
+  expect((await post("/one/pause")).json().status).toBe("paused");
+  expect((await post("/resume-all")).statusCode).toBe(200);
+  await vi.waitFor(() => expect(lines).toContain("JOIN #two"));
+  expect((await state()).transfers).toMatchObject([{ status: "queued" }, { status: "queued" }]);
+  expect((await post("/auto-resume", { enabled: false })).statusCode).toBe(200);
+  await app.close();
+  expect(parse(await fs.readFile(queuePath, "utf8")).downloads).toMatchObject([
+    { autoResume: false }, { autoResume: false },
+  ]);
+});
+
+it("connects and joins only for opted-in packs at startup", async () => {
+  const { file, network, register } = await sessionFixture();
+  const queuePath = path.join(path.dirname(file), "downloads-queue.yml");
+  const pack = { networkId: network.id, bot: "Bot" };
+  await fs.writeFile(queuePath, stringify({
+    downloads: [
+      { ...pack, channel: "#quiet", packNumber: 1 },
+      { ...pack, channel: "#ready", packNumber: 2, autoResume: true },
+    ],
+  }));
+  const { peer, waitFor, lines, app } = await register();
+  await waitFor("JOIN #ready");
+  peer.write(":Me!a@b JOIN :#ready\r\n");
+  await waitFor("PRIVMSG Bot :xdcc send #2");
+  expect(lines()).not.toContain("JOIN #quiet");
+  expect(lines()).not.toContain("xdcc send #1");
+  const transfers = (await app.inject("/api/xdcc/transfers")).json();
+  expect(transfers).toMatchObject([
+    { status: "paused", autoResume: false },
+    { status: "requesting", autoResume: true },
+  ]);
+  expect(parse(await fs.readFile(queuePath, "utf8")).downloads).toMatchObject(
+    transfers.map(({ id }: { id: string }) => ({ id })),
+  );
 });

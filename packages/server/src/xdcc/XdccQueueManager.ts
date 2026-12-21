@@ -8,6 +8,7 @@ import {
 import { atom } from "../config";
 import { DB } from "../db";
 import { DccManager, parseDcc, type Offer } from "./DccManager";
+import { loadQueue, saveQueue, type QueueEntry } from "./queueFile";
 interface IRC {
   ready: (id: string, channel: string) => boolean;
   connect: (id: string) => void;
@@ -17,6 +18,8 @@ interface IRC {
 }
 const busy = (t: Transfer) =>
   ["requesting", "waiting_bot", "downloading"].includes(t.status);
+const pending = (t: Transfer) =>
+  busy(t) || t.status === "queued" || t.status === "paused";
 const same = (t: Transfer, id: string, bot: string) =>
   t.networkId === id && t.bot.toLowerCase() === bot.toLowerCase();
 export class XdccQueueManager {
@@ -25,27 +28,122 @@ export class XdccQueueManager {
   private accepted = new Map<string, Offer>();
   private running = new Map<string, AbortController>();
   private timer: NodeJS.Timeout;
-  private closed = false;
+  private closing = false;
+  private saveTimer?: NodeJS.Immediate;
   constructor(
     private db: DB,
     private irc: IRC,
     private push: Push,
     private dcc = new DccManager(),
+    private configDir?: string,
   ) {
     this.items = db.transfers();
-    for (const t of this.items)
-      if (busy(t)) this.update(t, { status: "queued", speedBps: 0 });
+    if (configDir) this.restore(configDir);
+    else
+      for (const t of this.items)
+        if (busy(t)) this.update(t, { status: "queued", speedBps: 0 });
     this.timer = setInterval(() => this.tick(), 1000);
   }
+  private restore(configDir: string) {
+    const entries = loadQueue(configDir);
+    // Version zero predates the first successful queue snapshot. An upgrade
+    // must keep existing work, whereas a later deletion clears the queue.
+    const initialized =
+      this.db.sql.pragma("user_version", { simple: true }) !== 0;
+    const networks = new Set(this.db.networks().map((n) => n.id));
+    const known = new Set(this.items.map((t) => t.id));
+    for (const row of entries?.values() ?? []) {
+      if (
+        !known.has(row.id) &&
+        networks.has(row.networkId) &&
+        row.packNumber > 0
+      )
+        this.items.push(this.newTransfer(row));
+    }
+    const cleared = entries === null && initialized;
+    this.db.sql.transaction(() => {
+      for (const t of this.items) {
+        if (!pending(t)) continue;
+        const row = entries?.get(t.id);
+        const autoResume = row?.autoResume ?? false;
+        let status: Transfer["status"] = autoResume ? "queued" : "paused";
+        let statusMessage = autoResume
+          ? ""
+          : "Paused after restart — click Resume to continue";
+        if (cleared || (entries && !row)) {
+          status = "cancelled";
+          statusMessage = cleared
+            ? "Cleared (downloads-queue.yml removed)"
+            : "Removed from downloads-queue.yml";
+        }
+        // Avoid writing already-paused rows on every boot.
+        if (
+          known.has(t.id) &&
+          t.status === status &&
+          t.statusMessage === statusMessage &&
+          t.autoResume === autoResume &&
+          !t.error
+        )
+          continue;
+        Object.assign(t, {
+          autoResume,
+          status,
+          statusMessage,
+          speedBps: 0,
+          etaSeconds: null,
+          queuePosition: null,
+          error: null,
+          updatedAt: Date.now(),
+        });
+        this.db.saveTransfer(t);
+      }
+    })();
+    // Leave malformed YAML in place for correction. Normalize new IDs and
+    // remove stale entries without rewriting an unchanged queue on every boot.
+    if (entries === undefined) return;
+    const queue = this.items.filter(pending);
+    if (
+      !initialized ||
+      !entries ||
+      entries.size !== queue.length ||
+      queue.some((t) => !known.has(t.id))
+    ) {
+      saveQueue(configDir, queue);
+      if (!initialized) this.db.sql.pragma("user_version = 1");
+    }
+  }
+  private scheduleSave() {
+    if (this.configDir && !this.saveTimer && !this.closing)
+      this.saveTimer = setImmediate(() => this.flushQueue());
+  }
+  private flushQueue() {
+    if (!this.configDir || !this.saveTimer) return;
+    clearImmediate(this.saveTimer);
+    this.saveTimer = undefined;
+    try {
+      saveQueue(this.configDir, this.items.filter(pending));
+    } catch (error) {
+      console.warn("Could not save downloads-queue.yml", error);
+    }
+  }
   close() {
-    this.closed = true;
+    this.closing = true;
+    this.flushQueue();
     clearInterval(this.timer);
     for (const c of this.running.values()) c.abort();
   }
   private update(t: Transfer, p: Partial<Transfer>) {
-    if (this.closed) return;
+    if (this.closing) return;
+    const wasPending = pending(t);
+    const { filename, autoResume } = t;
     Object.assign(t, p, { updatedAt: Date.now() });
     this.db.saveTransfer(t);
+    if (
+      wasPending !== pending(t) ||
+      filename !== t.filename ||
+      autoResume !== t.autoResume
+    )
+      this.scheduleSave();
     this.push("transfer_update", t);
   }
   get(id: string) {
@@ -53,25 +151,9 @@ export class XdccQueueManager {
     if (!t) throw Error("Unknown transfer");
     return t;
   }
-  enqueue(
-    networkId: string,
-    channel: string,
-    bot: string,
-    packNumber: number,
-    offer?: Offer,
-  ) {
-    this.db.network(networkId);
-    atom.parse(bot);
-    if (channel) atom.parse(channel);
-    if (!Number.isSafeInteger(packNumber) || packNumber < (offer ? 0 : 1))
-      throw Error("Invalid pack");
-    const t: Transfer = {
-      id: randomUUID(),
-      networkId,
-      channel,
-      bot,
-      packNumber,
-      filename: "",
+  private newTransfer(row: QueueEntry): Transfer {
+    return {
+      ...row,
       status: "queued",
       receivedBytes: 0,
       totalBytes: null,
@@ -88,8 +170,31 @@ export class XdccQueueManager {
       updatedAt: Date.now(),
       completedAt: null,
     };
+  }
+  enqueue(
+    networkId: string,
+    channel: string,
+    bot: string,
+    packNumber: number,
+    offer?: Offer,
+  ) {
+    this.db.network(networkId);
+    atom.parse(bot);
+    if (channel) atom.parse(channel);
+    if (!Number.isSafeInteger(packNumber) || packNumber < (offer ? 0 : 1))
+      throw Error("Invalid pack");
+    const t = this.newTransfer({
+      id: randomUUID(),
+      networkId,
+      channel,
+      bot,
+      packNumber,
+      filename: "",
+      autoResume: false,
+    });
     this.items.push(t);
     this.update(t, {});
+    this.scheduleSave();
     if (offer) this.accepted.set(t.id, offer);
     this.tick();
     return t;
@@ -133,7 +238,7 @@ export class XdccQueueManager {
     );
   }
   tick() {
-    if (this.closed) return;
+    if (this.closing) return;
     const s = this.db.settings;
     for (const [id, o] of this.offers)
       if (o.expiresAt <= Date.now()) this.reject(id);
@@ -276,29 +381,77 @@ export class XdccQueueManager {
       this.tick();
     }
   }
-  cancel(id: string) {
-    const t = this.get(id);
-    if (!busy(t) && t.status !== "queued") return;
+  private stop(t: Transfer, status: "paused" | "cancelled") {
+    const { id } = t;
+    if (!pending(t) || t.status === status) return;
     this.running.get(id)?.abort();
     this.accepted.delete(id);
-    if (busy(t) && this.irc.ready(t.networkId, ""))
-      this.irc.say(
-        t.networkId,
-        t.bot,
-        t.status === "waiting_bot" ? "xdcc remove" : "xdcc cancel",
-      );
+    const notifyBot = busy(t) && this.irc.ready(t.networkId, "");
+    const command = t.status === "waiting_bot" ? "xdcc remove" : "xdcc cancel";
     this.update(t, {
-      status: "cancelled",
+      status,
       speedBps: 0,
       etaSeconds: null,
-      statusMessage: "Cancelled",
+      queuePosition: null,
+      statusMessage: status === "paused" ? "Paused" : "Cancelled",
     });
+    if (notifyBot) this.irc.say(t.networkId, t.bot, command);
+  }
+  cancel(id: string) {
+    this.stop(this.get(id), "cancelled");
+  }
+  pause(id: string) {
+    const t = this.get(id);
+    this.stop(t, "paused");
+    this.tick();
+    return t;
+  }
+  private resumePaused(items: Transfer[]) {
+    const networks = new Map<string, Set<string>>();
+    for (const t of items) {
+      if (t.status !== "paused") continue;
+      this.update(t, { status: "queued", statusMessage: "", error: null });
+      const channels = networks.get(t.networkId) ?? new Set<string>();
+      if (t.channel) channels.add(t.channel);
+      networks.set(t.networkId, channels);
+    }
+    for (const [id, channels] of networks) {
+      if (!this.irc.ready(id, "")) this.irc.connect(id);
+      else
+        for (const channel of channels)
+          if (!this.irc.ready(id, channel)) this.irc.join(id, channel);
+    }
+    this.tick();
+  }
+  resume(id: string) {
+    const t = this.get(id);
+    this.resumePaused([t]);
+    return t;
+  }
+  resumeAll() {
+    this.resumePaused(this.items);
+  }
+  setAutoResume(id: string, enabled: boolean) {
+    const t = this.get(id);
+    if (!pending(t)) throw Error("Transfer is finished");
+    if (t.autoResume !== enabled) this.update(t, { autoResume: enabled });
+    return t;
+  }
+  setAutoResumeAll(enabled: boolean) {
+    for (const t of this.items)
+      if (pending(t) && t.autoResume !== enabled)
+        this.update(t, { autoResume: enabled });
   }
   retry(id: string) {
     const t = this.get(id);
     if (!["failed", "cancelled"].includes(t.status) || !t.packNumber)
       throw Error("Cannot retry");
-    this.update(t, { status: "queued", retries: 0, error: null });
+    this.update(t, {
+      status: "queued",
+      statusMessage: "",
+      retries: 0,
+      error: null,
+    });
     this.tick();
     return t;
   }

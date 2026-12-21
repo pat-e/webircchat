@@ -36,6 +36,7 @@ export async function buildServer(
     irc,
     push,
     new DccManager(opts),
+    opts.configDir,
   ));
   const state = (): State => ({
     networks: db.networks().map(redact),

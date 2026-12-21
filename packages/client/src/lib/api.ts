@@ -194,6 +194,11 @@ export const api = {
   read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
   enqueue: (networkId: string, channel: string, bot: string, packNumber: number) =>
     request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber }),
+  pause: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/pause`),
+  resume: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/resume`),
+  resumeAll: () => request<{ ok: true }>("POST", "/xdcc/transfers/resume-all"),
+  setAutoResume: (id: string, autoResume: boolean) => request<Transfer>("PATCH", `/xdcc/transfers/${enc(id)}`, { autoResume }),
+  setAutoResumeAll: (enabled: boolean) => request<{ ok: true }>("POST", "/xdcc/transfers/auto-resume", { enabled }),
   cancel: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/cancel`),
   retry: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/retry`),
   removeTransfer: (id: string) => request<{ ok: true }>("DELETE", `/xdcc/transfers/${enc(id)}`),

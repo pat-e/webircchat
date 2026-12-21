@@ -109,8 +109,10 @@ export interface Transfer {
   filename: string;
   totalBytes: number | null;
   receivedBytes: number;
+  autoResume: boolean;
   status:
     | "queued"
+    | "paused"
     | "requesting"
     | "waiting_bot"
     | "downloading"
