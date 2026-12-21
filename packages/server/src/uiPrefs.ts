@@ -19,6 +19,7 @@ const uiPrefsPatchSchema = z
     showEvents: z.boolean().optional(),
     hideAnnounces: z.boolean().optional(),
     streamerMode: z.boolean().optional(),
+    onboardingDismissed: z.boolean().optional(),
     userListOpen: z.boolean().optional(),
     networkSort: z.enum(["alpha", "manual"]).optional(),
     networkOrder: z.array(z.string()).optional(),

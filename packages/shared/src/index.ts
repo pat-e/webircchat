@@ -217,6 +217,7 @@ export interface UiPrefs {
   showEvents: boolean;
   hideAnnounces: boolean;
   streamerMode: boolean;
+  onboardingDismissed?: boolean;
   userListOpen: boolean;
   networkSort: "alpha" | "manual";
   networkOrder: string[];
@@ -229,6 +230,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   showEvents: true,
   hideAnnounces: false,
   streamerMode: false,
+  onboardingDismissed: false,
   userListOpen: true,
   networkSort: "alpha",
   networkOrder: [],

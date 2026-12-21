@@ -516,3 +516,37 @@ it("shows Username and Password inputs when server requires AUTH_USERNAME", asyn
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(host.textContent).toContain("Rizon");
 });
+
+it("shows optional First-run identity setup on a fresh instance and allows saving or skipping", async () => {
+  const { App } = await import("./App");
+  const { setPrefs, setState } = await import("./lib/store");
+  const freshState = { ...state, networks: [], states: [] };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      const body = url.includes("/state") ? freshState : url.includes("/settings") ? { ...state.settings, defaultNick: "alex" } : { basePath: "" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  setState({ ready: false, networks: [], netStates: {}, channelList: null });
+  setPrefs({ onboardingDismissed: false });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Welcome to webircchat — Quick setup");
+  expect(dialog.textContent).toContain("Skip for now");
+
+  const nickInput = dialog.querySelector<HTMLInputElement>('input[placeholder="e.g. alex"]')!;
+  typeValue(nickInput, "alex");
+  await click("Save & continue");
+  await flush();
+  expect(lastPayload("/settings")).toMatchObject({
+    defaultNick: "alex",
+    defaultAltNick: "alex_",
+    defaultUsername: "alex",
+  });
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});

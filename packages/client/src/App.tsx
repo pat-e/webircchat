@@ -5,6 +5,7 @@ import { ChannelListModal } from "./components/ChannelListModal";
 import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
 import { DownloadsView } from "./components/DownloadsView";
+import { FirstRunModal } from "./components/FirstRunModal";
 import { LoginModal } from "./components/LoginModal";
 import { NickServModal } from "./components/NickServModal";
 import { SearchView } from "./components/SearchView";
@@ -79,6 +80,7 @@ export function App() {
       </div>
       <TransferBar />
       <ChannelListModal />
+      <FirstRunModal />
       {nickServModal && <NickServModal key={nickServModal.networkId} {...nickServModal} />}
       <Toasts />
     </div>
