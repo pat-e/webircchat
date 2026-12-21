@@ -2,15 +2,21 @@ import { useMemo, useState } from "react";
 import { Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
 import { closeChannelList, requestFocus, sendText, STATUS, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
-import { Btn, inputCls, Modal } from "./ui";
+import { Badge, Btn, Check, inputCls, Modal } from "./ui";
 
 export function ChannelListModal() {
   const list = useStore((s) => s.channelList);
   const networks = useStore((s) => s.networks);
+  const netStates = useStore((s) => s.netStates);
   const [filter, setFilter] = useState("");
   const [minUsers, setMinUsers] = useState("1");
+  const [hideJoined, setHideJoined] = useState(true);
 
   const net = list ? networks.find((n) => n.id === list.networkId) : undefined;
+  const joinedSet = useMemo(() => {
+    const bufs = list ? (netStates[list.networkId]?.buffers ?? []) : [];
+    return new Set(bufs.filter((b) => b.joined).map((b) => b.target.toLowerCase()));
+  }, [list, netStates]);
 
   const filtered = useMemo(() => {
     if (!list) return [];
@@ -19,9 +25,10 @@ export function ChannelListModal() {
     return list.channels.filter(
       (c) =>
         c.users >= min &&
+        (!hideJoined || !joinedSet.has(c.channel.toLowerCase())) &&
         (!q || c.channel.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)),
     );
-  }, [list, filter, minUsers]);
+  }, [list, filter, minUsers, hideJoined, joinedSet]);
 
   if (!list) return null;
 
@@ -80,6 +87,9 @@ export function ChannelListModal() {
               onChange={(e) => setMinUsers(e.target.value)}
             />
           </label>
+          <div className="flex items-center">
+            <Check checked={hideJoined} onChange={setHideJoined} label="Hide joined" />
+          </div>
         </div>
 
         <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
@@ -100,30 +110,37 @@ export function ChannelListModal() {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((c) => (
-                  <tr key={c.channel} className="border-b border-zinc-900 hover:bg-zinc-900/60">
-                    <td className="whitespace-nowrap px-3 py-1.5">
-                      <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
-                        Join
-                      </Btn>
-                    </td>
-                    <td className="truncate px-3 py-1.5 font-medium text-emerald-300" title={c.channel}>
-                      <span className="inline-flex max-w-full items-center gap-1">
-                        <Hash size={13} className="shrink-0 opacity-60" />
-                        <span className="truncate">{c.channel.replace(/^#/, "")}</span>
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300">
-                      <span className="inline-flex items-center gap-1">
-                        <Users size={12} className="opacity-50" />
-                        {c.users}
-                      </span>
-                    </td>
-                    <td className="hidden truncate px-3 py-1.5 text-xs text-zinc-400 sm:table-cell" title={c.topic}>
-                      <Formatted text={c.topic} />
-                    </td>
-                  </tr>
-                ))}
+                {shown.map((c) => {
+                  const isJoined = joinedSet.has(c.channel.toLowerCase());
+                  return (
+                    <tr key={c.channel} className={`border-b border-zinc-900 ${isJoined ? "opacity-60" : "hover:bg-zinc-900/60"}`}>
+                      <td className="whitespace-nowrap px-3 py-1.5">
+                        {isJoined ? (
+                          <Badge tone="emerald">Joined</Badge>
+                        ) : (
+                          <Btn kind="primary" className="!px-2.5 !py-1 text-xs" onClick={() => void join(c.channel)}>
+                            Join
+                          </Btn>
+                        )}
+                      </td>
+                      <td className="truncate px-3 py-1.5 font-medium text-emerald-300" title={c.channel}>
+                        <span className="inline-flex max-w-full items-center gap-1">
+                          <Hash size={13} className="shrink-0 opacity-60" />
+                          <span className="truncate">{c.channel.replace(/^#/, "")}</span>
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300">
+                        <span className="inline-flex items-center gap-1">
+                          <Users size={12} className="opacity-50" />
+                          {c.users}
+                        </span>
+                      </td>
+                      <td className="hidden truncate px-3 py-1.5 text-xs text-zinc-400 sm:table-cell" title={c.topic}>
+                        <Formatted text={c.topic} />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
