@@ -7,6 +7,7 @@ import { Badge, Btn, Check, Field, inputCls, Modal } from "./ui";
 const custom: NetworkPreset = { id: "custom", name: "", host: "", port: 6697, tls: true };
 
 const hostKey = (host: string) => host.trim().toLowerCase();
+const byName = (a: NetworkPreset, b: NetworkPreset) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 const existingNetwork = (host: string) => getState().networks.find((n) => hostKey(n.host) === hostKey(host));
 const networkCount = (n: number) => `${n} network${n === 1 ? "" : "s"}`;
 
@@ -34,11 +35,13 @@ export function NetworkModal(props: Props) {
   return <NetworkForm {...props} presets={presets ?? []} />;
 }
 
-function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPreset[] }) {
+function NetworkForm({ network, onClose, presets: rawPresets }: Props & { presets: NetworkPreset[] }) {
   const editing = !!network;
   const settings = useStore((s) => s.settings);
   const networks = useStore((s) => s.networks);
   const netStates = useStore((s) => s.netStates);
+  const [sortAlpha, setSortAlpha] = useState(true);
+  const presets = sortAlpha ? rawPresets.slice().sort(byName) : rawPresets;
   const byHost = new Map(networks.map((n) => [hostKey(n.host), n]));
   const available = presets.filter((p) => !byHost.has(hostKey(p.host)));
   const [multi, setMulti] = useState(false);
@@ -225,6 +228,13 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
           <div className="flex flex-wrap items-center gap-2">
             <Btn kind="ghost" onClick={() => setExcluded(new Set())}>Select all</Btn>
             <Btn kind="ghost" onClick={() => setExcluded(new Set(available.map((p) => p.id)))}>Deselect all</Btn>
+            <Btn
+              kind="ghost"
+              onClick={() => setSortAlpha((s) => !s)}
+              title={sortAlpha ? "Switch to original presets.yml order" : "Sort alphabetically (A–Z)"}
+            >
+              Sort: {sortAlpha ? "A–Z" : "Manual / file"}
+            </Btn>
             <div className="sm:ml-auto">
               <Check checked={autoConnect} onChange={setAutoConnect} label="Auto-connect on start" />
             </div>

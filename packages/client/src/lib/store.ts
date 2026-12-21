@@ -30,6 +30,8 @@ export interface Prefs {
   showEvents: boolean;
   hideAnnounces: boolean;
   userListOpen: boolean;
+  networkSort: "alpha" | "manual";
+  networkOrder: string[];
 }
 interface HistoryState {
   loaded: boolean;
@@ -98,7 +100,7 @@ let state: AppState = {
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
   toasts: [],
   sidebarOpen: false,
-  prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true }),
+  prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true, networkSort: "alpha", networkOrder: [] }),
   focusRequest: null,
   channelList: null,
 };

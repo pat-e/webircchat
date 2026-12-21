@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowDownAZ,
+  ArrowUp,
+  ArrowUpDown,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -33,6 +37,7 @@ import {
   openNickServ,
   requestFocus,
   sendText,
+  setPrefs,
   setSidebarOpen,
   setView,
   STATUS,
@@ -56,9 +61,40 @@ export function Sidebar() {
   const ws = useStore((s) => s.ws);
   const transfers = useStore((s) => s.transfers);
   const networks = useStore((s) => s.networks);
+  const prefs = useStore((s) => s.prefs);
   const open = useStore((s) => s.sidebarOpen);
   const busy = useMemo(() => transfers.filter((t) => (ACTIVE_STATUSES as readonly string[]).includes(t.status)).length, [transfers]);
   const [editing, setEditing] = useState<PublicNetwork | "new" | null>(null);
+
+  const orderedNetworks = useMemo(() => {
+    const list = networks.slice();
+    if (prefs.networkSort !== "manual") {
+      return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    }
+    const rank = new Map(prefs.networkOrder.map((id, idx) => [id, idx]));
+    return list.sort((a, b) => {
+      const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra !== rb ? ra - rb : a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    });
+  }, [networks, prefs.networkSort, prefs.networkOrder]);
+
+  const toggleNetworkSort = () => {
+    if (prefs.networkSort === "manual") {
+      setPrefs({ networkSort: "alpha" });
+    } else {
+      setPrefs({ networkSort: "manual", networkOrder: orderedNetworks.map((n) => n.id) });
+    }
+  };
+
+  const moveNetwork = (id: string, delta: -1 | 1) => {
+    const ids = orderedNetworks.map((n) => n.id);
+    const idx = ids.indexOf(id);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
+    [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
+    setPrefs({ networkSort: "manual", networkOrder: ids });
+  };
 
   const tabs: { id: View; label: string; icon: JSX.Element; badge?: number }[] = [
     { id: "chat", label: "Chat", icon: <MessageSquare size={16} /> },
@@ -112,15 +148,35 @@ export function Sidebar() {
 
         <div className="flex items-center justify-between border-t border-zinc-800 px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
           Networks
-          <button onClick={() => setEditing("new")} className="rounded p-0.5 hover:bg-zinc-800 hover:text-white" title="Add network" aria-label="Add network">
-            <Plus size={14} />
-          </button>
+          <div className="flex items-center gap-1">
+            {networks.length > 1 && (
+              <button
+                onClick={toggleNetworkSort}
+                className={cx("rounded p-0.5 hover:bg-zinc-800 hover:text-white", prefs.networkSort === "manual" && "text-indigo-300")}
+                title={prefs.networkSort === "manual" ? "Manual sort active — click for A–Z alphabetical" : "Sorted A–Z — click for manual sorting"}
+                aria-label="Toggle network sort order"
+              >
+                {prefs.networkSort === "manual" ? <ArrowUpDown size={13} /> : <ArrowDownAZ size={13} />}
+              </button>
+            )}
+            <button onClick={() => setEditing("new")} className="rounded p-0.5 hover:bg-zinc-800 hover:text-white" title="Add network" aria-label="Add network">
+              <Plus size={14} />
+            </button>
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-          {networks.length === 0 && <p className="px-2 py-4 text-sm text-zinc-500">No networks yet. Add one to start chatting.</p>}
-          {networks.map((n) => (
-            <NetworkTree key={n.id} network={n} onEdit={() => setEditing(n)} />
+          {orderedNetworks.length === 0 && <p className="px-2 py-4 text-sm text-zinc-500">No networks yet. Add one to start chatting.</p>}
+          {orderedNetworks.map((n, idx) => (
+            <NetworkTree
+              key={n.id}
+              network={n}
+              onEdit={() => setEditing(n)}
+              canMoveUp={prefs.networkSort === "manual" && idx > 0}
+              canMoveDown={prefs.networkSort === "manual" && idx < orderedNetworks.length - 1}
+              onMoveUp={() => moveNetwork(n.id, -1)}
+              onMoveDown={() => moveNetwork(n.id, 1)}
+            />
           ))}
         </div>
 
@@ -178,7 +234,21 @@ function BufferRow({ networkId, b, active, dim, isBot, onClose }: { networkId: s
   );
 }
 
-function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: () => void }) {
+function NetworkTree({
+  network: n,
+  onEdit,
+  canMoveUp,
+  canMoveDown,
+  onMoveUp,
+  onMoveDown,
+}: {
+  network: PublicNetwork;
+  onEdit: () => void;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+}) {
   const ns = useStore((s) => s.netStates[n.id]);
   const active = useStore((s) => s.active);
   const view = useStore((s) => s.view);
@@ -239,6 +309,16 @@ function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: (
           <span className={cx("rounded-full px-1.5 text-[11px] font-bold leading-4", totals.m ? "bg-red-500 text-white" : "bg-amber-500/80 text-amber-950")}>{totals.m || totals.u}</span>
         )}
         <div className="flex items-center opacity-60 transition-opacity group-hover:opacity-100 max-lg:opacity-100">
+          {canMoveUp && (
+            <button className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Move up" aria-label={`Move ${n.name} up`} onClick={onMoveUp}>
+              <ArrowUp size={12} />
+            </button>
+          )}
+          {canMoveDown && (
+            <button className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Move down" aria-label={`Move ${n.name} down`} onClick={onMoveDown}>
+              <ArrowDown size={12} />
+            </button>
+          )}
           {connected && (
             <>
               <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="NickServ Helper" aria-label={`NickServ Helper — ${n.name}`} onClick={() => openNickServ(n.id)}>

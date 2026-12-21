@@ -12,8 +12,6 @@ export interface NetworkPreset {
 }
 
 export const BUILTIN_NETWORK_PRESETS: NetworkPreset[] = [
-  { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, builtIn: true },
-  { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, builtIn: true },
   { id: "abandoned", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true, builtIn: true },
   { id: "abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true, builtIn: true },
   { id: "arabaphenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6667, tls: false, builtIn: true },
@@ -21,9 +19,11 @@ export const BUILTIN_NETWORK_PRESETS: NetworkPreset[] = [
   { id: "devilirc", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false, builtIn: true },
   { id: "ircfiles", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false, builtIn: true },
   { id: "irchighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
+  { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, builtIn: true },
   { id: "openjoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
   { id: "pureirc", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
   { id: "relaxedirc", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true, builtIn: true },
+  { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, builtIn: true },
   { id: "scenep2p", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true, builtIn: true },
   { id: "terrachat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
   { id: "undernet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false, builtIn: true },

@@ -44,13 +44,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("disables saved hosts and starts on the first available preset", async () => {
+it("disables saved hosts and starts on the first available preset in alphabetical order", async () => {
   await open();
   const select = container.querySelector("select")!;
-  expect(select.options[0].disabled).toBe(true);
-  expect(select.options[0].textContent).toContain("already added");
-  expect(select.value).toBe("Second");
-  expect(container.querySelector<HTMLInputElement>('[placeholder="irc.example.net"]')!.value).toBe("irc.second.net");
+  expect([...select.options].slice(0, 4).map((o) => o.value)).toEqual(["Fourth", "Rizon", "Second", "Third"]);
+  expect(select.options[1].disabled).toBe(true);
+  expect(select.options[1].textContent).toContain("already added");
+  expect(select.value).toBe("Fourth");
+  expect(container.querySelector<HTMLInputElement>('[placeholder="irc.example.net"]')!.value).toBe("irc.fourth.net");
 });
 
 it("starts on blank Custom when every preset is saved", async () => {
@@ -78,16 +79,17 @@ it("checks only available presets and creates the remaining selections with the 
   await open();
   await click("Multi-connect");
   const boxes = [...container.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')];
-  expect(boxes.map((b) => b.checked)).toEqual([true, false, true, true, true]);
-  expect(boxes[1].disabled).toBe(true);
+  // 0: autoConnect; 1..4 in A-Z order: Fourth, Rizon (disabled), Second, Third
+  expect(boxes.map((b) => b.checked)).toEqual([true, true, false, true, true]);
+  expect(boxes[2].disabled).toBe(true);
   await click("Deselect all");
   expect(button("Connect 0 networks").disabled).toBe(true);
   await click("Select all");
-  expect(boxes[1].checked).toBe(false);
-  act(() => boxes[3].click());
+  expect(boxes[2].checked).toBe(false);
+  act(() => boxes[4].click());
   await click("Connect 2 networks");
   expect(vi.mocked(api.createNetwork).mock.calls.map(([body]) => body)).toEqual(
-    ["Second", "Fourth"].map((name) => ({
+    ["Fourth", "Second"].map((name) => ({
       name, host: `irc.${name.toLowerCase()}.net`, port: 6697, tls: true, autoJoin: ["#chat"],
       rejectUnauthorized: false, autoConnect: true, nick: "testnick", altNick: "alt", username: "user", realname: "Test User",
     })),
@@ -105,7 +107,7 @@ it("continues after errors and skips hosts added during the batch", async () => 
   act(() => container.querySelector<HTMLInputElement>("fieldset input")!.click());
   await click("Add 3 networks");
   expect(vi.mocked(api.createNetwork).mock.calls.map(([body]) => [body.name, body.autoConnect])).toEqual([
-    ["Second", false], ["Fourth", false],
+    ["Fourth", false], ["Second", false],
   ]);
   expect(getState().toasts.at(-1)?.text).toBe("Added 1 network, 1 failed");
   expect(close).toHaveBeenCalledOnce();
