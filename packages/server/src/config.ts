@@ -57,7 +57,7 @@ export const networkSchema = z.object({
   name: line.default(""),
   port,
   tls: z.boolean().default(false),
-  rejectUnauthorized: z.boolean().default(true),
+  rejectUnauthorized: z.boolean().default(false),
   nick: atom.default(() => randomWirc()),
   altNick: line.default(""),
   username: atom.default(() => randomWirc()),

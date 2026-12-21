@@ -56,7 +56,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
   const [port, setPort] = useState(String(init.port));
   const [portTouched, setPortTouched] = useState(editing);
   const [tls, setTls] = useState(init.tls);
-  const [reject, setReject] = useState(network?.rejectUnauthorized ?? ("rejectUnauthorized" in init ? init.rejectUnauthorized ?? true : true));
+  const [reject, setReject] = useState(network?.rejectUnauthorized ?? ("rejectUnauthorized" in init ? init.rejectUnauthorized ?? false : false));
   const [nick, setNick] = useState(network?.nick ?? settings?.defaultNick ?? "");
   const [altNick, setAltNick] = useState(network?.altNick ?? settings?.defaultAltNick ?? "");
   const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "");
@@ -84,7 +84,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
     setHost(u.host);
     setPort(String(u.port));
     setTls(u.tls);
-    setReject(matchedPreset?.rejectUnauthorized ?? true);
+    setReject(matchedPreset?.rejectUnauthorized ?? false);
     setPortTouched(true);
     setAutoJoin((u.channels.length ? u.channels : matchedPreset?.autoJoin ?? []).join("\n"));
   };
@@ -96,7 +96,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
     setHost(p.host);
     setPort(String(p.port));
     setTls(p.tls);
-    setReject(p.rejectUnauthorized ?? true);
+    setReject(p.rejectUnauthorized ?? false);
     setPortTouched(false);
     setAutoJoin((p.autoJoin ?? []).join("\n"));
   };
@@ -115,7 +115,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
       try {
         await api.createNetwork({
           name: p.name, host: p.host.trim(), port: p.port, tls: p.tls,
-          rejectUnauthorized: p.rejectUnauthorized ?? true, autoJoin: p.autoJoin ?? [], autoConnect,
+          rejectUnauthorized: p.rejectUnauthorized ?? false, autoJoin: p.autoJoin ?? [], autoConnect,
           nick: settings?.defaultNick?.trim() || undefined,
           altNick: settings?.defaultAltNick?.trim() || undefined,
           username: settings?.defaultUsername?.trim() || undefined,
@@ -307,7 +307,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
           </div>
           <div className="flex flex-wrap gap-x-6 gap-y-2 sm:col-span-2">
             <Check checked={tls} onChange={toggleTls} label="Use TLS" hint="Encrypted connection (default port 6697, otherwise 6667)" />
-            <Check checked={reject} onChange={setReject} label="Reject unauthorized certificates" hint="Disable for self-signed servers" />
+            <Check checked={!reject} onChange={(v) => setReject(!v)} label="Accept self-signed certificates" hint="Allows TLS on IRC servers with self-signed certs (still encrypts traffic). Uncheck for strict CA verification." />
             <Check checked={autoConnect} onChange={setAutoConnect} label="Auto-connect on start" />
           </div>
           <Field label="Nick">

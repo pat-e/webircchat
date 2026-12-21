@@ -89,7 +89,7 @@ it("checks only available presets and creates the remaining selections with the 
   expect(vi.mocked(api.createNetwork).mock.calls.map(([body]) => body)).toEqual(
     ["Second", "Fourth"].map((name) => ({
       name, host: `irc.${name.toLowerCase()}.net`, port: 6697, tls: true, autoJoin: ["#chat"],
-      rejectUnauthorized: true, autoConnect: true, nick: "testnick", altNick: "alt", username: "user", realname: "Test User",
+      rejectUnauthorized: false, autoConnect: true, nick: "testnick", altNick: "alt", username: "user", realname: "Test User",
     })),
   );
   expect(close).toHaveBeenCalledOnce();

@@ -250,7 +250,7 @@ export class IrcManager {
         const detail = err.message || code || String(err);
         log(
           certErr
-            ? `TLS error (${detail}) — disable "Reject unauthorized certificates" in network settings if you trust this server.`
+            ? `TLS error (${detail}) — enable "Accept self-signed certificates" in network settings if you trust this server.`
             : `Connection closed: ${detail}`,
           "error",
         );

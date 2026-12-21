@@ -66,7 +66,7 @@ export function ChatView() {
           host: u.host,
           port: u.port,
           tls: u.tls,
-          rejectUnauthorized: true,
+          rejectUnauthorized: false,
           autoJoin: u.channels,
           autoConnect: true,
         });
