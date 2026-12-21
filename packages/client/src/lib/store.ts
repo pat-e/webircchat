@@ -68,6 +68,7 @@ export interface AppState {
   prefs: Prefs;
   focusRequest: ActiveBuffer | null;
   channelList: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] } | null;
+  channelListCache: Record<string, ChannelListItem[]>;
 }
 
 export const bufKey = (networkId: string, target: string) => `${networkId}\n${target.toLowerCase()}`;
@@ -185,6 +186,7 @@ let state: AppState = {
   }),
   focusRequest: null,
   channelList: null,
+  channelListCache: {},
 };
 const listeners = new Set<() => void>();
 export const getState = () => state;
@@ -465,7 +467,15 @@ export function handleEvent(ev: ServerEvent) {
       break;
     }
     case "network_state":
-      setState((s) => ({ netStates: { ...s.netStates, [ev.data.networkId]: ev.data } }));
+      setState((s) => {
+        const patch: Partial<AppState> = { netStates: { ...s.netStates, [ev.data.networkId]: ev.data } };
+        if (ev.data.status === "disconnected" && s.channelListCache[ev.data.networkId]) {
+          const next = { ...s.channelListCache };
+          delete next[ev.data.networkId];
+          patch.channelListCache = next;
+        }
+        return patch;
+      });
       break;
     case "channel_update": {
       const { networkId, ...rawBuf } = ev.data;
@@ -597,7 +607,12 @@ export function handleEvent(ev: ServerEvent) {
       });
       break;
     case "channel_list":
-      setState({ channelList: ev.data });
+      setState((s) => ({
+        channelList: ev.data,
+        ...(ev.data.status === "done"
+          ? { channelListCache: { ...s.channelListCache, [ev.data.networkId]: ev.data.channels } }
+          : {}),
+      }));
       break;
     case "error":
       toast("error", ev.data);
@@ -799,6 +814,16 @@ export function openNickServ(networkId: string) {
     nickServModal: prompt?.networkId === networkId ? prompt : { networkId },
     sidebarOpen: false,
   });
+}
+
+export function openChannelList(networkId: string) {
+  const cached = state.channelListCache[networkId];
+  if (cached) {
+    setState({ channelList: { networkId, status: "done", channels: cached }, sidebarOpen: false });
+    return;
+  }
+  setState({ sidebarOpen: false });
+  void sendText(networkId, STATUS, "/list");
 }
 
 export function closeChannelList() {

@@ -43,6 +43,7 @@ import {
   logout,
   markAllRead,
   openBuffer,
+  openChannelList,
   openNickServ,
   requestFocus,
   sendText,
@@ -564,7 +565,7 @@ function NetworkTree({
               >
                 <KeyRound size={13} />
               </button>
-              <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Browse channel list (/list)" aria-label="Browse channel list" onClick={() => void sendText(n.id, STATUS, "/list")}>
+              <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Browse channel list (/list)" aria-label="Browse channel list" onClick={() => openChannelList(n.id)}>
                 <List size={13} />
               </button>
               <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Join channel" aria-label="Join channel" onClick={() => setJoining((j) => !j)}>

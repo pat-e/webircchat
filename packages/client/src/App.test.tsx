@@ -452,3 +452,35 @@ it("redacts hostnames, IPs, and emails when Streamer Mode is toggled on", async 
   expect(host.textContent).toContain("~wirc2781@[host hidden]");
   expect(host.textContent).toContain("13:39:53");
 });
+
+it("caches fetched channel lists for instant reopen and supports Wrap topics toggle", async () => {
+  const { App } = await import("./App");
+  const { closeChannelList, handleEvent, setState } = await import("./lib/store");
+  setState({ view: "chat", channelList: null, channelListCache: {} });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  const browseBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Browse channel list"]')!;
+  await act(async () => browseBtn.click());
+  expect(calls.filter((c) => c.endsWith("/send"))).toHaveLength(1);
+
+  act(() => {
+    handleEvent({
+      type: "channel_list",
+      data: { networkId: "n1", status: "done", channels: [{ channel: "#long", users: 42, topic: "A very long channel topic with rules" }] },
+    });
+  });
+  const topicCell = () => host.querySelector("tbody td:last-child")!;
+  expect(topicCell().className).toContain("truncate");
+
+  const wrapBox = [...host.querySelectorAll("label")].find((l) => l.textContent?.includes("Wrap topics"))!.querySelector("input")!;
+  await act(async () => wrapBox.click());
+  expect(topicCell().className).toContain("whitespace-normal");
+
+  // Close and reopen -> served immediately from cache without another /list send
+  act(() => closeChannelList());
+  await act(async () => browseBtn.click());
+  expect(calls.filter((c) => c.endsWith("/send"))).toHaveLength(1);
+  expect(host.textContent).toContain("A very long channel topic with rules");
+});

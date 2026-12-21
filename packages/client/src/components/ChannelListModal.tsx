@@ -11,6 +11,7 @@ export function ChannelListModal() {
   const [filter, setFilter] = useState("");
   const [minUsers, setMinUsers] = useState("1");
   const [hideJoined, setHideJoined] = useState(true);
+  const [wrapTopics, setWrapTopics] = useState(false);
 
   const net = list ? networks.find((n) => n.id === list.networkId) : undefined;
   const joinedSet = useMemo(() => {
@@ -133,8 +134,9 @@ export function ChannelListModal() {
               onChange={(e) => setMinUsers(e.target.value)}
             />
           </label>
-          <div className="flex items-center">
+          <div className="flex items-center gap-3">
             <Check checked={hideJoined} onChange={setHideJoined} label="Hide joined" />
+            <Check checked={wrapTopics} onChange={setWrapTopics} label="Wrap topics" />
           </div>
         </div>
 
@@ -172,7 +174,7 @@ export function ChannelListModal() {
                   const isJoined = joinedSet.has(c.channel.toLowerCase());
                   return (
                     <tr key={c.channel} className={`border-b border-zinc-900 ${isJoined ? "opacity-60" : "hover:bg-zinc-900/60"}`}>
-                      <td className="whitespace-nowrap px-3 py-1.5">
+                      <td className={`whitespace-nowrap px-3 py-1.5 ${wrapTopics ? "align-top" : ""}`}>
                         {isJoined ? (
                           <Badge tone="emerald">Joined</Badge>
                         ) : (
@@ -181,19 +183,22 @@ export function ChannelListModal() {
                           </Btn>
                         )}
                       </td>
-                      <td className="truncate px-3 py-1.5 font-medium text-emerald-300" title={c.channel}>
+                      <td className={`truncate px-3 py-1.5 font-medium text-emerald-300 ${wrapTopics ? "align-top" : ""}`} title={c.channel}>
                         <span className="inline-flex max-w-full items-center gap-1">
                           <Hash size={13} className="shrink-0 opacity-60" />
                           <span className="truncate">{c.channel.replace(/^#/, "")}</span>
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300">
+                      <td className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-zinc-300 ${wrapTopics ? "align-top" : ""}`}>
                         <span className="inline-flex items-center gap-1">
                           <Users size={12} className="opacity-50" />
                           {c.users}
                         </span>
                       </td>
-                      <td className="hidden truncate px-3 py-1.5 text-xs text-zinc-400 sm:table-cell" title={c.topic}>
+                      <td
+                        className={`hidden px-3 py-1.5 text-xs text-zinc-400 sm:table-cell ${wrapTopics ? "align-top whitespace-normal break-words leading-relaxed" : "truncate"}`}
+                        title={wrapTopics ? undefined : c.topic}
+                      >
                         <Formatted text={c.topic} />
                       </td>
                     </tr>
