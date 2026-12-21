@@ -517,9 +517,10 @@ export class IrcManager {
     });
     on("channel list", (batch: any[]) => {
       for (const ch of batch || []) {
-        if (!ch?.channel || listItems.length >= 5000) continue;
+        const name = String(ch?.channel || "");
+        if (!/^[#&+!]/.test(name) || listItems.length >= 5000) continue;
         listItems.push({
-          channel: String(ch.channel),
+          channel: name,
           users: Number(ch.num_users) || 0,
           topic: String(ch.topic || ""),
         });

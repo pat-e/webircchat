@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Hash, Loader2, RefreshCw, Search, Users } from "lucide-react";
-import { closeChannelList, requestFocus, sendText, STATUS, useStore } from "../lib/store";
+import { closeChannelList, openBuffer, requestFocus, sendText, STATUS, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { Badge, Btn, Check, inputCls, Modal } from "./ui";
 
@@ -24,6 +24,7 @@ export function ChannelListModal() {
     const min = Math.max(0, Number(minUsers) || 0);
     return list.channels.filter(
       (c) =>
+        /^[#&+!]/.test(c.channel) &&
         c.users >= min &&
         (!hideJoined || !joinedSet.has(c.channel.toLowerCase())) &&
         (!q || c.channel.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)),
@@ -32,10 +33,30 @@ export function ChannelListModal() {
 
   if (!list) return null;
 
-  const join = async (channel: string) => {
+  const directTarget = (() => {
+    const cleaned = filter.trim().replace(/^\/join\s+/i, "").trim();
+    if (!cleaned) return null;
+    const parts = cleaned.split(/\s+/);
+    if (parts.length > 2) return null;
+    const [rawName, key] = parts;
+    if (!rawName || rawName === "#" || rawName === "*" || /[,:\x00-\x1f]/.test(rawName)) return null;
+    const channel = /^[#&+!]/.test(rawName) ? rawName : `#${rawName}`;
+    return { channel, key };
+  })();
+  const directJoined = directTarget ? joinedSet.has(directTarget.channel.toLowerCase()) : false;
+
+  const join = async (channel: string, key?: string) => {
+    const existing = (netStates[list.networkId]?.buffers ?? []).find(
+      (b) => b.joined && b.target.toLowerCase() === channel.toLowerCase(),
+    );
+    if (existing) {
+      closeChannelList();
+      openBuffer(list.networkId, existing.target);
+      return;
+    }
     requestFocus(list.networkId, channel);
     closeChannelList();
-    await sendText(list.networkId, STATUS, `/join ${channel}`);
+    await sendText(list.networkId, STATUS, key ? `/join ${channel} ${key}` : `/join ${channel}`);
   };
 
   const refresh = () => {
@@ -43,6 +64,16 @@ export function ChannelListModal() {
   };
 
   const shown = filtered.slice(0, 300);
+
+  const onEnter = () => {
+    if (directTarget && (shown.length === 0 || directTarget.key || filter.trim().startsWith("#") || filter.trim().toLowerCase().startsWith("/join "))) {
+      void join(directTarget.channel, directTarget.key);
+    } else if (shown.length === 1) {
+      void join(shown[0].channel);
+    } else if (directTarget) {
+      void join(directTarget.channel, directTarget.key);
+    }
+  };
 
   return (
     <Modal
@@ -74,9 +105,24 @@ export function ChannelListModal() {
               className={`${inputCls} pl-8`}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter by channel name or topic…"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onEnter();
+                }
+              }}
+              placeholder="Filter channels or type #channel [key] to join…"
             />
           </div>
+          {directTarget && (
+            <Btn
+              kind={directJoined ? "outline" : "primary"}
+              onClick={() => void join(directTarget.channel, directTarget.key)}
+              title={directJoined ? `Open ${directTarget.channel}` : `Join ${directTarget.channel} directly`}
+            >
+              {directJoined ? `Open ${directTarget.channel}` : `Join ${directTarget.channel}`}
+            </Btn>
+          )}
           <label className="flex items-center gap-1.5 text-xs text-zinc-400">
             <span>Min users</span>
             <input
@@ -98,7 +144,19 @@ export function ChannelListModal() {
               <Loader2 size={18} className="animate-spin text-emerald-400" /> Loading channel list…
             </div>
           ) : shown.length === 0 ? (
-            <div className="py-12 text-center text-sm text-zinc-500">No matching channels.</div>
+            <div className="space-y-3 py-10 text-center text-sm text-zinc-500">
+              <div>No matching channels in the public list.</div>
+              {directTarget && (
+                <div className="flex flex-col items-center gap-2">
+                  <div className="text-xs text-zinc-400">
+                    Hidden/private channels don&apos;t appear in <code className="text-zinc-300">/list</code> — you can still join directly:
+                  </div>
+                  <Btn kind="primary" onClick={() => void join(directTarget.channel, directTarget.key)}>
+                    {directJoined ? `Open ${directTarget.channel}` : `Join ${directTarget.channel}`}
+                  </Btn>
+                </div>
+              )}
+            </div>
           ) : (
             <table className="w-full table-fixed border-collapse text-sm">
               <thead className="sticky top-0 bg-zinc-900/95 text-xs uppercase tracking-wide text-zinc-500">
