@@ -121,6 +121,10 @@ function prettyError(msg: string): string {
 export async function downloadFile(t: Transfer): Promise<void> {
   const url = apiUrl(`/downloads/${encodeURIComponent(t.id)}/file`);
   const name = (t.localPath || t.filename || "download").split(/[\\/]/).pop() || "download";
+  return downloadAttachment(url, name);
+}
+
+async function downloadAttachment(url: string, name: string) {
   if (!getToken()) {
     const a = document.createElement("a");
     a.href = url;
@@ -176,6 +180,11 @@ export interface NetworkInput {
 const enc = encodeURIComponent;
 
 export const api = {
+  ackAlert: (id: string) => request("POST", `/alerts/${encodeURIComponent(id)}/ack`),
+  ackAllAlerts: () => request("POST", "/alerts/ack-all"),
+  purgeAlerts: (body: { olderThanDays?: number | null; includeActive?: boolean }) =>
+    request("POST", "/alerts/purge", body),
+  exportAlerts: () => downloadAttachment(apiUrl("/alerts/export"), "webircchat-alerts.txt"),
   presets: () => request<{ presets: NetworkPreset[]; includeBuiltIn: boolean; configPath: string; warning?: string }>("GET", "/presets"),
   config: () => request<ServerConfig>("GET", "/config"),
   state: () => request<State>("GET", "/state"),

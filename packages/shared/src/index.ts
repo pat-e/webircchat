@@ -186,7 +186,25 @@ export interface SearchResult extends Pack {
   channel: string;
   sizeBytes?: number;
 }
+export interface Alert {
+  id: string;
+  key: string;
+  category: "connection" | "channel" | "nickserv" | "download" | "system";
+  networkId: string | null;
+  networkName: string;
+  target: string;
+  title: string;
+  message: string;
+  status: "active" | "resolved" | "acknowledged";
+  resolutionNote: string | null;
+  count: number;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt: number | null;
+}
+
 export interface State {
+  alerts: Alert[];
   networks: PublicNetwork[];
   states: NetworkState[];
   transfers: Transfer[];
@@ -212,6 +230,8 @@ export interface Events {
   nickserv_prompt: { networkId: string; channel?: string; reason: string };
   offer_removed: string;
   transfer_removed: string;
+  alert_update: Alert;
+  alerts_sync: Alert[];
   error: string;
   cleared: { networkId: string; target: string };
 }

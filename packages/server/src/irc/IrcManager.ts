@@ -1,3 +1,4 @@
+import type { AlertManager } from "../alerts";
 import {
   STATUS,
   parsePackAnnouncements,
@@ -39,6 +40,7 @@ export class IrcManager {
     private push: Push,
     private configDir: string,
     private session: Session,
+    private alerts: AlertManager,
   ) {}
   state(id: string): NetworkState {
     let s = this.states.get(id);
@@ -265,6 +267,7 @@ export class IrcManager {
     }
   }
   disconnect(id: string) {
+    this.alerts.cancelPending(`conn:${id}`);
     this.clearNetworkPrunes(id);
     this.clearAutoJoins(id);
     clearTimeout(this.reconnects.get(id));
@@ -302,6 +305,7 @@ export class IrcManager {
     };
     s.identified = false;
     const markIdentified = () => {
+      this.alerts.resolveMatching(a => a.networkId === id && a.category === "nickserv", "Identified with NickServ");
       if (!s.identified) {
         s.identified = true;
         status(s.status);
@@ -321,18 +325,29 @@ export class IrcManager {
       });
     status("connecting");
     on("reconnecting", () => status("reconnecting"));
+    const network = { networkId: id, networkName: n.name };
+    const connectionError = (event: any) => {
+      const err = event?.error ?? event;
+      const code = err?.code || event?.code || "";
+      const detail = err?.message || event?.message || code || String(err);
+      const cert = /SELF_SIGNED|CERT_|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|certificate/i.test(
+        code + " " + detail,
+      );
+      const message = cert
+        ? `TLS error (${detail}) — enable "Accept self-signed certificates" in network settings if you trust this server.`
+        : `Connection closed: ${detail}`;
+      log(message, "error");
+      this.alerts.raise({
+        ...network,
+        key: `conn:${id}`,
+        category: "connection",
+        title: cert ? "TLS certificate error" : "Connection failed",
+        message,
+        delayMs: cert ? 0 : 4000,
+      });
+    };
     on("socket close", (err) => {
-      if (err && typeof err === "object") {
-        const code = String(err.code || "");
-        const certErr = /SELF_SIGNED|CERT_|UNABLE_TO_VERIFY/i.test(code);
-        const detail = err.message || code || String(err);
-        log(
-          certErr
-            ? `TLS error (${detail}) — enable "Accept self-signed certificates" in network settings if you trust this server.`
-            : `Connection closed: ${detail}`,
-          "error",
-        );
-      }
+      if (err) connectionError(err);
       this.clearNetworkPrunes(id);
       this.clearAutoJoins(id);
       s.identified = false;
@@ -351,45 +366,79 @@ export class IrcManager {
         setTimeout(() => this.connect(id), 30000),
       );
     });
-    for (const event of ["socket error", "error"])
-      on(event, (e) => log(e?.error || e?.message || String(e), "error"));
+    for (const event of ["socket error", "error"]) on(event, connectionError);
+
+    // irc-framework translates some numerics into named events.
+    const codes: Record<string, string> = {
+      password_mismatch: "464",
+      channel_is_full: "471",
+      invite_only_channel: "473",
+      banned_from_channel: "474",
+      bad_channel_key: "475",
+    };
+    const ircError = (cmd: string, target: string, reason: string) => {
+      const message = [target, reason].filter(Boolean).join(": ") || `IRC error ${cmd}`;
+      log(`[${cmd}] ${message}`, "error");
+      if (cmd === "451" && s.status !== "connected") return;
+      if (cmd === "477") {
+        const pending = this.pendingAutoJoins.get(id);
+        if (pending) {
+          if (channel(target)) pending.channels.add(target);
+          return;
+        }
+        this.push("nickserv_prompt", { networkId: id, channel: target, reason: reason || message });
+      }
+      const join = ["471", "473", "474", "475", "477"].includes(cmd);
+      const nick = ["432", "433", "436"].includes(cmd);
+      const title =
+        cmd === "464"
+          ? "Wrong server password"
+          : nick
+            ? "Nick error"
+            : cmd === "477"
+              ? "Registration required"
+              : join
+                ? "Cannot join channel"
+                : "IRC error";
+      this.alerts.raise({
+        ...network,
+        target,
+        title,
+        message,
+        category: join ? "channel" : nick || cmd === "464" ? "connection" : "system",
+        key: join
+          ? `chan:${id}:${target.toLowerCase()}`
+          : `irc:${id}:${cmd}:${target.toLowerCase()}`,
+        delayMs: cmd === "477" ? 3000 : 0,
+      });
+    };
     on("irc error", (e) => {
-      const msg = [
-        e?.channel || e?.nick,
-        e?.reason || e?.error || e?.message || String(e),
-      ]
-        .filter(Boolean)
-        .join(": ");
-      log(msg, "error");
-      this.push("error", `${n.name}: ${msg}`);
+      const cmd = String(e.command || e.code || codes[e.error] || e.error || "IRC");
+      ircError(
+        cmd,
+        e.channel || e.nick || "",
+        e.reason ||
+          e.message ||
+          (cmd === "464" ? "Server rejected the password" : e.error || String(e)),
+      );
     });
     on("unknown command", (e) => {
-      const cmd = String(e?.command || "");
+      const cmd = String(e.command || "");
       if (!/^[45]\d\d$/.test(cmd)) return;
-      const parts = Array.isArray(e?.params) ? e.params.slice(1).filter(Boolean) : [];
-      const msg = parts.length ? parts.join(": ") : `IRC error ${cmd}`;
-      log(`[${cmd}] ${msg}`, "error");
-      // Ignore harmless pre-registration 451 responses (e.g. older IRCds rejecting CAP LS before 001).
-      if (cmd === "451" && s.status !== "connected") return;
-      if (cmd === "477" && this.pendingAutoJoins.has(id)) {
-        if (parts[0] && channel(parts[0]))
-          this.pendingAutoJoins.get(id)!.channels.add(parts[0]);
-        return;
-      }
-      this.push("error", `${n.name}: ${msg}`);
-      if (cmd === "477")
-        this.push("nickserv_prompt", {
-          networkId: id,
-          channel: parts[0],
-          reason: parts.slice(1).join(": ") || msg,
-        });
+      const parts = Array.isArray(e.params) ? e.params.slice(1).filter(Boolean) : [];
+      const target = parts.length > 1 || channel(parts[0]) ? parts.shift() : "";
+      ircError(cmd, target, parts.join(": "));
     });
-    on("nick in use", (e) =>
-      c.changeNick(
-        n.altNick && e.nick !== n.altNick ? n.altNick : e.nick + "_",
-      ),
-    );
+    on("nick invalid", (e) => ircError("432", e.nick, e.reason));
+    on("nick in use", (e) => {
+      ircError("433", e.nick, e.reason);
+      c.changeNick(n.altNick && e.nick !== n.altNick ? n.altNick : e.nick + "_");
+    });
     on("registered", () => {
+      this.alerts.resolveMatching(
+        (a) => a.networkId === id && a.category === "connection",
+        "Connected",
+      );
       s.nick = c.user.nick;
       status("connected");
       this.updateSession(id, true);
@@ -474,6 +523,7 @@ export class IrcManager {
         if (type === "join") b.users.push({ nick, modes: [], prefix: "" });
         if (eq(nick, s.nick)) {
           b.joined = type === "join";
+          if (b.joined) this.alerts.resolveByKey(`chan:${id}:${e.channel.toLowerCase()}`, `Joined ${e.channel}`);
           this.updateSession(id, true, b.target, b.joined);
           if (!b.joined) {
             b.users = [];
@@ -537,6 +587,10 @@ export class IrcManager {
         if (e.nick && eq(e.target, s.nick)) {
           if (eq(e.nick, "NickServ") && (type === "notice" || type === "privmsg")) {
             const plain = String(e.message || "").replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "");
+            if (/\b(?:password (?:is )?(?:incorrect|invalid|wrong)|(?:incorrect|invalid|wrong) password|authentication failed)\b/i.test(plain)) {
+              this.alerts.raise({ ...network, key: `nickserv:${id}`, category: "nickserv",
+                title: "Wrong NickServ password", message: "NickServ authentication failed." });
+            }
             if (
               /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered)\b/i.test(plain)
             ) {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { nickServCredential } from "@webircchat/shared";
 import type {
+  Alert,
   Network,
   Transfer,
   Message,
@@ -49,6 +50,7 @@ export class DB {
     this.sql = new Database(join(dir, "webircchat.db"));
     this.sql.pragma("journal_mode = WAL");
     this.sql.exec(`
+ CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,key TEXT,category TEXT,networkId TEXT,networkName TEXT,target TEXT,title TEXT,message TEXT,status TEXT,resolutionNote TEXT,count INTEGER,createdAt INTEGER,updatedAt INTEGER,resolvedAt INTEGER);
  CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);
  CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,networkId REFERENCES networks ON DELETE CASCADE,target TEXT COLLATE NOCASE,type,fromNick,text,timestamp,isMention,detectedPacks);
  CREATE INDEX IF NOT EXISTS history ON messages(networkId,target,id);
@@ -215,6 +217,35 @@ export class DB {
           );
       }
     return { ...m, id };
+  }
+  alerts() {
+    return this.sql
+      .prepare("SELECT * FROM alerts ORDER BY updatedAt DESC, rowid DESC")
+      .all() as Alert[];
+  }
+  activeAlerts() {
+    return this.sql.prepare("SELECT * FROM alerts WHERE status='active'").all() as Alert[];
+  }
+  saveAlert(alert: Alert) {
+    this.sql
+      .prepare(
+        `INSERT OR REPLACE INTO alerts VALUES
+      (@id,@key,@category,@networkId,@networkName,@target,@title,@message,@status,@resolutionNote,@count,@createdAt,@updatedAt,@resolvedAt)`,
+      )
+      .run(alert);
+  }
+  deleteAlerts(ids: string[]) {
+    const remove = this.sql.prepare("DELETE FROM alerts WHERE id=?");
+    this.sql.transaction(() => {
+      for (const id of ids) remove.run(id);
+    })();
+  }
+  pruneAlerts() {
+    return this.sql
+      .prepare(
+        "DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts ORDER BY updatedAt DESC, rowid DESC LIMIT -1 OFFSET 500)",
+      )
+      .run().changes;
   }
   search(q: string) {
     const like = "%" + q + "%";

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { bootstrap, useStore } from "./lib/store";
 import { ChannelListModal } from "./components/ChannelListModal";
+import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
 import { DownloadsView } from "./components/DownloadsView";
 import { LoginModal } from "./components/LoginModal";
@@ -65,6 +66,7 @@ export function App() {
           <div className={pane("search")}>
             <SearchView />
           </div>
+          {view === "alerts" && <AlertsView />}
           <div className={pane("settings")}>{view === "settings" && <SettingsView />}</div>
         </main>
       </div>

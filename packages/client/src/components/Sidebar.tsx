@@ -4,6 +4,7 @@ import {
   ArrowDownAZ,
   ArrowUp,
   ArrowUpDown,
+  Bell,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -63,6 +64,7 @@ export function Sidebar() {
   const networks = useStore((s) => s.networks);
   const prefs = useStore((s) => s.prefs);
   const open = useStore((s) => s.sidebarOpen);
+  const activeAlerts = useStore((s) => s.alerts.filter((a) => a.status === "active").length);
   const busy = useMemo(() => transfers.filter((t) => (ACTIVE_STATUSES as readonly string[]).includes(t.status)).length, [transfers]);
   const [editing, setEditing] = useState<PublicNetwork | "new" | null>(null);
 
@@ -101,6 +103,7 @@ export function Sidebar() {
     { id: "downloads", label: "Downloads", icon: <Download size={16} />, badge: busy },
     { id: "search", label: "Search", icon: <Search size={16} /> },
     { id: "settings", label: "Settings", icon: <SettingsIcon size={16} /> },
+    { id: "alerts", label: "Alerts", icon: <Bell size={16} />, badge: activeAlerts },
   ];
 
   return (
@@ -129,19 +132,21 @@ export function Sidebar() {
           </button>
         </div>
 
-        <nav className="grid grid-cols-2 gap-1 px-2 pb-2">
+        <nav className="grid grid-cols-[auto_1fr] gap-1 px-2 pb-2">
           {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setView(t.id)}
               className={cx(
-                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors",
+                "flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm transition-colors",
+                t.id === "alerts" && "col-span-2",
                 view === t.id ? "bg-indigo-600/20 text-indigo-200 ring-1 ring-indigo-500/40" : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100",
               )}
             >
               {t.icon}
               <span className="truncate">{t.label}</span>
-              {!!t.badge && <span className="ml-auto rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold leading-4 text-emerald-950">{t.badge}</span>}
+              {!!t.badge && <span className={cx("ml-auto rounded-full px-1.5 text-[11px] font-semibold leading-4",
+                t.id === "alerts" ? "bg-red-500/20 text-red-300" : "bg-emerald-500 text-emerald-950")}>{t.badge}</span>}
             </button>
           ))}
         </nav>

@@ -1,3 +1,4 @@
+import { AlertManager } from "../alerts";
 import { randomUUID } from "node:crypto";
 import {
   parseSmartPaste,
@@ -40,6 +41,7 @@ export class XdccQueueManager {
     private dcc = new DccManager(),
     private configDir?: string,
     private retryDelayMs = 6000,
+    private alerts = new AlertManager(db, push),
   ) {
     this.items = db.transfers();
     if (configDir) this.restore(configDir);
@@ -149,6 +151,7 @@ export class XdccQueueManager {
     )
       this.scheduleSave();
     this.push("transfer_update", t);
+    if (p.status === "completed") this.alerts.resolveByKey(`xdcc:${t.id}`, "Completed");
   }
   get(id: string) {
     const t = this.items.find((t) => t.id === id);
@@ -309,6 +312,16 @@ export class XdccQueueManager {
     if (again && this.retryDelayMs > 0)
       this.retryAt.set(t.id, Date.now() + this.retryDelayMs);
     else this.retryAt.delete(t.id);
+    if (!again && !this.closing)
+      this.alerts.raise({
+        category: "download",
+        key: `xdcc:${t.id}`,
+        title: "Download failed",
+        networkId: t.networkId,
+        networkName: this.db.network(t.networkId).name,
+        target: t.bot,
+        message: `${t.filename || `${t.bot} #${t.packNumber}`}: ${error}`,
+      });
     this.update(t, {
       status: again ? "queued" : "failed",
       retries: t.retries + Number(again),
@@ -448,6 +461,7 @@ export class XdccQueueManager {
   }
   cancel(id: string) {
     this.stop(this.get(id), "cancelled");
+    this.alerts.resolveByKey(`xdcc:${id}`, "Cancelled");
   }
   pause(id: string) {
     const t = this.get(id);
@@ -495,6 +509,7 @@ export class XdccQueueManager {
     const t = this.get(id);
     if (!["failed", "cancelled"].includes(t.status) || !t.packNumber)
       throw Error("Cannot retry");
+    this.alerts.resolveByKey(`xdcc:${id}`, "Retrying");
     this.retryAt.delete(t.id);
     this.sslFallback.delete(t.id);
     this.update(t, {
@@ -507,7 +522,8 @@ export class XdccQueueManager {
     return t;
   }
   remove(id: string) {
-    this.cancel(id);
+    this.stop(this.get(id), "cancelled");
+    this.alerts.resolveByKey(`xdcc:${id}`, "Removed");
     this.forceSsl.delete(id);
     this.sslFallback.delete(id);
     this.items = this.items.filter((t) => t.id !== id);

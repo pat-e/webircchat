@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type {
+  Alert,
   BufferState,
   ChannelListItem,
   Message,
@@ -15,7 +16,7 @@ import type {
 import { api, ApiError, getToken, setToken, setUnauthorizedHandler, wsUrl } from "./api";
 
 export const STATUS = "*status";
-export type View = "chat" | "downloads" | "search" | "settings";
+export type View = "chat" | "downloads" | "search" | "settings" | "alerts";
 export interface ActiveBuffer {
   networkId: string;
   target: string;
@@ -44,6 +45,7 @@ export interface AppState {
   authRequired: boolean;
   networks: PublicNetwork[];
   netStates: Record<string, NetworkState>;
+  alerts: Alert[];
   transfers: Transfer[];
   offers: PendingDccOffer[];
   settings: PublicSettings | null;
@@ -88,6 +90,7 @@ let state: AppState = {
   authRequired: false,
   networks: [],
   netStates: {},
+  alerts: [],
   transfers: [],
   offers: [],
   settings: null,
@@ -264,6 +267,15 @@ export function handleEvent(ev: ServerEvent) {
       }));
       break;
     }
+    case "alerts_sync":
+      setState({ alerts: ev.data });
+      break;
+    case "alert_update":
+      setState((s) => ({
+        alerts: [ev.data, ...s.alerts.filter((a) => a.id !== ev.data.id)]
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      }));
+      break;
     case "transfer_update":
       setState((s) => {
         const i = s.transfers.findIndex((t) => t.id === ev.data.id);
@@ -322,6 +334,7 @@ function applyState(d: State) {
       nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
       nickServPrompt: s.nickServPrompt && netStates[s.nickServPrompt.networkId] ? s.nickServPrompt : null,
       netStates,
+      alerts: d.alerts,
       transfers: d.transfers,
       offers: d.offers,
       settings: d.settings,

@@ -1,3 +1,4 @@
+import type { AlertManager } from "../alerts";
 import type { FastifyInstance } from "fastify";
 import { createReadStream } from "node:fs";
 import { basename } from "node:path";
@@ -28,6 +29,7 @@ export function api(
   db: DB,
   irc: IrcManager,
   q: XdccQueueManager,
+  alerts: AlertManager,
   push: Push,
   state: () => State,
   basePath: string,
@@ -59,6 +61,32 @@ export function api(
   app.get("/presets", async () =>
     loadPresets(paths.configDir ?? config.configDir),
   );
+  app.get("/alerts", async () => alerts.list());
+  app.post("/alerts/:id/ack", async (r) => {
+    alerts.ack(id(r));
+    return { ok: true };
+  });
+  app.post("/alerts/ack-all", async () => {
+    alerts.ackAll();
+    return { ok: true };
+  });
+  app.post("/alerts/purge", async (r) => {
+    alerts.purge(
+      z
+        .object({
+          olderThanDays: z.number().int().positive().nullable().optional(),
+          includeActive: z.boolean().optional(),
+        })
+        .parse(r.body),
+    );
+    return { ok: true };
+  });
+  app.get("/alerts/export", async (_, reply) =>
+    reply
+      .type("text/plain; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="webircchat-alerts.txt"')
+      .send(alerts.exportText()),
+  );
   app.get("/state", async () => state());
   app.get("/networks", async () => db.networks().map(redact));
   app.get("/networks/:id", async (r) => redact(db.network(id(r))));
@@ -80,6 +108,7 @@ export function api(
   app.delete("/networks/:id", async (r) => {
     const key = id(r);
     irc.disconnect(key);
+    alerts.resolveMatching(a => a.networkId === key, "Network removed");
     for (const t of q.items) if (t.networkId === key) q.remove(t.id);
     for (const o of q.offers.values()) if (o.networkId === key) q.reject(o.id);
     db.sql.prepare("DELETE FROM networks WHERE id=?").run(key);

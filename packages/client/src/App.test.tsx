@@ -30,6 +30,7 @@ const state: State = {
       ],
     },
   ],
+  alerts: [],
   transfers: [
     {
       id: "t1", networkId: "n1", channel: "#chat", bot: "Bot", packNumber: 7, filename: "file.bin", totalBytes: 1000, receivedBytes: 500, status: "downloading", mode: "active", autoResume: false,
@@ -123,6 +124,7 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
   for (const [tab, expected] of [
     ["Downloads", "Quick import"],
     ["Search", "Find packs"],
+    ["Alerts", "No active alerts."],
     ["Settings", "Max concurrent downloads"],
   ] as const) {
     const nav = [...host.querySelectorAll("nav button")].find((b) => b.textContent?.includes(tab))!;
@@ -237,4 +239,34 @@ it("keeps paused downloads in the queue and sends row and bulk actions", async (
   expect(lastPayload("/transfers/auto-resume")).toEqual({ enabled: false });
   await click("Resume all (2)");
   expect(calls).toContain("POST /api/xdcc/transfers/resume-all");
+});
+
+it("updates the Alerts badge, current rows and history from live events", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "alerts" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const issue = {
+    id: "a1", key: "chan:n1:#test", category: "channel", networkId: "n1", networkName: "Rizon",
+    target: "#test", title: "Cannot join channel", message: "Bad key", status: "active",
+    count: 1, createdAt: 1, updatedAt: 1, resolvedAt: null, resolutionNote: null,
+  } as const;
+  const tab = [...host.querySelectorAll("nav button")].find(b => b.textContent?.includes("Alerts"))!;
+  act(() => handleEvent({ type: "alert_update", data: issue }));
+  act(() => handleEvent({ type: "alert_update", data: { ...issue, count: 2 } }));
+  expect(tab.textContent).toBe("Alerts1");
+  expect(host.textContent).toContain("Current (1)");
+  expect(host.textContent).toContain("×2");
+  await click("Ack");
+  expect(calls).toContain("POST /api/alerts/a1/ack");
+  act(() => handleEvent({ type: "alert_update", data: {
+    ...issue, status: "resolved", resolutionNote: "Joined #test", resolvedAt: 2, updatedAt: 2,
+  } }));
+  expect(tab.textContent).toBe("Alerts");
+  expect(host.textContent).toContain("Joined #test");
+  expect(host.textContent).toContain("History (1)");
+  act(() => handleEvent({ type: "alerts_sync", data: [] }));
+  expect(host.textContent).toContain("No past alerts.");
 });

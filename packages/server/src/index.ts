@@ -1,3 +1,4 @@
+import { AlertManager } from "./alerts";
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import staticFiles from "@fastify/static";
@@ -30,17 +31,21 @@ export async function buildServer(
   };
   const networks = db.networks();
   const session = await loadSession(opts.configDir, networks);
-  const irc = new IrcManager(db, push, opts.configDir, session ?? new Map());
+  const alerts = new AlertManager(db, push);
+  const irc = new IrcManager(db, push, opts.configDir, session ?? new Map(), alerts);
   const q = (irc.queue = new XdccQueueManager(
     db,
     irc,
     push,
     new DccManager(opts),
     opts.configDir,
+    undefined,
+    alerts,
   ));
   const state = (): State => ({
     networks: db.networks().map(redact),
     states: db.networks().map((n) => irc.state(n.id)),
+    alerts: alerts.list(),
     transfers: q.items,
     settings: redactSettings(db.settings),
     offers: [...q.offers.values()],
@@ -48,6 +53,7 @@ export async function buildServer(
   app.addHook("onClose", async () => {
     q.close();
     irc.close();
+    alerts.close();
     db.sql.close();
   });
   app.setErrorHandler((e: Error, req, reply) =>
@@ -82,7 +88,7 @@ export async function buildServer(
         .code(401)
         .send({ error: "Unauthorized" });
   });
-  app.register(async (a) => api(a, db, irc, q, push, state, base, opts), {
+  app.register(async (a) => api(a, db, irc, q, alerts, push, state, base, opts), {
     prefix: base + "/api",
   });
   app.get(base + "/ws", { websocket: true }, (ws) => {

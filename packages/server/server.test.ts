@@ -1,3 +1,4 @@
+import { AlertManager } from "./src/alerts";
 import type { Message, ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
@@ -406,6 +407,9 @@ it("retries timed out requests up to the configured count", async () => {
   }
   expect(irc.say).toHaveBeenCalledTimes(2);
   expect(t.status).toBe("failed");
+  expect(db.alerts()).toMatchObject([{ key: `xdcc:${t.id}`, title: "Download failed", count: 1 }]);
+  q.retry(t.id);
+  expect(db.alerts()[0]).toMatchObject({ status: "resolved", resolutionNote: "Retrying" });
 });
 
 it("seeds presets once and preserves runtime edits", async () => {
@@ -1143,4 +1147,94 @@ it("waits for NickServ identification before auto-joining channels and suppresse
   // Once NickServ accepts the password, JOIN is flushed immediately
   peer.write(":NickServ!s@irc.local NOTICE Me :Password accepted - you are now recognized.\r\n");
   await vi.waitFor(() => expect(raw).toContain("JOIN #THE.SOURCE"));
+});
+
+it("suppresses recovered alerts and publishes only the latest pending detail at the first deadline", async () => {
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  vi.useFakeTimers();
+  cleanup.push(() => vi.useRealTimers());
+  const push = vi.fn();
+  const alerts = new AlertManager(db, push);
+  cleanup.push(() => alerts.close());
+  const issue = {
+    key: "conn:n", category: "connection" as const, networkId: "n",
+    title: "Connection failed", message: "timeout", delayMs: 4000,
+  };
+  alerts.raise(issue);
+  alerts.resolveMatching(a => a.networkId === "n", "Connected");
+  alerts.raise({ ...issue, key: "chan:n:#test" });
+  alerts.resolveByKey("chan:n:#test", "Joined #test");
+  vi.advanceTimersByTime(5000);
+  expect(db.alerts()).toEqual([]);
+  expect(push).not.toHaveBeenCalled();
+
+  alerts.raise(issue);
+  vi.advanceTimersByTime(3000);
+  alerts.raise({ ...issue, message: "closed" });
+  vi.advanceTimersByTime(1000);
+  expect(db.alerts()).toMatchObject([{ count: 1, message: "closed" }]);
+  expect(push).toHaveBeenCalledWith("error", "Connection failed: closed");
+  alerts.raise(issue);
+  alerts.purge({ includeActive: true });
+  vi.advanceTimersByTime(5000);
+  expect(db.alerts()).toEqual([]);
+  expect(push).toHaveBeenLastCalledWith("alerts_sync", []);
+});
+
+it("tracks IRC failures through recovery, acknowledgement, export and history cleanup", async () => {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const post = (url: string, payload = {}) => app.inject({ method: "POST", url, payload });
+  const networkId = (await post("/api/networks", { host: "127.0.0.1", port, nick: "Me" })).json().id;
+  const list = async () => (await app.inject("/api/alerts")).json();
+  const conn = once(server, "connection");
+  await post(`/api/networks/${networkId}/connect`);
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  await once(peer, "data");
+  const send = (...lines: string[]) => peer.write(lines.join("\r\n") + "\r\n");
+  send(":irc.local 464 Me :Password incorrect", ":irc.local 001 Me :Welcome",
+    ":irc.local 475 Me #locked :Bad key", ":irc.local 475 Me #locked :Key needed",
+    ":NickServ!service@irc NOTICE Me :Invalid password private-value");
+  await vi.waitFor(async () => expect(await list()).toHaveLength(3));
+  const rows = await list();
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ title: "Wrong server password", status: "resolved", resolutionNote: "Connected" }),
+    expect.objectContaining({ title: "Cannot join channel", status: "active", count: 2, target: "#locked" }),
+    expect.objectContaining({ title: "Wrong NickServ password", status: "active" }),
+  ]));
+  expect(JSON.stringify(rows)).not.toContain("private-value");
+  send(":Me!u@host JOIN #Locked", ":NickServ!service@irc NOTICE Me :You are now identified",
+    ":irc.local 473 Me #invite :Invite only", ":irc.local 471 Me #full :Channel full");
+  await vi.waitFor(async () => expect(await list()).toHaveLength(5));
+  const current = await list();
+  expect(current).toEqual(expect.arrayContaining([
+    expect.objectContaining({ status: "resolved", resolutionNote: "Joined #Locked" }),
+    expect.objectContaining({ status: "resolved", resolutionNote: "Identified with NickServ" }),
+  ]));
+  const invite = current.find((a: { target: string }) => a.target === "#invite");
+  await post(`/api/alerts/${invite.id}/ack`);
+  expect((await list()).find((a: { id: string }) => a.id === invite.id).status).toBe("acknowledged");
+  const report = await app.inject("/api/alerts/export");
+  expect(report.headers["content-type"]).toMatch(/^text\/plain/);
+  expect(report.headers["content-disposition"]).toContain("webircchat-alerts.txt");
+  expect(report.body).toMatch(/CURRENT ALERTS[\s\S]*#full[\s\S]*HISTORY[\s\S]*Joined #Locked/);
+  expect(report.body).not.toContain("private-value");
+
+  const db = new DB(opts.configDir);
+  cleanup.push(() => db.sql.close());
+  db.sql.prepare("UPDATE alerts SET updatedAt=1, resolvedAt=1 WHERE id=?").run(invite.id);
+  await post("/api/alerts/purge", { olderThanDays: 30 });
+  expect(await list()).toHaveLength(4);
+  await post("/api/alerts/purge", { olderThanDays: null });
+  expect(await list()).toMatchObject([{ status: "active", target: "#full" }]);
+  await post("/api/alerts/ack-all");
+  expect(await list()).toMatchObject([{ status: "acknowledged" }]);
+  send(":irc.local 471 Me #full :Still full");
+  await vi.waitFor(async () => expect(await list()).toHaveLength(2));
+  await post("/api/alerts/purge", { includeActive: true });
+  expect(await list()).toEqual([]);
 });
