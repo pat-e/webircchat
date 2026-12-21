@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Pin, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Pin, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
@@ -25,6 +25,8 @@ export function ChatView() {
   const keepUnread = useStore((s) => (active ? !!s.keepUnread[bufKey(active.networkId, active.target)] : false));
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
   const [quickLink, setQuickLink] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
@@ -45,7 +47,24 @@ export function ChatView() {
   useEffect(() => {
     setTopicOpen(false);
     setUsersDrawer(false);
+    setFilterOpen(false);
   }, [networkId, target]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) setFilterOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFilterOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [filterOpen]);
 
   const connectFromLink = async (raw: string) => {
     const trimmed = raw.trim();
@@ -193,18 +212,69 @@ export function ChatView() {
                 {muted && <span className="hidden sm:inline">{muteRemaining ? `Muted (${muteRemaining})` : "Muted"}</span>}
               </button>
               {chan && (
-                <button
-                  className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.hideAnnounces ? "text-amber-400" : "text-zinc-400")}
-                  onClick={() => setPrefs({ hideAnnounces: !prefs.hideAnnounces })}
-                  title={prefs.hideAnnounces ? "Show XDCC bot announces (still indexed for Search)" : "Hide XDCC bot announce spam (still indexed for Search)"}
-                  aria-label="Toggle XDCC announce filter"
-                >
-                  <Filter size={16} />
-                </button>
+                <div className="relative" ref={filterRef}>
+                  <button
+                    className={cx(
+                      "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",
+                      prefs.hideAnnounces || !prefs.showEvents ? "text-amber-400" : "text-zinc-400",
+                      filterOpen && "bg-zinc-800",
+                    )}
+                    onClick={() => setFilterOpen((o) => !o)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setFilterOpen(true);
+                    }}
+                    title="Channel filters (XDCC bot announces, joins/parts/quits)"
+                    aria-label="Channel filters"
+                    aria-haspopup="menu"
+                    aria-expanded={filterOpen}
+                  >
+                    <Filter size={16} />
+                    {(prefs.hideAnnounces || !prefs.showEvents) && (
+                      <span className="tabular-nums text-[11px] font-semibold">
+                        {(prefs.hideAnnounces ? 1 : 0) + (!prefs.showEvents ? 1 : 0)}
+                      </span>
+                    )}
+                  </button>
+                  {filterOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Channel filters"
+                      className="absolute right-0 top-full z-50 mt-1.5 min-w-[250px] rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 shadow-2xl"
+                    >
+                      <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Channel filters
+                      </div>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={prefs.hideAnnounces}
+                        className="flex w-full items-start gap-2 rounded px-2.5 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                        onClick={() => setPrefs({ hideAnnounces: !prefs.hideAnnounces })}
+                      >
+                        <span className="flex-1">
+                          <span className="block">Hide XDCC bot announces</span>
+                          <span className="block text-[11px] text-zinc-500">Packs stay indexed for Search</span>
+                        </span>
+                        {prefs.hideAnnounces && <Check size={14} className="mt-0.5 shrink-0 text-emerald-400" />}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={!prefs.showEvents}
+                        className="flex w-full items-start gap-2 rounded px-2.5 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                        onClick={() => setPrefs({ showEvents: !prefs.showEvents })}
+                      >
+                        <span className="flex-1">
+                          <span className="block">Hide joins, parts &amp; quits</span>
+                          <span className="block text-[11px] text-zinc-500">Hides join, part, quit &amp; nick lines</span>
+                        </span>
+                        {!prefs.showEvents && <Check size={14} className="mt-0.5 shrink-0 text-emerald-400" />}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
-              <button className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.showEvents ? "text-zinc-400" : "text-amber-400")} onClick={() => setPrefs({ showEvents: !prefs.showEvents })} title={prefs.showEvents ? "Hide joins/parts/quits" : "Show joins/parts/quits"} aria-label="Toggle join/part events">
-                {prefs.showEvents ? <Eye size={16} /> : <EyeOff size={16} />}
-              </button>
               {chan && (
                 <button
                   className={cx("flex items-center gap-1 rounded p-1.5 text-sm hover:bg-zinc-800", (prefs.userListOpen && "text-indigo-300") || "text-zinc-400")}

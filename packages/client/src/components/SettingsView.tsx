@@ -207,7 +207,7 @@ export function SettingsView() {
 
           <Card title="Interface" icon={<SlidersHorizontal size={16} className="text-sky-400" />}>
             <div className="space-y-3">
-              <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Stored in this browser." />
+              <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Synced via /config/ui.yml." />
               <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
               <Check checked={prefs.hideAnnounces} onChange={(v) => setPrefs({ hideAnnounces: v })} label="Hide XDCC bot announce spam in channels" hint="Packs are still indexed for Search." />
               <Check checked={prefs.userListOpen} onChange={(v) => setPrefs({ userListOpen: v })} label="Show user list in channels" />

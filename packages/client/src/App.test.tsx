@@ -389,3 +389,37 @@ it("confirms Mark all read with Cancel focused by default and skips protected bu
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(document.title).toBe("(1!) webircchat");
 });
+
+it("toggles XDCC announce and join/part/quit filters from both the chat header menu and sidebar context menu", async () => {
+  const { App } = await import("./App");
+  const { openBuffer, setPrefs, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {} });
+  setPrefs({ hideAnnounces: false, showEvents: true });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await act(async () => openBuffer("n1", "#chat"));
+  await flush();
+
+  // Initially join line is visible
+  expect(host.textContent).toContain("carol joined");
+
+  // Open chat header Filter menu and hide joins, parts & quits
+  const filterBtn = host.querySelector<HTMLButtonElement>('header button[aria-label="Channel filters"]')!;
+  await act(async () => filterBtn.click());
+  const hideEvents = [...host.querySelectorAll('[role="menuitemcheckbox"]')].find((b) =>
+    b.textContent?.includes("Hide joins, parts & quits"),
+  )!;
+  expect(hideEvents.getAttribute("aria-checked")).toBe("false");
+  await act(async () => hideEvents.click());
+  expect(host.textContent).not.toContain("carol joined");
+
+  // Sidebar context menu Filter submenu reflects the synced checkmark
+  await act(async () => host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!.click());
+  const filterItem = [...host.querySelectorAll('[role="menu"] button')].find((b) => b.textContent?.trim() === "Filter")!;
+  await act(async () => filterItem.click());
+  const subHideEvents = [...host.querySelectorAll('[aria-label="Channel filters"] [role="menuitemcheckbox"]')].find((b) =>
+    b.textContent?.includes("Hide joins, parts & quits"),
+  )!;
+  expect(subHideEvents.getAttribute("aria-checked")).toBe("true");
+});

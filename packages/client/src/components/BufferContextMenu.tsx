@@ -4,6 +4,7 @@ import {
   CheckCheck,
   ChevronRight,
   Copy,
+  Filter,
   LogOut,
   Pin,
   Volume2,
@@ -20,10 +21,12 @@ import {
   MUTE_OPTIONS,
   muteBuffer,
   sendText,
+  setPrefs,
   STATUS,
   toast,
   toggleKeepUnread,
   unmuteBuffer,
+  useStore,
 } from "../lib/store";
 import { cx } from "./ui";
 
@@ -61,14 +64,16 @@ async function copyText(text: string, label: string) {
 
 export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const prefs = useStore((s) => s.prefs);
   const [pos, setPos] = useState({ left: menu.x, top: menu.y });
-  const [subOpen, setSubOpen] = useState(false);
+  const [subOpen, setSubOpen] = useState<"mute" | "filter" | null>(null);
   const [flipLeft, setFlipLeft] = useState(false);
   const muted = isMutedEntry(menu.muteEntry);
   const remaining = formatMuteRemaining(menu.muteEntry);
   const isStatus = menu.target === STATUS;
   const chan = isChannel(menu.target);
   const displayName = isStatus ? "*status" : menu.target;
+  const filtersActive = prefs.hideAnnounces || !prefs.showEvents;
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -185,25 +190,82 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
         </button>
       )}
 
+      {chan && (
+        <div
+          className="relative"
+          onMouseEnter={() => setSubOpen("filter")}
+          onMouseLeave={() => setSubOpen((cur) => (cur === "filter" ? null : cur))}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={subOpen === "filter"}
+            className={cx(itemCls, subOpen === "filter" && "bg-zinc-800 text-white")}
+            onClick={() => setSubOpen((cur) => (cur === "filter" ? null : "filter"))}
+          >
+            <Filter size={14} className={cx("shrink-0", filtersActive ? "text-amber-400" : "text-zinc-400")} />
+            <span className="flex-1">Filter</span>
+            <ChevronRight size={14} className="shrink-0 text-zinc-500" />
+          </button>
+
+          {subOpen === "filter" && (
+            <div
+              className={cx(
+                "absolute top-0 z-50",
+                flipLeft ? "right-full pr-1" : "left-full pl-1",
+              )}
+            >
+              <div
+                role="menu"
+                aria-label="Channel filters"
+                className="min-w-[235px] rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 shadow-2xl"
+              >
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.hideAnnounces}
+                  className={itemCls}
+                  onClick={() => setPrefs({ hideAnnounces: !prefs.hideAnnounces })}
+                >
+                  <span className="flex-1">Hide XDCC bot announces</span>
+                  {prefs.hideAnnounces && <Check size={14} className="shrink-0 text-emerald-400" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={!prefs.showEvents}
+                  className={itemCls}
+                  onClick={() => setPrefs({ showEvents: !prefs.showEvents })}
+                >
+                  <span className="flex-1">Hide joins, parts &amp; quits</span>
+                  {!prefs.showEvents && <Check size={14} className="shrink-0 text-emerald-400" />}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         className="relative"
-        onMouseEnter={() => setSubOpen(true)}
-        onMouseLeave={() => setSubOpen(false)}
+        onMouseEnter={() => setSubOpen("mute")}
+        onMouseLeave={() => setSubOpen((cur) => (cur === "mute" ? null : cur))}
       >
         <button
           type="button"
           role="menuitem"
           aria-haspopup="menu"
-          aria-expanded={subOpen}
-          className={cx(itemCls, subOpen && "bg-zinc-800 text-white")}
-          onClick={() => setSubOpen((o) => !o)}
+          aria-expanded={subOpen === "mute"}
+          className={cx(itemCls, subOpen === "mute" && "bg-zinc-800 text-white")}
+          onClick={() => setSubOpen((cur) => (cur === "mute" ? null : "mute"))}
         >
           <VolumeX size={14} className={cx("shrink-0", muted ? "text-amber-400" : "text-zinc-400")} />
           <span className="flex-1">{muted ? "Mute duration" : "Mute"}</span>
           <ChevronRight size={14} className="shrink-0 text-zinc-500" />
         </button>
 
-        {subOpen && (
+        {subOpen === "mute" && (
           <div
             className={cx(
               "absolute top-0 z-50",
