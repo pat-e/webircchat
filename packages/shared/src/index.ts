@@ -212,6 +212,7 @@ export interface ChannelRequestRule {
   announceChannel: string;
   requestChannel: string;
   commandPrefix: string;
+  sslCommandPrefix?: string;
   note: string;
 }
 
@@ -223,6 +224,24 @@ export const CHANNEL_REQUEST_RULES: ChannelRequestRule[] = [
     requestChannel: "#beast-chat",
     commandPrefix: "!get",
     note: "Packs announced in #BEAST-XDCC are requested manually in #beast-chat using !get instead of /msg <bot> xdcc send.",
+  },
+  {
+    id: "scenep2p-the-source",
+    host: "scenep2p.net",
+    announceChannel: "#the.source",
+    requestChannel: "#THE.LOUNGE",
+    commandPrefix: "!get",
+    sslCommandPrefix: "!sget",
+    note: "Packs announced in #THE.SOURCE are requested manually in #THE.LOUNGE using !get (or !sget for TLS). SceneP2P recommends joining #THE.SOURCE.NOSPAM instead of #THE.SOURCE to avoid list spam.",
+  },
+  {
+    id: "scenep2p-the-source-nospam",
+    host: "scenep2p.net",
+    announceChannel: "#the.source.nospam",
+    requestChannel: "#THE.LOUNGE",
+    commandPrefix: "!get",
+    sslCommandPrefix: "!sget",
+    note: "Packs announced in #THE.SOURCE.NOSPAM are requested manually in #THE.LOUNGE using !get (or !sget for TLS).",
   },
 ];
 
@@ -243,9 +262,11 @@ export function findChannelRequestRule(
 export function formatChannelRequestCommand(
   rule: ChannelRequestRule,
   pack: { bot: string; packNumber: number; filename?: string },
+  opts?: { ssl?: boolean },
 ): string {
+  const prefix = opts?.ssl && rule.sslCommandPrefix ? rule.sslCommandPrefix : rule.commandPrefix;
   const arg = pack.filename?.trim() || `#${pack.packNumber}`;
-  return `${rule.commandPrefix} ${arg}`;
+  return `${prefix} ${arg}`;
 }
 export interface Alert {
   id: string;

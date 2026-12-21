@@ -20,16 +20,22 @@ export function ChannelRequestModal() {
   const settings = useStore((s) => s.settings);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [useSsl, setUseSsl] = useState(false);
 
   useEffect(() => {
     setCopied(false);
     setBusy(false);
-  }, [helper]);
+    setUseSsl(Boolean(helper?.rule.sslCommandPrefix && settings?.preferSslDcc));
+  }, [helper, settings?.preferSslDcc]);
 
   if (!helper) return null;
 
   const { rule, bot, packNumber, filename, host } = helper;
-  const command = formatChannelRequestCommand(rule, { bot, packNumber, filename });
+  const command = formatChannelRequestCommand(
+    rule,
+    { bot, packNumber, filename },
+    { ssl: useSsl },
+  );
   const net =
     (helper.networkId && networks.find((n) => n.id === helper.networkId)) ||
     networks.find((n) => n.host.toLowerCase() === host.toLowerCase());
@@ -139,8 +145,42 @@ export function ChannelRequestModal() {
         </div>
 
         <div className="space-y-1.5">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">
-            Command to paste in {rule.requestChannel}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">
+              Command to paste in {rule.requestChannel}
+            </div>
+            {rule.sslCommandPrefix && (
+              <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseSsl(false);
+                    setCopied(false);
+                  }}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    !useSsl
+                      ? "bg-zinc-800 font-medium text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {rule.commandPrefix}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseSsl(true);
+                    setCopied(false);
+                  }}
+                  className={`rounded px-2 py-0.5 transition-colors ${
+                    useSsl
+                      ? "bg-emerald-600/30 font-medium text-emerald-300"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {rule.sslCommandPrefix} (TLS)
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <input

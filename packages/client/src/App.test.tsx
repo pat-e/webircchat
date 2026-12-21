@@ -828,3 +828,77 @@ it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without a
   expect(getState().view).toBe("chat");
   expect(getState().active).toEqual({ networkId: "abj", target: "#beast-chat" });
 });
+
+it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #THE.LOUNGE", async () => {
+  const { App } = await import("./App");
+  const { getState, setState } = await import("./lib/store");
+  const sceneState: State = {
+    ...state,
+    settings: { ...state.settings, preferSslDcc: true },
+    networks: [
+      { ...state.networks[0], id: "sp2p", name: "SceneP2P", host: "irc.scenep2p.net" },
+    ],
+    states: [
+      {
+        networkId: "sp2p",
+        status: "connected",
+        nick: "me",
+        buffers: [
+          buf("*status", { joined: false }),
+          buf("#THE.SOURCE"),
+          buf("#THE.LOUNGE"),
+        ],
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      const body = url.includes("/xdcc/search")
+        ? {
+            results: [
+              {
+                source: "local",
+                host: "irc.scenep2p.net",
+                networkId: "sp2p",
+                channel: "#THE.SOURCE",
+                bot: "TS-BOT1",
+                packNumber: 42,
+                size: "2.4G",
+                filename: "Example.Movie.2026.1080p.mkv",
+              },
+            ],
+            warnings: [],
+            totalIndexed: 1,
+          }
+        : url.includes("/messages")
+          ? history
+          : url.includes("/state")
+            ? sceneState
+            : { basePath: "" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+
+  await click("!get Helper");
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Manual request — #THE.LOUNGE");
+  const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
+  // Defaults to !sget when Prefer encrypted transfers (XDCC SSEND) is enabled
+  expect(cmdInput.value).toBe("!sget Example.Movie.2026.1080p.mkv");
+  // Can switch back to plain !get cleanly
+  await click("!get");
+  expect(cmdInput.value).toBe("!get Example.Movie.2026.1080p.mkv");
+  expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
+
+  await click("Go to #THE.LOUNGE");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(getState().view).toBe("chat");
+  expect(getState().active).toEqual({ networkId: "sp2p", target: "#THE.LOUNGE" });
+});
