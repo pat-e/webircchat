@@ -437,33 +437,8 @@ function NetworkTree({
 
       {!collapsed && (
         <div>
-          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} unread={unreadOf(statusBuf)} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
-          {channels.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
-          ))}
-          {queries.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
-          ))}
-          {botQueries.length > 0 && (
-            <div className="mt-1">
-              <button
-                type="button"
-                onClick={() => setBotsCollapsed((c) => !c)}
-                className="flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300"
-              >
-                {botsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                <Bot size={12} className="text-emerald-400/80" />
-                <span>XDCC Bots</span>
-                <span className="ml-auto text-[10px] font-normal text-zinc-600">{botQueries.length}</span>
-              </button>
-              {!botsCollapsed &&
-                botQueries.map((b) => (
-                  <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
-                ))}
-            </div>
-          )}
           {mutedBuffers.length > 0 && (
-            <div className="mt-1">
+            <div className="mb-0.5">
               <button
                 type="button"
                 onClick={() => setMutedCollapsed((c) => !c)}
@@ -489,6 +464,31 @@ function NetworkTree({
                     onToggleMute={() => toggleMute(n.id, b.target)}
                     onClose={b.target !== STATUS && !isChannel(b.target) ? () => closeQuery(n.id, b.target) : undefined}
                   />
+                ))}
+            </div>
+          )}
+          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} unread={unreadOf(statusBuf)} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
+          {channels.map((b) => (
+            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
+          ))}
+          {queries.map((b) => (
+            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+          ))}
+          {botQueries.length > 0 && (
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => setBotsCollapsed((c) => !c)}
+                className="flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300"
+              >
+                {botsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                <Bot size={12} className="text-emerald-400/80" />
+                <span>XDCC Bots</span>
+                <span className="ml-auto text-[10px] font-normal text-zinc-600">{botQueries.length}</span>
+              </button>
+              {!botsCollapsed &&
+                botQueries.map((b) => (
+                  <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
                 ))}
             </div>
           )}
