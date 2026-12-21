@@ -1131,6 +1131,12 @@ it("supports DCC SSEND parsing, Smart Paste ssend, fallback to plain send, and r
   expect(t.status).toBe("queued");
   expect(t.statusMessage).toContain("retrying in 5s");
   expect(irc.say).not.toHaveBeenCalled();
+
+  // If a bot also rejects plain xdcc send with "unsupported", fail immediately without hammering retries
+  const t2 = q.enqueue(id, "#chan", "beast-bot", 5);
+  expect(t2.status).toBe("requesting");
+  q.notice(id, "beast-bot", "Sorry, this command is unsupported");
+  expect(t2.status).toBe("failed");
 });
 
 it("waits for NickServ identification before auto-joining channels and suppresses pre-registration 451 toasts", async () => {

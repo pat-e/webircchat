@@ -359,7 +359,6 @@ export class XdccQueueManager {
       )
         continue;
       this.retryAt.delete(t.id);
-    this.sslFallback.delete(t.id);
       const offer = this.accepted.get(t.id);
       if (!offer && !t.packNumber) {
         this.fail(t, "Offer expired", false);
@@ -443,6 +442,11 @@ export class XdccQueueManager {
       } catch (e) {
         this.fail(t, String(e));
       }
+    } else if (
+      t.status === "requesting" &&
+      /unknown|invalid command|not supported|unsupported/i.test(text)
+    ) {
+      this.fail(t, text, false);
     } else if (/queue|slots? full|already requested|sending you/i.test(text))
       this.update(t, {
         status: "waiting_bot",
