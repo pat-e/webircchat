@@ -16,7 +16,13 @@ import {
   sanitizeFilename,
   parseDcc,
 } from "./src/xdcc/DccManager";
-import { extractArchive, isSupportedArchive, validateEntries } from "./src/xdcc/extractor";
+import {
+  extractArchive,
+  isSupportedArchive,
+  parseExtractPasswords,
+  saveExtractPasswordsFile,
+  validateEntries,
+} from "./src/xdcc/extractor";
 import { DB } from "./src/db";
 import { XdccQueueManager } from "./src/xdcc/XdccQueueManager";
 import { buildServer } from "./src/index";
@@ -1603,14 +1609,25 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
   const tarPath = path.join(dirs.downloadDir, "My.Pack.tar");
   execFileSync("tar", ["-cf", tarPath, "-C", srcDir, "hello.txt", "readme.nfo"]);
 
-  // Extract keeping source archive
-  const kept = await extractArchive(tarPath, dirs.downloadDir, { deleteSource: false });
+  // Extract staging inside incompleteDir, keeping source archive
+  const kept = await extractArchive(tarPath, dirs.downloadDir, {
+    deleteSource: false,
+    stagingDir: dirs.incompleteDir,
+  });
   expect(kept.isDirectory).toBe(true);
   expect(kept.sourceDeleted).toBe(false);
   expect(await fs.readFile(path.join(kept.outputPath, "hello.txt"), "utf8")).toBe("hello world");
   expect(await fs.stat(tarPath)).toBeTruthy();
 
-  // End-to-end auto-extract + delete source on DCC transfer completion
+  // Password file parsing & API round-trip
+  expect(parseExtractPasswords("# comment\n\npass1\n  # indented\npass2\npass1\n")).toEqual([
+    "pass1",
+    "pass2",
+  ]);
+  const savedPw = saveExtractPasswordsFile(dirs.configDir, "# header\nwrongpw\nmy-secret-pw\n");
+  expect(savedPw.count).toBe(2);
+
+  // End-to-end auto-extract + delete source on DCC transfer completion (staged in incompleteDir!)
   const tarBytes = await fs.readFile(tarPath);
   await fs.rm(tarPath, { force: true });
   await fs.rm(kept.outputPath, { recursive: true, force: true });
@@ -1627,7 +1644,7 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
     join: vi.fn(),
     ctcp: vi.fn(),
   };
-  const q = new XdccQueueManager(db, irc, () => {}, dcc, undefined, 0);
+  const q = new XdccQueueManager(db, irc, () => {}, dcc, dirs.configDir, 0);
   cleanup.push(() => q.close());
 
   const { server, port } = await listen();
@@ -1641,11 +1658,12 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
     expect(transfer.status).toBe("completed");
     expect(transfer.statusMessage).toContain("source deleted");
   });
-  // Source .tar was deleted and extracted folder exists
+  // Source .tar was deleted from incompleteDir and NEVER left in downloadDir; extracted folder exists in downloadDir
+  await expect(fs.stat(path.join(dirs.incompleteDir, "Show.S01E01.tar"))).rejects.toThrow();
   await expect(fs.stat(path.join(dirs.downloadDir, "Show.S01E01.tar"))).rejects.toThrow();
   expect(await fs.readFile(path.join(dirs.downloadDir, "Show.S01E01", "hello.txt"), "utf8")).toBe("hello world");
 
-  // Corrupt archive: keeps source archive intact, finishes transfer as completed, raises alert
+  // Corrupt archive: moves intact source archive from incompleteDir to downloadDir, finishes completed, raises alert
   const badBytes = Buffer.from("not a real tar archive");
   const conn2 = once(server, "connection");
   const badTransfer = q.enqueue(id, "#chan", "Bot", 2);
@@ -1659,4 +1677,18 @@ it("auto-extracts archives safely, rejects path traversal, and optionally delete
   });
   expect(await fs.stat(path.join(dirs.downloadDir, "Broken.tar"))).toBeTruthy();
   expect(db.alerts().some((a) => a.title === "Archive extraction failed")).toBe(true);
+
+  // Password-protected API endpoint check
+  const app = await buildServer({ ...(await temp()), basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const getPw = await app.inject("/api/extract-passwords");
+  expect(getPw.statusCode).toBe(200);
+  expect(getPw.json().count).toBe(0);
+  const putPw = await app.inject({
+    method: "PUT",
+    url: "/api/extract-passwords",
+    payload: { content: "# list\nsecret1\nsecret2" },
+  });
+  expect(putPw.statusCode).toBe(200);
+  expect(putPw.json().count).toBe(2);
 });

@@ -1,5 +1,5 @@
-import { rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { AlertManager } from "../alerts";
 import { randomUUID } from "node:crypto";
 import {
@@ -10,8 +10,8 @@ import {
 } from "@webircchat/shared";
 import { atom } from "../config";
 import { DB } from "../db";
-import { DccManager, parseDcc, type Offer } from "./DccManager";
-import { extractArchive, isSupportedArchive } from "./extractor";
+import { DccManager, finishFile, parseDcc, sanitizeFilename, type Offer } from "./DccManager";
+import { extractArchive, isSupportedArchive, loadExtractPasswords } from "./extractor";
 import { loadQueue, saveQueue, type QueueEntry } from "./queueFile";
 interface IRC {
   ready: (id: string, channel: string) => boolean;
@@ -55,9 +55,19 @@ export class XdccQueueManager {
         if (busy(t)) this.update(t, { status: "queued", speedBps: 0 });
     for (const t of this.items) {
       if (t.status === "extracting") {
+        let localPath = t.localPath;
+        if (t.incompletePath && existsSync(t.incompletePath)) {
+          const fallbackName = sanitizeFilename(t.filename || basename(t.incompletePath));
+          void finishFile(t.incompletePath, this.dcc.dirs.downloadDir, fallbackName)
+            .then((moved) =>
+              this.update(t, { localPath: moved, incompletePath: null }),
+            )
+            .catch(() => {});
+        }
         this.update(t, {
           status: "completed",
           completedAt: t.completedAt ?? Date.now(),
+          localPath,
           statusMessage: "Completed (extraction interrupted on restart)",
           speedBps: 0,
           etaSeconds: null,
@@ -453,6 +463,8 @@ export class XdccQueueManager {
     this.accepted.delete(t.id);
     const c = new AbortController();
     this.running.set(t.id, c);
+    const willExtract =
+      this.db.settings.autoExtract && isSupportedArchive(o.filename);
     try {
       const result = await this.dcc.receive(
         o,
@@ -462,6 +474,7 @@ export class XdccQueueManager {
           if (!c.signal.aborted) this.update(t, p);
         },
         c.signal,
+        willExtract,
       );
       if (!c.signal.aborted) {
         if (
@@ -477,10 +490,20 @@ export class XdccQueueManager {
             statusMessage: "Queued for extraction…",
             queuePosition: null,
           });
-          this.enqueueExtract(t, result.localPath);
+          this.enqueueExtract(t, result.localPath, Boolean(result.incompletePath));
         } else {
+          let localPath = result.localPath;
+          if (result.incompletePath && existsSync(result.incompletePath)) {
+            localPath = await finishFile(
+              result.incompletePath,
+              this.dcc.dirs.downloadDir,
+              sanitizeFilename(t.filename || basename(result.incompletePath)),
+            );
+          }
           this.update(t, {
             ...result,
+            localPath,
+            incompletePath: null,
             status: "completed",
             completedAt: Date.now(),
             speedBps: 0,
@@ -497,16 +520,28 @@ export class XdccQueueManager {
       this.tick();
     }
   }
-  private enqueueExtract(t: Transfer, archivePath: string) {
+  private enqueueExtract(t: Transfer, archivePath: string, inIncomplete: boolean) {
     const ac = new AbortController();
     this.extracting.set(t.id, ac);
+    const { downloadDir, incompleteDir } = this.dcc.dirs;
+    const moveArchiveToDownloads = async () => {
+      if (!inIncomplete || !existsSync(archivePath)) return archivePath;
+      return finishFile(
+        archivePath,
+        downloadDir,
+        sanitizeFilename(t.filename || basename(archivePath)),
+      );
+    };
     this.extractChain = this.extractChain
       .then(async () => {
         if (this.closing || ac.signal.aborted || !this.items.includes(t)) return;
         const deleteSource = this.db.settings.deleteArchiveAfterExtract;
+        const passwords = loadExtractPasswords(this.configDir);
         try {
-          const res = await extractArchive(archivePath, dirname(archivePath), {
+          const res = await extractArchive(archivePath, downloadDir, {
             deleteSource,
+            stagingDir: incompleteDir,
+            passwords,
             signal: ac.signal,
             onProgress: (msg) => {
               if (!this.closing && !ac.signal.aborted) {
@@ -515,11 +550,14 @@ export class XdccQueueManager {
             },
           });
           if (this.closing || ac.signal.aborted) return;
-          const nextPath = res.sourceDeleted ? res.outputPath : archivePath;
+          const finalArchivePath = res.sourceDeleted
+            ? res.outputPath
+            : await moveArchiveToDownloads();
           this.update(t, {
             status: "completed",
             completedAt: Date.now(),
-            localPath: nextPath,
+            localPath: finalArchivePath,
+            incompletePath: null,
             speedBps: 0,
             etaSeconds: 0,
             error: null,
@@ -530,6 +568,7 @@ export class XdccQueueManager {
         } catch (err) {
           if (this.closing || ac.signal.aborted) return;
           const reason = err instanceof Error ? err.message : String(err);
+          const safeArchivePath = await moveArchiveToDownloads().catch(() => archivePath);
           this.alerts.raise({
             category: "download",
             key: `extract:${t.id}`,
@@ -542,7 +581,8 @@ export class XdccQueueManager {
           this.update(t, {
             status: "completed",
             completedAt: Date.now(),
-            localPath: archivePath,
+            localPath: safeArchivePath,
+            incompletePath: null,
             speedBps: 0,
             etaSeconds: 0,
             statusMessage: `Completed (extraction failed: ${reason})`,

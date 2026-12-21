@@ -13,6 +13,7 @@ import {
 import { atom, config, line } from "../config";
 import { redactSettings, type DB } from "../db";
 import { loadPresets } from "../presets";
+import { readExtractPasswordsFile, saveExtractPasswordsFile } from "../xdcc/extractor";
 import type { UiPrefsStore } from "../uiPrefs";
 import type { IrcManager } from "../irc/IrcManager";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
@@ -280,6 +281,17 @@ export function api(
       const next = uiPrefs.update(r.body);
       push("ui_prefs_update", next);
       return next;
+    },
+  });
+  app.get("/extract-passwords", async () =>
+    readExtractPasswordsFile(paths.configDir ?? config.configDir),
+  );
+  app.route({
+    method: ["PUT", "PATCH"],
+    url: "/extract-passwords",
+    handler: async (r) => {
+      const body = z.object({ content: z.string().max(1_000_000) }).parse(r.body);
+      return saveExtractPasswordsFile(paths.configDir ?? config.configDir, body.content);
     },
   });
   app.post("/reset", async () => {

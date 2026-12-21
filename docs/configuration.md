@@ -73,6 +73,13 @@ Downloads pause after a restart by default to limit disk activity at boot. In **
 
 The queue is saved separately from the IRC session in `${CONFIG_DIR}/downloads-queue.yml`. Stop the container before editing the file. Set `autoResume` to `true` or `false`, remove a pack to cancel it, or delete the file to cancel all pending downloads on next startup. Completed and failed history stays in SQLite. On the first upgrade from a version without a queue file, existing unfinished transfers are imported paused.
 
+## Auto-extract & archive passwords (`extract-passwords.txt`)
+
+Enable **Auto-extract archives on download complete** in **Settings → Downloads** to unpack `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.rar` (including multi-part & nested RAR-inside-TAR), `.zip`, and `.7z` archives automatically.
+
+- **Clean staging:** Archives stay and extract inside `INCOMPLETE_DIR` (`/irc/incomplete`); only the final extracted output (and the source archive if *Delete source archive* is off) is moved to `DOWNLOAD_DIR` (`/irc/downloads`).
+- **Password list:** On first startup, `webircchat` creates `${CONFIG_DIR}/extract-passwords.txt` (one password per line; blank lines and `#` comments are ignored). You can edit it from **Settings → Downloads → Archive passwords** or directly on disk — it is re-read fresh on every extraction with no restart needed.
+
 ## Synced UI preferences (`ui.yml`)
 
 Your muted channels/bots (including timed mutes), protected chats (`keepUnread`), hidden queries, announce filter, and network sort order are stored server-side in `${CONFIG_DIR}/ui.yml` (normally `/config/ui.yml`) and synced live across browsers and devices. Stop the container and delete `/config/ui.yml` to reset UI preferences to defaults, or edit it directly.

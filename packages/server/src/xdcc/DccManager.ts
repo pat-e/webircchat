@@ -88,7 +88,7 @@ async function publicIp(ip: string) {
 export class DccManager {
   private resumes = new Map<string, () => void>();
   private paths = new Set<string>();
-  constructor(private dirs = config) {}
+  constructor(readonly dirs = config) {}
   private key(o: Offer, offset: number) {
     return JSON.stringify([
       o.networkId,
@@ -108,6 +108,7 @@ export class DccManager {
     send: (line: string) => void,
     progress: (p: Partial<Transfer>) => void,
     abort: AbortSignal,
+    keepInIncomplete = false,
   ) {
     const name = sanitizeFilename(o.filename),
       total = o.totalBytes;
@@ -356,6 +357,14 @@ export class DccManager {
           socket!.write(makeAck(count), done);
         });
         socket.end();
+      }
+      if (keepInIncomplete) {
+        return {
+          localPath: source,
+          receivedBytes: count,
+          totalBytes: count,
+          incompletePath: source,
+        };
       }
       const localPath = await finishFile(source, this.dirs.downloadDir, name);
       return {

@@ -233,6 +233,8 @@ export const api = {
     request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
   settings: () => request<PublicSettings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
+  getExtractPasswords: () => request<{ content: string; count: number; path: string }>("GET", "/extract-passwords"),
+  saveExtractPasswords: (content: string) => request<{ content: string; count: number; path: string }>("PUT", "/extract-passwords", { content }),
   saveUiPrefs: (p: Partial<UiPrefs>) => request<UiPrefs>("PATCH", "/ui-prefs", p),
   resetServer: () => request<{ ok: true }>("POST", "/reset"),
 };

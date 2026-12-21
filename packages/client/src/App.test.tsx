@@ -80,7 +80,15 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
-      const body = url.includes("/messages") ? history : url.includes("/state") ? state : url.includes("/config") ? { basePath: "" } : {};
+      const body = url.includes("/messages")
+        ? history
+        : url.includes("/state")
+          ? state
+          : url.includes("/extract-passwords")
+            ? { content: "# passwords\n", count: 0, path: "/config/extract-passwords.txt" }
+            : url.includes("/config")
+              ? { basePath: "" }
+              : {};
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
@@ -139,8 +147,8 @@ const click = async (label: string) => {
   const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
   await act(async () => button.click());
 };
-const typeValue = (input: HTMLInputElement, value: string) => act(() => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+const typeValue = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const lastPayload = (path: string) => {
@@ -558,7 +566,8 @@ it("shows optional First-run identity setup on a fresh instance and allows savin
 
 it("opens the First-start setup guide and Factory reset confirmation from Settings", async () => {
   const { App } = await import("./App");
-  const { setState } = await import("./lib/store");
+  const { setPrefs, setState } = await import("./lib/store");
+  setPrefs({ streamerMode: false });
   setState({ view: "settings", firstRunOpen: false, channelList: null });
   root = createRoot(host);
   await act(async () => root.render(<App />));
@@ -602,6 +611,14 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
     autoExtract: true,
     deleteArchiveAfterExtract: true,
   });
+
+  await click("Edit list");
+  const pwBox = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Archive passwords"]')!;
+  expect(pwBox).toBeTruthy();
+  typeValue(pwBox, "# passwords\nexample.org\n");
+  await click("Save passwords");
+  await flush();
+  expect(lastPayload("/extract-passwords")).toMatchObject({ content: "# passwords\nexample.org\n" });
 });
 
 it("marks banned channels in ChannelListModal and confirms before joining", async () => {

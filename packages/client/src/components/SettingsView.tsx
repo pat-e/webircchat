@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
+import { AlertTriangle, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
 import {
   CTCP_VERSION_PRESETS,
   DEFAULT_CTCP_VERSION,
@@ -75,9 +75,25 @@ export function SettingsView() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwText, setPwText] = useState("");
+  const [pwCount, setPwCount] = useState(0);
+  const [pwDirty, setPwDirty] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
 
+  const loadPasswords = async () => {
+    try {
+      const res = await api.getExtractPasswords();
+      setPwText(res.content);
+      setPwCount(res.count);
+      setPwDirty(false);
+    } catch {
+      /* ignore */
+    }
+  };
   useEffect(() => {
     api.config().then(setCfg, () => {});
+    void loadPasswords();
   }, []);
   useEffect(() => {
     if (settings && !dirty) {
@@ -256,16 +272,84 @@ export function SettingsView() {
                 checked={draft.autoExtract}
                 onChange={(v) => set("autoExtract", v)}
                 label="Auto-extract archives on download complete"
-                hint="Extracts .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz, .rar (including multi-part & RAR-inside-TAR), .zip, and .7z into the downloads folder using 7zip / tar / unrar."
+                hint="Extracts .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz, .rar (including multi-part & RAR-inside-TAR), .zip, and .7z inside /irc/incomplete, then moves the finished result to /irc/downloads."
               />
-              <div className="pl-6">
+              <div className="space-y-2.5 pl-6">
                 <Check
                   checked={draft.deleteArchiveAfterExtract}
                   onChange={(v) => set("deleteArchiveAfterExtract", v)}
                   disabled={!draft.autoExtract}
                   label="Delete source archive after successful extraction"
-                  hint="Removes the downloaded .tar/.rar/.zip/.7z (and nested RAR parts) only after extraction finishes cleanly with zero errors."
+                  hint="Removes the downloaded archive (and nested RAR parts) only after extraction finishes cleanly with zero errors."
                 />
+                <div className={cx("rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5", !draft.autoExtract && "opacity-60")}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                        <KeyRound size={13} className="text-amber-400" />
+                        <span>Archive passwords</span>
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-400">
+                          {pwCount} saved
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Plain text in <code className="text-zinc-400">/config/extract-passwords.txt</code> (one per line; editable here or externally).
+                      </div>
+                    </div>
+                    <Btn kind="ghost" className="!px-2 !py-1 text-xs" onClick={() => setPwOpen((o) => !o)}>
+                      {pwOpen ? "Hide list" : "Edit list"}
+                    </Btn>
+                  </div>
+                  {pwOpen && (
+                    <div className="mt-2.5 space-y-2 border-t border-zinc-800 pt-2.5">
+                      {prefs.streamerMode ? (
+                        <div className="rounded border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-purple-200">
+                          Archive passwords are hidden while Streamer mode is active.
+                        </div>
+                      ) : (
+                        <>
+                          <textarea
+                            aria-label="Archive passwords"
+                            rows={6}
+                            spellCheck={false}
+                            className={cx(inputCls, "font-mono text-xs")}
+                            value={pwText}
+                            onChange={(e) => {
+                              setPwText(e.target.value);
+                              setPwDirty(true);
+                            }}
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Btn kind="ghost" className="!px-2 !py-1 text-xs" onClick={() => void loadPasswords()}>
+                              <RefreshCw size={12} /> Reload from disk
+                            </Btn>
+                            <Btn
+                              kind="primary"
+                              className="!px-2.5 !py-1 text-xs"
+                              disabled={!pwDirty || pwSaving}
+                              onClick={async () => {
+                                setPwSaving(true);
+                                try {
+                                  const res = await api.saveExtractPasswords(pwText);
+                                  setPwText(res.content);
+                                  setPwCount(res.count);
+                                  setPwDirty(false);
+                                  toast("success", `Saved ${res.count} archive password${res.count === 1 ? "" : "s"}`);
+                                } catch (e) {
+                                  toast("error", errText(e));
+                                } finally {
+                                  setPwSaving(false);
+                                }
+                              }}
+                            >
+                              <Save size={12} /> {pwSaving ? "Saving…" : "Save passwords"}
+                            </Btn>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </Card>
@@ -438,7 +522,7 @@ export function SettingsView() {
                 in <code className="text-zinc-200">/config</code>, then launches the first-start setup guide.
               </p>
               <p className="text-xs text-zinc-400">
-                Your completed downloads on disk and custom <code>presets.yml</code> are kept untouched.
+                Your completed downloads on disk and custom <code>presets.yml</code> &amp; <code>extract-passwords.txt</code> are kept untouched.
               </p>
             </div>
           </div>
