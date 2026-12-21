@@ -1135,7 +1135,8 @@ it("waits for NickServ identification before auto-joining channels and suppresse
   peer.write(":irc.local 451 * :You have not registered\r\n");
   peer.write(":irc.local 001 Me :Welcome\r\n");
   await vi.waitFor(() => expect(raw).toContain("PRIVMSG NickServ :IDENTIFY topsecret"));
-  // Must NOT have sent JOIN before NickServ confirms identification
+  // Must NOT treat NickServ's "This nickname is registered and protected." warning as identified
+  peer.write(":NickServ!s@irc.local NOTICE Me :This nickname is registered and protected. If it is your nick, type /msg NickServ IDENTIFY password.\r\n");
   await new Promise((r) => setTimeout(r, 80));
   expect(raw).not.toContain("JOIN #THE.SOURCE");
   expect(events.some((e) => e.type === "error" && e.data.includes("You have not registered"))).toBe(false);

@@ -538,15 +538,18 @@ export class IrcManager {
           if (eq(e.nick, "NickServ") && (type === "notice" || type === "privmsg")) {
             const plain = String(e.message || "").replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "");
             if (
-              /\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|is now registered|nickname .* registered)\b/i.test(plain) &&
-              !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
+              /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered)\b/i.test(plain)
             ) {
-              markIdentified();
-            } else if (/\b(?:no longer logged in|please choose a different nickname|this nickname is registered)\b/i.test(plain)) {
               if (s.identified) {
                 s.identified = false;
                 status(s.status);
               }
+            } else if (
+              (/\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|is now registered)\b/i.test(plain) ||
+                /^nickname\s+\S+\s+(?:has been |is now )?registered\b/i.test(plain)) &&
+              !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
+            ) {
+              markIdentified();
             }
           }
           if (
