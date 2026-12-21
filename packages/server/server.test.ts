@@ -1503,13 +1503,13 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
   expect(raw2).not.toContain("NICK SafeNick");
 });
 
-it("replies to CTCP VERSION with WebIRCChat 1.0 by default and honors configured presets", async () => {
+it("replies to CTCP VERSION with WebIRCChat 1.1 by default and honors configured presets", async () => {
   const opts = { ...(await temp()), basePath: "", password: "" };
   const { server, port } = await listen();
   const app = await buildServer(opts);
   cleanup.push(() => app.close());
 
-  expect((await app.inject("/api/state")).json().settings.ctcpVersion).toBe("WebIRCChat 1.0");
+  expect((await app.inject("/api/state")).json().settings.ctcpVersion).toBe("WebIRCChat 1.1");
   await app.inject({
     method: "PATCH",
     url: "/api/settings",

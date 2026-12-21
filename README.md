@@ -10,7 +10,7 @@ Use it like a classic always-connected IRC client (think The Lounge, mIRC, or He
 ## What it does
 
 - **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, `/list` channel browser, and a collapsible **XDCC Bots** sidebar section so bot PMs don't clutter real chats.
-- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, speed throttling, and safe atomic moves (`incomplete/` → `downloads/`).
+- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, password list), and safe atomic moves (`incomplete/` → `downloads/`).
 - **Smart Paste & `irc://` quick-connect** — Paste `irc://...` links or `/msg Bot xdcc send|batch ...` lines copied from your favorite search sites; `webircchat` connects to the server, joins the channel, and queues every pack automatically.
 - **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with an optional channel header toggle to hide announce spam from chat) and automatically prunes packs if a bot goes offline for more than 10 seconds.
 - **Built for Docker & reverse proxies** — Small Alpine (`linux/amd64`) image with `PUID`/`PGID`/`UMASK`/`TZ`, clean subpath support (`BASE_PATH=/irc`), and optional built-in auth (off by default when behind Authelia).
@@ -29,8 +29,8 @@ By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webirc
 
 | Host path | Purpose |
 | --- | --- |
-| `./config` | SQLite database, `presets.yml` (custom server presets), `session.yml` (auto-rejoin), `downloads-queue.yml` (pending downloads), and `ui.yml` (synced mutes, pins & UI prefs). Keep private. |
-| `~/irc/incomplete` | Active transfers while downloading. |
+| `./config` | SQLite database, `presets.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
+| `~/irc/incomplete` | Active transfers and auto-extract staging. |
 | `~/irc/downloads` | Completed files (same mount as `incomplete` for instant atomic moves). |
 
 *(To build locally instead of pulling from GHCR, uncomment `build: .` in [docker-compose.yml](docker-compose.yml) and run with `--build`.)*

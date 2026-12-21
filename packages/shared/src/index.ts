@@ -138,9 +138,9 @@ export interface Transfer {
   updatedAt: number;
   completedAt: number | null;
 }
-export const DEFAULT_CTCP_VERSION = "WebIRCChat 1.0";
+export const DEFAULT_CTCP_VERSION = "WebIRCChat 1.1";
 export const CTCP_VERSION_PRESETS = [
-  { value: "WebIRCChat 1.0", label: "WebIRCChat 1.0 (Default)" },
+  { value: "WebIRCChat 1.1", label: "WebIRCChat 1.1 (Default)" },
   { value: "HexChat 2.16.1", label: "HexChat 2.16.1" },
   { value: "mIRC v7.75", label: "mIRC v7.75" },
   { value: "Irssi 1.4.5", label: "Irssi 1.4.5" },
