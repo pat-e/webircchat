@@ -850,6 +850,24 @@ async function queueFixture() {
   return { db, irc, push, networkId, file, read, start, opts };
 }
 
+it("does not serve completed transfers over HTTP", async () => {
+  const { db, networkId, start, opts } = await queueFixture();
+  const q = start();
+  const transfer = q.enqueue(networkId, "", "Bot", 1);
+  q.close();
+  const localPath = path.join(opts.downloadDir, "done.bin");
+  await fs.mkdir(opts.downloadDir, { recursive: true });
+  await fs.writeFile(localPath, "completed");
+  db.saveTransfer({ ...transfer, status: "completed", completedAt: 123, localPath });
+
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  expect((await app.inject("/api/xdcc/transfers")).json()).toContainEqual(
+    expect.objectContaining({ id: transfer.id, status: "completed", localPath }),
+  );
+  expect((await app.inject(`/api/downloads/${transfer.id}/file`)).statusCode).toBe(404);
+});
+
 it("snapshots pending packs, flushes changes on close and restores only opted-in requests", async () => {
   const { db, irc, push, networkId, read, start } = await queueFixture();
   const q = start();

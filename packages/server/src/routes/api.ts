@@ -1,7 +1,5 @@
 import type { AlertManager } from "../alerts";
 import type { FastifyInstance } from "fastify";
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { basename } from "node:path";
 import { z } from "zod";
 import {
   parseSmartPaste,
@@ -302,22 +300,5 @@ export function api(
     uiPrefs.reset();
     push("init_state", state());
     return { ok: true };
-  });
-  app.get("/downloads/:id/file", async (r, reply) => {
-    const t = q.get(id(r));
-    if (t.status !== "completed" || !t.localPath || !existsSync(t.localPath))
-      return reply.code(404).send({ error: "Unavailable" });
-    if (statSync(t.localPath).isDirectory())
-      return reply
-        .code(400)
-        .send({ error: "Extracted into a folder on disk — browse your downloads directory on the server." });
-    return reply
-      .header(
-        "Content-Disposition",
-        "attachment; filename*=UTF-8''" +
-          encodeURIComponent(basename(t.localPath)),
-      )
-      .type("application/octet-stream")
-      .send(createReadStream(t.localPath));
   });
 }

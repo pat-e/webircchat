@@ -143,6 +143,22 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
   }
 });
 
+it("keeps Remove without a Download button on completed transfers", async () => {
+  const { App } = await import("./App");
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  const completed = { ...state.transfers[0], status: "completed", localPath: "/downloads/file.bin", completedAt: 2 };
+  await act(async () => FakeWS.last!.onmessage!({ data: JSON.stringify({ type: "transfer_update", data: completed }) }));
+  await click("Downloads");
+  const row = host.querySelector('[title="/downloads/file.bin"]')!.closest("li")!;
+  expect(row.textContent).not.toContain("Download");
+  const remove = row.querySelector<HTMLButtonElement>('button[aria-label="Remove"]')!;
+  await act(async () => remove.click());
+  expect(calls).toContain("DELETE /api/xdcc/transfers/t1");
+});
+
 const click = async (label: string) => {
   const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
   await act(async () => button.click());

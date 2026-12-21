@@ -6,7 +6,6 @@ import {
   ClipboardPaste,
   Download,
   DownloadCloud,
-  FileDown,
   Inbox,
   Loader2,
   Lock,
@@ -17,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { PendingDccOffer, Transfer } from "@webircchat/shared";
-import { api, downloadFile, type ParsedPaste } from "../lib/api";
+import { api, type ParsedPaste } from "../lib/api";
 import { formatBytes, formatDateTime, formatEta, formatSpeed } from "../lib/format";
 import { errText, guard, toast, useStore } from "../lib/store";
 import { ACTIVE_STATUSES } from "./Sidebar";
@@ -421,7 +420,6 @@ function History({ transfers }: { transfers: Transfer[] }) {
 
 function HistoryRow({ t }: { t: Transfer }) {
   const meta = statusMeta[t.status];
-  const [busy, setBusy] = useState(false);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
       <div className="min-w-0 flex-1 basis-64">
@@ -451,26 +449,6 @@ function HistoryRow({ t }: { t: Transfer }) {
         {t.error && <div className="mt-0.5 text-xs text-red-400">{t.error}</div>}
       </div>
       <div className="flex items-center gap-1">
-        {t.status === "completed" && (
-          <Btn
-            kind="outline"
-            className="!px-2 !py-1"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await downloadFile(t);
-              } catch (e) {
-                toast("error", errText(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-            title="Download this file to your browser"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} />} Download
-          </Btn>
-        )}
         {(t.status === "failed" || t.status === "cancelled") && (
           <Btn kind="outline" className="!px-2 !py-1" onClick={() => void guard(api.retry(t.id))}>
             <RotateCcw size={14} /> Retry

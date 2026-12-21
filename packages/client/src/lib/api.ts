@@ -119,13 +119,6 @@ function prettyError(msg: string): string {
   return msg;
 }
 
-/** Download a completed transfer. Uses a plain link unless a token is needed. */
-export async function downloadFile(t: Transfer): Promise<void> {
-  const url = apiUrl(`/downloads/${encodeURIComponent(t.id)}/file`);
-  const name = (t.localPath || t.filename || "download").split(/[\\/]/).pop() || "download";
-  return downloadAttachment(url, name);
-}
-
 async function downloadAttachment(url: string, name: string) {
   if (!getToken()) {
     const a = document.createElement("a");

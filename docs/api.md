@@ -2,7 +2,7 @@
 
 `webircchat` is built as a decoupled backend + browser frontend: the React web UI talks to the Node/Fastify server entirely through this REST API and WebSocket stream. Documenting it also lets admins, monitoring tools, or custom scripts (health checks, seedbox installers, or XDCC automation) interact with a running container without touching SQLite directly.
 
-All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON unless downloading a file or text export. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
+All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON except for `GET /alerts/export`, which returns plain text. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
 
 ## REST endpoints
 
@@ -54,7 +54,6 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, streamer mode, sort order) and broadcast to connected clients. |
 | `POST /reset` | Factory reset networks, history, alerts, pending queue, and preferences (preserves files in `DOWNLOAD_DIR`, `presets.yml`, and `extract-passwords.txt`). |
-| `GET /downloads/:id/file` | Download a completed single file directly in the browser by transfer ID. |
 
 Health check: `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 
