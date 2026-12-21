@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { Push, State } from "@webircchat/shared";
 import { config, atom, line } from "./config";
 import { DB, redactSettings } from "./db";
+import { loadSession } from "./session";
 import { seedPresets } from "./presets";
 import { IrcManager } from "./irc/IrcManager";
 import { XdccQueueManager } from "./xdcc/XdccQueueManager";
@@ -27,7 +28,9 @@ export async function buildServer(
     for (const ws of app.websocketServer.clients)
       if (ws.readyState === 1) ws.send(json);
   };
-  const irc = new IrcManager(db, push);
+  const networks = db.networks();
+  const session = await loadSession(opts.configDir, networks);
+  const irc = new IrcManager(db, push, opts.configDir, session ?? new Map());
   const q = (irc.queue = new XdccQueueManager(
     db,
     irc,
@@ -116,10 +119,11 @@ export async function buildServer(
       return reply.code(404).send({ error: "Not found" });
     });
   }
-  for (const n of db.networks())
+  for (const n of networks)
     if (
-      n.autoConnect ||
-      q.items.some((t) => t.networkId === n.id && t.status === "queued")
+      session?.get(n.id)?.connected ??
+      (n.autoConnect ||
+        q.items.some((t) => t.networkId === n.id && t.status === "queued"))
     )
       irc.connect(n.id);
   return app;

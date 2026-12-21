@@ -58,6 +58,13 @@ presets:
 - **Custom Docker builds:** Edit `presets.yml` at the repository root before running `docker build` to bake your own defaults into the image.
 - **Runtime overrides:** Entries in `/config/presets.yml` merge with image/built-in presets (preferring runtime entries on matching `host` + `port`). Set `includeBuiltIn: false` to hide the shipped defaults completely.
 
+## Session auto-rejoin (`session.yml`)
+
+As you connect to networks and join or part channels, `webircchat` automatically keeps `${CONFIG_DIR}/session.yml` (normally `/config/session.yml`) up to date. On container restart or reboot, it reconnects to the networks and channels listed there so you pick up right where you left off.
+
+- **Clean start:** Stop the container and delete `/config/session.yml` — on next start, `webircchat` uses only each network's saved `Auto-connect` and `Auto-join` settings.
+- **Manual edits:** Stop the container and edit `/config/session.yml` (e.g. with `nano`) to add/remove channels or set `connected: false` for a network before starting it back up.
+
 ## Passive / Reverse DCC
 
 Standard DCC `SEND` uses outbound TCP connections from your server to the bot and requires **no inbound ports**.

@@ -9,6 +9,7 @@ import {
   type User,
 } from "@webircchat/shared";
 import { DB, maskNickServCommand } from "../db";
+import { saveSession, uniqueChannels, type Session } from "../session";
 import { atom, line } from "../config";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
 const { Client } = require("irc-framework");
@@ -26,9 +27,13 @@ export class IrcManager {
     { networkId: string; target: string; rawText: string; maskedText: string }
   >();
   pruneGraceMs = 10_000;
+  private closing = false;
+  private saveTimer?: NodeJS.Timeout;
   constructor(
     private db: DB,
     private push: Push,
+    private configDir: string,
+    private session: Session,
   ) {}
   state(id: string): NetworkState {
     let s = this.states.get(id);
@@ -199,6 +204,33 @@ export class IrcManager {
     }
     return s.buffers.some((b) => b.joined && b.users.some((u) => eq(u.nick, bot)));
   }
+  // Keep desired membership across socket closes and unacknowledged rejoins.
+  private updateSession(
+    id: string,
+    connected: boolean,
+    target?: string,
+    joined?: boolean,
+  ) {
+    if (this.closing) return;
+    let channels = this.session.get(id)?.channels ?? [];
+    if (target)
+      channels = joined
+        ? uniqueChannels([...channels, target])
+        : channels.filter((name) => !eq(name, target));
+    this.session.set(id, { connected, channels });
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.flushSession(), 300);
+  }
+  private flushSession() {
+    if (!this.saveTimer || this.closing) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    try {
+      saveSession(this.configDir, this.db.networks(), this.session);
+    } catch (error) {
+      console.warn("Could not save session.yml", error);
+    }
+  }
   disconnect(id: string) {
     this.clearNetworkPrunes(id);
     clearTimeout(this.reconnects.get(id));
@@ -208,6 +240,7 @@ export class IrcManager {
     c?.quit("Disconnect");
     const s = this.state(id);
     s.status = "disconnected";
+    this.updateSession(id, false);
     for (const b of s.buffers) {
       b.joined = false;
       b.users = [];
@@ -215,6 +248,8 @@ export class IrcManager {
     this.push("network_state", s);
   }
   close() {
+    this.flushSession();
+    this.closing = true;
     for (const id of [...this.clients.keys(), ...this.reconnects.keys()])
       this.disconnect(id);
   }
@@ -305,11 +340,13 @@ export class IrcManager {
     on("registered", () => {
       s.nick = c.user.nick;
       status("connected");
+      this.updateSession(id, true);
       const current = this.db.network(id);
       for (const cmd of current.performCommands)
         cmd.startsWith("/") ? this.send(id, STATUS, cmd) : c.raw(cmd);
-      for (const target of new Set([
+      for (const target of uniqueChannels([
         ...current.autoJoin,
+        ...(this.session.get(id)?.channels ?? []),
         ...this.queue.items
           .filter((t) => t.networkId === id && t.status === "queued")
           .map((t) => t.channel),
@@ -360,6 +397,7 @@ export class IrcManager {
         if (type === "join") b.users.push({ nick, modes: [], prefix: "" });
         if (eq(nick, s.nick)) {
           b.joined = type === "join";
+          this.updateSession(id, true, b.target, b.joined);
           if (!b.joined) {
             b.users = [];
             this.userlists.delete(`${id}\n${b.target.toLowerCase()}`);
@@ -530,11 +568,17 @@ export class IrcManager {
     switch (cmd) {
       case "join":
         return void c.join(atom.parse(first), args[1]);
-      case "part":
-        return void c.part(
-          channel(first) ? first : target,
-          channel(first) ? rest : body,
-        );
+      case "part": {
+        const name = channel(first) ? first : target;
+        c.part(name, channel(first) ? rest : body);
+        if (channel(name)) {
+          const b = this.buffer(id, name);
+          b.joined = false;
+          this.updateSession(id, true, name, false);
+          this.publish(id, b);
+        }
+        return;
+      }
       case "nick":
         return void c.changeNick(atom.parse(first));
       case "whois":

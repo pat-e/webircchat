@@ -1,6 +1,8 @@
 import type { Message, ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
+import { parse } from "yaml";
+import { loadSession } from "./src/session";
 import net from "node:net";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -614,4 +616,168 @@ it("overlays NickServ passwords only while debugShowPasswords is ON and scrubs t
   ).json();
   expect(after[1].text).not.toContain("newSecret");
   expect(after[1].text).toContain("********");
+});
+
+async function sessionFixture(autoConnect = false) {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const db = new DB(opts.configDir);
+  const network = db.saveNetwork({
+    host: "127.0.0.1",
+    port,
+    nick: "Me",
+    autoConnect,
+    autoJoin: autoConnect ? ["#default"] : [],
+  });
+  db.sql.close();
+  const file = path.join(opts.configDir, "session.yml");
+  const read = async () => parse(await fs.readFile(file, "utf8")).networks;
+  async function start() {
+    const app = await buildServer(opts);
+    cleanup.push(() => app.close());
+    return app;
+  }
+  async function register(manual = false) {
+    const connection = once(server, "connection");
+    const app = await start();
+    if (manual)
+      await app.inject({
+        method: "POST",
+        url: `/api/networks/${network.id}/connect`,
+      });
+    const [peer] = await connection;
+    cleanup.push(() => peer.destroy());
+    let lines = "";
+    peer.on("data", (chunk: Buffer) => (lines += chunk.toString()));
+    const waitFor = (text: string) =>
+      vi.waitFor(() => expect(lines).toContain(text), { interval: 10 });
+    await waitFor("NICK Me");
+    peer.write(":irc.local 001 Me :Welcome\r\n");
+    return { app, peer, waitFor, lines: () => lines };
+  }
+  return { file, network, read, start, register };
+}
+
+it("persists self membership, restores pending joins and honors hand edits", async () => {
+  const { file, read, register, start, network } = await sessionFixture();
+  const first = await register(true);
+  first.peer.write(
+    ":Me!a@b JOIN :#keep\r\n:Me!a@b JOIN :#part\r\n:Me!a@b JOIN :#kick\r\n:Other!a@b JOIN :#other\r\n",
+  );
+  await vi.waitFor(async () =>
+    expect(await read()).toEqual([
+      {
+        id: network.id,
+        host: network.host,
+        name: network.name,
+        connected: true,
+        channels: ["#keep", "#part", "#kick"],
+      },
+    ]),
+  );
+  first.peer.write(":Me!a@b PART #part\r\n:Op!a@b KICK #kick Me :bye\r\n");
+  await vi.waitFor(async () =>
+    expect((await read())[0].channels).toEqual(["#keep"]),
+  );
+  const saved = await fs.readFile(file, "utf8");
+  expect(saved).toContain('"#keep"');
+  await first.app.close();
+  expect(await fs.readFile(file, "utf8")).toBe(saved);
+
+  const second = await register();
+  await second.waitFor("JOIN #keep");
+  // Drop the socket before the server acknowledges the saved channel.
+  second.peer.destroy();
+  await vi.waitFor(async () => {
+    const state = (await second.app.inject("/api/state")).json();
+    expect(state.states[0].status).toBe("reconnecting");
+  });
+  await second.app.close();
+  expect(await fs.readFile(file, "utf8")).toBe(saved);
+
+  await fs.writeFile(
+    file,
+    'networks:\n  - host: 127.0.0.1\n    channels: [" edited ", "#EDITED", ""]\n',
+  );
+  const third = await register();
+  await third.waitFor("JOIN #edited");
+  expect(third.lines()).not.toContain("#keep");
+  await vi.waitFor(async () =>
+    expect((await read())[0].channels).toEqual(["#edited"]),
+  );
+  await third.app.inject({
+    method: "POST",
+    url: `/api/networks/${network.id}/send`,
+    payload: { target: "#edited", text: "/part" },
+  });
+  await third.waitFor("PART #edited");
+  await third.app.close();
+  expect((await read())[0].channels).toEqual([]);
+
+  await fs.unlink(file);
+  const app = await start();
+  expect((await app.inject("/api/state")).json().states[0].status).toBe(
+    "disconnected",
+  );
+});
+
+it("respects explicit disconnect, deletion and SQLite defaults after removing session.yml", async () => {
+  const { file, read, register, start, network } = await sessionFixture(true);
+  await fs.writeFile(
+    file,
+    'networks: [{host: 127.0.0.1, channels: ["#saved"]}]',
+  );
+  const first = await register();
+  await first.waitFor("JOIN #default");
+  await first.waitFor("JOIN #saved");
+  const url = "/api/networks/" + network.id;
+  await first.app.inject({ method: "POST", url: url + "/disconnect" });
+  await first.app.close();
+  expect((await read())[0].connected).toBe(false);
+  const stopped = await start();
+  expect((await stopped.inject("/api/state")).json().states[0].status).toBe(
+    "disconnected",
+  );
+  await stopped.close();
+
+  await fs.unlink(file);
+  const next = await register();
+  await next.waitFor("JOIN #default");
+  expect(next.lines()).not.toContain("#saved");
+  await next.app.inject({ method: "DELETE", url });
+  await next.app.close();
+  expect(await read()).toEqual([]);
+});
+
+it("warns about malformed session YAML and falls back to SQLite", async () => {
+  const { file, register } = await sessionFixture(true);
+  await fs.writeFile(file, "networks: [");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const { waitFor } = await register();
+  await waitFor("JOIN #default");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("session.yml"));
+});
+
+it("prefers session IDs over case-insensitive host matches", async () => {
+  const { configDir } = await temp();
+  const db = new DB(configDir);
+  const a = db.saveNetwork({ host: "irc.local" });
+  const b = db.saveNetwork({ host: "irc.local" });
+  db.sql.close();
+  await fs.writeFile(
+    path.join(configDir, "session.yml"),
+    `networks:
+  - host: IRC.LOCAL
+    channels: [room, "#ROOM", null, " ", "&local"]
+  - id: ${a.id}
+    connected: false
+`,
+  );
+  const session = await loadSession(configDir, [a, b]);
+  expect(session?.get(a.id)).toEqual({ connected: false, channels: [] });
+  expect(session?.get(b.id)).toEqual({
+    connected: true,
+    channels: ["#room", "&local"],
+  });
 });
