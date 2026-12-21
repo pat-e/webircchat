@@ -6,7 +6,7 @@ import { bufKey, guard, loadHistory, markRead, requestFocus, sendText, setState,
 import { Formatted } from "./Formatted";
 import { Btn, Check, cx, Field, inputCls, Modal } from "./ui";
 
-const tabs = { register: "Register", identify: "Identify", verify: "Verify" };
+const tabs = { register: "Register", verify: "Verify", identify: "Identify" };
 const close = () => setState({ nickServModal: null });
 
 export function NickServModal({ networkId, channel, reason }: { networkId: string; channel?: string; reason?: string }) {
@@ -128,7 +128,7 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
             <div className="mt-2 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200">
               <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-400" />
               <div className="min-w-0 flex-1">
-                <strong>Already identified on {net.name}.</strong> You don't need to register, identify, or verify again.
+                <strong>Already identified on {net.name}.</strong> You don't need to register, verify, or identify again.
               </div>
               {locked && (
                 <button type="button" onClick={() => setUnlocked(true)} className="shrink-0 text-emerald-300 underline hover:text-white">
