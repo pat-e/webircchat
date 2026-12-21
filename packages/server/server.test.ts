@@ -1467,3 +1467,17 @@ it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to a
   );
   expect(connections).toBe(1);
 });
+
+it("reports internal, external, and reverse-proxy authentication status via /api/config", async () => {
+  const baseOpts = await temp();
+  const app = await buildServer({ ...baseOpts, basePath: "", password: "", externalAuth: "Authelia" });
+  cleanup.push(() => app.close());
+  expect((await app.inject("/api/config")).json()).toMatchObject({ authEnabled: false, externalAuth: "Authelia" });
+
+  const app2 = await buildServer({ ...(await temp()), basePath: "", password: "", externalAuth: "" });
+  cleanup.push(() => app2.close());
+  expect((await app2.inject("/api/config")).json()).toMatchObject({ authEnabled: false, externalAuth: "" });
+  expect(
+    (await app2.inject({ url: "/api/config", headers: { "remote-user": "pat" } })).json(),
+  ).toMatchObject({ authEnabled: false, externalAuth: "Reverse proxy" });
+});

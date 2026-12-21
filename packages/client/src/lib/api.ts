@@ -155,6 +155,7 @@ export interface ServerConfig {
   configDir?: string;
   historyLimit?: number;
   authEnabled?: boolean;
+  externalAuth?: string;
 }
 export interface ParsedPaste {
   urls: { host: string; port: number; tls: boolean; channels: string[] }[];

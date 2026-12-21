@@ -11,6 +11,7 @@ export const config = {
     .replace(/^\/+/, "/")
     .replace(/\/+$/, ""),
   password: e.AUTH_PASSWORD || "",
+  externalAuth: (e.EXTERNAL_AUTH || "").trim(),
   configDir: dir("CONFIG_DIR", "config"),
   downloadDir: dir("DOWNLOAD_DIR", "irc/downloads"),
   incompleteDir: dir("INCOMPLETE_DIR", "irc/incomplete"),

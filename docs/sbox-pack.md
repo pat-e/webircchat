@@ -21,6 +21,7 @@ services:
       - UMASK=${UMASK}
       - TZ=${TZ}
       - BASE_PATH=/irc
+      - EXTERNAL_AUTH=Authelia
       # - DCC_PASSIVE_ENABLED=true
       # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
     volumes:

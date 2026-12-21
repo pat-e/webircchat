@@ -16,5 +16,6 @@ services:
       TZ: "${TZ:-UTC}"
       BASE_PATH: "${BASE_PATH:-}"
       # AUTH_PASSWORD: "${AUTH_PASSWORD:?Set AUTH_PASSWORD in .env}"
+      # EXTERNAL_AUTH: "Authelia" # or "Nginx Basic Auth" when secured by a reverse proxy
       # DCC_PASSIVE_ENABLED: "true"
       # DCC_PUBLIC_IP: "${DCC_PUBLIC_IP:?Set your public IPv4 address}"

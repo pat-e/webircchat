@@ -260,8 +260,27 @@ export function SettingsView() {
               ))}
               {cfg?.authEnabled !== undefined && (
                 <div className="grid gap-0.5 sm:grid-cols-[9rem_1fr] sm:gap-3">
-                  <dt className="font-mono text-xs text-zinc-500">AUTH_PASSWORD</dt>
-                  <dd className="font-mono text-xs text-zinc-200">{cfg.authEnabled ? "set" : "not set"}</dd>
+                  <dt className="font-mono text-xs text-zinc-500">AUTHENTICATION</dt>
+                  <dd className="text-xs">
+                    {cfg.authEnabled && cfg.externalAuth ? (
+                      <span className="font-medium text-emerald-300">
+                        Internal (AUTH_PASSWORD) + External ({cfg.externalAuth})
+                      </span>
+                    ) : cfg.authEnabled ? (
+                      <span className="font-medium text-emerald-300">Internal auth (AUTH_PASSWORD)</span>
+                    ) : cfg.externalAuth ? (
+                      <span className="font-medium text-emerald-300">Externally secured ({cfg.externalAuth})</span>
+                    ) : (
+                      <div className="space-y-1">
+                        <span className="font-medium text-amber-300">Not set (insecure)</span>
+                        <p className="text-zinc-400">
+                          Should be secured externally (e.g. Authelia or Nginx Basic Auth — set{" "}
+                          <code className="text-zinc-300">EXTERNAL_AUTH</code>) or with built-in{" "}
+                          <code className="text-zinc-300">AUTH_PASSWORD</code>.
+                        </p>
+                      </div>
+                    )}
+                  </dd>
                 </div>
               )}
             </dl>

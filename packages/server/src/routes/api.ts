@@ -41,6 +41,7 @@ export function api(
     configDir?: string;
     history?: number;
     password?: string;
+    externalAuth?: string;
   } = {},
 ) {
   const search = new XdccSearchService(db, irc);
@@ -52,14 +53,25 @@ export function api(
     channel: atom.optional(),
     bot: atom.optional(),
   });
-  app.get("/config", async () => ({
-    basePath,
-    downloadDir: paths.downloadDir ?? "",
-    incompleteDir: paths.incompleteDir ?? "",
-    configDir: paths.configDir ?? "",
-    historyLimit: paths.history ?? 0,
-    authEnabled: Boolean(paths.password),
-  }));
+  app.get("/config", async (r) => {
+    const headerAuth =
+      typeof r.headers["x-authentik-username"] === "string" && r.headers["x-authentik-username"]
+        ? "Authentik"
+        : typeof r.headers["cf-access-authenticated-user-email"] === "string" && r.headers["cf-access-authenticated-user-email"]
+          ? "Cloudflare Access"
+          : typeof r.headers["remote-user"] === "string" && r.headers["remote-user"]
+            ? "Reverse proxy"
+            : "";
+    return {
+      basePath,
+      downloadDir: paths.downloadDir ?? "",
+      incompleteDir: paths.incompleteDir ?? "",
+      configDir: paths.configDir ?? "",
+      historyLimit: paths.history ?? 0,
+      authEnabled: Boolean(paths.password),
+      externalAuth: paths.externalAuth || headerAuth,
+    };
+  });
   app.get("/presets", async () =>
     loadPresets(paths.configDir ?? config.configDir),
   );
