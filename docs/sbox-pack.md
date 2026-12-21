@@ -1,10 +1,10 @@
 # webircchat on pat-e/sbox-pack
 
-This manual integration assumes sbox-pack already manages Docker, nginx and Authelia. Use the master account for Compose. Check that loopback port 9000 is free.
+This integration assumes sbox-pack already manages Docker, nginx and Authelia, and treats `webircchat` as an optional (default-off) Compose profile (`profiles: ["webircchat"]`) that users opt into in the installer or `COMPOSE_PROFILES`. Use the master account for Compose and check that loopback port 9000 is free.
 
 ## Compose fragment
 
-Save as `src/docker/compose.d/webircchat.yml` in the sbox-pack checkout. For a local-only deployment, merge the same service into `~/docker/docker-compose.override.yml` and skip the render and install commands. Keep one top-level `services` key.
+Save as `src/docker/compose.d/webircchat.yml` in the sbox-pack checkout. For a local-only deployment, merge the same service into `~/docker/docker-compose.override.yml` and skip the render and install commands. Keep one top-level `services` key. Pin to `ghcr.io/pat-e/webircchat:v1.1-beta` if you prefer fixed releases over `:latest`.
 
 ```yaml
 services:

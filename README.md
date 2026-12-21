@@ -9,11 +9,11 @@ Use it like a classic always-connected IRC client (think The Lounge, mIRC, or He
 
 ## What it does
 
-- **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, `/list` channel browser, and a collapsible **XDCC Bots** sidebar section so bot PMs don't clutter real chats.
-- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, password list), and safe atomic moves (`incomplete/` → `downloads/`).
-- **Smart Paste & `irc://` quick-connect** — Paste `irc://...` links or `/msg Bot xdcc send|batch ...` lines copied from your favorite search sites; `webircchat` connects to the server, joins the channel, and queues every pack automatically.
-- **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with an optional channel header toggle to hide announce spam from chat) and automatically prunes packs if a bot goes offline for more than 10 seconds.
-- **Built for Docker & reverse proxies** — Small Alpine (`linux/amd64`) image with `PUID`/`PGID`/`UMASK`/`TZ`, clean subpath support (`BASE_PATH=/irc`), and optional built-in auth (off by default when behind Authelia).
+- **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
+- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, paused-on-restart safety, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, literal password list), and safe atomic moves (`incomplete/` → `downloads/`).
+- **Smart Paste & `irc://` quick-connect** — Paste `irc://...` links or `/msg Bot xdcc send|ssend|batch ...` lines copied from your favorite search sites; `webircchat` connects to the server, joins the channel, and queues every pack automatically.
+- **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with channel announce & join/part/quit filters) and automatically prunes packs if a bot goes offline for more than 10 seconds.
+- **Built for Docker & reverse proxies** — Small Alpine (`linux/amd64`) image with `PUID`/`PGID`/`UMASK`/`TZ`, clean subpath support (`BASE_PATH=/irc`), optional built-in auth (`AUTH_PASSWORD` + optional `AUTH_USERNAME`), and `EXTERNAL_AUTH` support when behind Authelia or Nginx Basic Auth.
 
 ## Quick start
 
@@ -25,7 +25,7 @@ PUID="$(id -u)" PGID="$(id -g)" docker compose up -d
 
 Then open **http://127.0.0.1:9000/**.
 
-By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webircchat:latest` and keeps all data neatly separated from your home directory:
+By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webircchat:latest` (versioned tags such as `ghcr.io/pat-e/webircchat:v1.1-beta` are also published) and keeps all data neatly separated from your home directory:
 
 | Host path | Purpose |
 | --- | --- |

@@ -34,12 +34,17 @@ When `BASE_PATH=/irc` is set:
 
 Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgrades with a generous read timeout (e.g. `3600s`). See [docs/sbox-pack.md](sbox-pack.md) for a ready-to-use nginx snippet.
 
-## Optional built-in authentication
+## Optional built-in authentication & external SSO
 
-If `AUTH_PASSWORD` is set:
-- The static client shell loads without credentials so the login modal can render.
-- All `/api/*` and `/ws` requests require either `Authorization: Bearer <password>`, HTTP Basic auth (any username, password = `AUTH_PASSWORD`), or `?token=<password>` on the WebSocket URL.
-- Avoid logging query strings in reverse-proxy access logs when using `?token=`.
+- **Built-in authentication:** Set `AUTH_PASSWORD` (and optionally `AUTH_USERNAME`) for standalone deployments:
+  - The static client shell loads without credentials so the login modal can render.
+  - All `/api/*` and `/ws` requests require `Authorization: Bearer <token>`, HTTP Basic auth, or `?token=<token>` on the WebSocket URL. When `AUTH_USERNAME` is set, `<token>` is `<username>:<password>` (and HTTP Basic must match both); otherwise `<token>` is `<password>`.
+  - Avoid logging query strings in reverse-proxy access logs when using `?token=`.
+- **External SSO / reverse proxy:** Leave `AUTH_PASSWORD` empty when protecting `/irc/` externally (e.g. Authelia, Authentik, Nginx Basic Auth) and set `EXTERNAL_AUTH=Authelia` (or your proxy label) so **Settings → Server paths** shows it as externally secured.
+
+## Client identity & CTCP VERSION
+
+On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to `WebIRCChat 1.1` with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
 
 ## Custom server presets (`presets.yml`)
 

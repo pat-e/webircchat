@@ -1,18 +1,25 @@
 # REST API & WebSocket Reference
 
-All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON unless downloading a file. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
+`webircchat` is built as a decoupled backend + browser frontend: the React web UI talks to the Node/Fastify server entirely through this REST API and WebSocket stream. Documenting it also lets admins, monitoring tools, or custom scripts (health checks, seedbox installers, or XDCC automation) interact with a running container without touching SQLite directly.
+
+All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON unless downloading a file or text export. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
 
 ## REST endpoints
 
 | Method & path | Description |
 | --- | --- |
-| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `configDir`, `historyLimit`, `authEnabled`). |
+| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
 | `GET /presets` | Active network presets merged from built-ins, image `presets.yml`, and `${CONFIG_DIR}/presets.yml` (`{ presets, includeBuiltIn, configPath, warning? }`). |
-| `GET /state` | Full initial snapshot: networks, live connection states, transfers, pending DCC offers, and settings. |
+| `GET /state` | Full initial snapshot: networks, live connection states, alerts, transfers, pending DCC offers, settings, and synced UI preferences. |
+| `GET /alerts` | List active, resolved, and acknowledged alerts (connection, channel, NickServ, download, system). |
+| `POST /alerts/:id/ack` | Acknowledge a single alert. |
+| `POST /alerts/ack-all` | Acknowledge all active alerts. |
+| `POST /alerts/purge` | Purge resolved/acknowledged alerts (`{ olderThanDays?, includeActive? }`). |
+| `GET /alerts/export` | Download alerts as a plain-text report (`webircchat-alerts.txt`). |
 | `GET /networks` | List configured networks (passwords and perform commands redacted). |
 | `POST /networks` | Create a network (only `host` is required; defaults inherit from Settings). |
 | `GET /networks/:id` | Read a single network. |
-| `PATCH` / `PUT /networks/:id` | Update a network. Passwords and perform commands are write-only; reconnect to apply connection changes. |
+| `PATCH` / `PUT /networks/:id` | Update a network (including `saslEnabled`, `saslUseNickServ`). Passwords and perform commands are write-only; reconnect to apply connection changes. |
 | `DELETE /networks/:id` | Delete a network and disconnect if active. |
 | `POST /networks/:id/connect` | Connect to a network. |
 | `POST /networks/:id/disconnect` | Disconnect from a network. |
@@ -20,9 +27,9 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `GET /networks/:id/buffers` | List all runtime buffers (including `*status` and PMs). |
 | `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). |
 | `POST /networks/:id/send` | Send chat text or a slash command (`{ target, text }`). |
-| `POST /networks/:id/nickserv` | Run NickServ `register`, `identify`, or `verify` (supports using saved default password, updating Perform commands, and saving defaults). |
+| `POST /networks/:id/nickserv` | Run NickServ `register`, `verify`, or `identify` (supports using saved default password, updating Perform commands, and saving defaults). |
 | `POST /networks/:id/read` | Mark a buffer as read (`{ target }`). |
-| `GET /xdcc/transfers` | List queued, paused, active, and historical transfers. |
+| `GET /xdcc/transfers` | List queued, paused, active, extracting, and historical transfers. |
 | `POST /xdcc/transfers` | Enqueue a pack (`{ networkId, channel?, bot, packNumber }`). |
 | `GET /xdcc/transfers/:id` | Read a single transfer record. |
 | `DELETE /xdcc/transfers/:id` | Remove a transfer record (files on disk are never deleted). |
@@ -41,26 +48,33 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
 | `GET /settings` | Read current settings. |
-| `PATCH` / `PUT /settings` | Update settings (default IRC identity, concurrency, speed limit, DCC policy, Passive DCC). |
-| `GET /downloads/:id/file` | Download a completed file directly in the browser by transfer ID. |
+| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC). |
+| `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
+| `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, one literal password per line). |
+| `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
+| `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, streamer mode, sort order) and broadcast to connected clients. |
+| `POST /reset` | Factory reset networks, history, alerts, pending queue, and preferences (preserves files in `DOWNLOAD_DIR`, `presets.yml`, and `extract-passwords.txt`). |
+| `GET /downloads/:id/file` | Download a completed single file directly in the browser by transfer ID. |
 
 Health check: `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 
 ## WebSocket protocol
 
-Connect to `${BASE_PATH}/ws` (with `?token=<password>` if `AUTH_PASSWORD` is enabled).
+Connect to `${BASE_PATH}/ws` (when `AUTH_PASSWORD` is enabled, pass `?token=<password>` or `?token=<username>:<password>` if `AUTH_USERNAME` is also set).
 
 **Server → Client frames** (`{ type, data }`):
 - `init_state` — full initial state snapshot on connect
-- `network_state` — network connection status and buffer list update
-- `channel_update` — single buffer update (topic, unread/mention counts, joined state)
-- `channel_list` — `/list` browser payload (`{ networkId, status: "loading" | "done", channels }`)
+- `network_state` — network connection status (`connectedAt`, `nickSince`, `identified`) and buffer list update
+- `channel_update` — single buffer update (topic, unread/announceUnread/mention counts, joined state)
+- `channel_list` — `/list` browser payload (`{ networkId, status: "loading" | "done" | "cooldown", channels, message?, retryAt? }`)
 - `users_update` — channel user list update
 - `message` — new incoming or outgoing message
 - `messages_masked` — ephemeral debug password overlay scrubbed back to `********`
 - `nickserv_prompt` — server returned `477` (registered nick required to join channel)
 - `cleared` — buffer history cleared
-- `transfer_update` / `transfer_removed` — XDCC transfer progress/status change or removal
+- `alert_update` / `alerts_sync` — single alert change or full alert list sync
+- `ui_prefs_update` — synced UI preference update across browser tabs/devices
+- `transfer_update` / `transfer_removed` — XDCC transfer/extraction progress change or removal
 - `pending_offer` / `offer_removed` — unsolicited DCC offer awaiting decision
 - `settings_update` — settings changed
 - `error` — server error toast
