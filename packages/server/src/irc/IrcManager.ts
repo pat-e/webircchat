@@ -8,7 +8,7 @@ import {
   type Push,
   type User,
 } from "@webircchat/shared";
-import { DB, maskNickServCommand } from "../db";
+import { DB, maskNickServCommand, maskNickServReply } from "../db";
 import { saveSession, uniqueChannels, type Session } from "../session";
 import { atom, line } from "../config";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
@@ -89,8 +89,11 @@ export class IrcManager {
     const s = this.state(networkId),
       b = this.buffer(networkId, target);
     const rawText = text;
-    if (eq(target, "NickServ") && eq(fromNick, s.nick))
-      text = maskNickServCommand(text);
+    if (eq(target, "NickServ")) {
+      text = eq(fromNick, s.nick)
+        ? maskNickServCommand(text)
+        : maskNickServReply(text, this.db.nickServSecrets(networkId));
+    }
     const incoming =
       !eq(fromNick, s.nick) && ["privmsg", "notice", "action"].includes(type);
     const isMention =

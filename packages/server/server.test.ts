@@ -618,6 +618,39 @@ it("overlays NickServ passwords only while debugShowPasswords is ON and scrubs t
   expect(after[1].text).toContain("********");
 });
 
+it("masks passwords echoed back in incoming NickServ replies", async () => {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const conn = once(server, "connection");
+  const netRes = await app.inject({
+    method: "POST",
+    url: "/api/networks",
+    payload: { host: "127.0.0.1", port, nick: "Me", autoConnect: true },
+  });
+  const networkId = netRes.json().id;
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let lines = "";
+  peer.on("data", (b: Buffer) => (lines += b.toString()));
+  await vi.waitFor(() => expect(lines).toContain("NICK Me"), { interval: 10, timeout: 2000 });
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await vi.waitFor(
+    async () => expect((await app.inject("/api/state")).json().states[0].status).toBe("connected"),
+    { interval: 10, timeout: 2000 },
+  );
+  peer.write(
+    ":NickServ!services@irc.local NOTICE Me :\x02Me\x02 is now registered to user@example.com, with the password \x02EchoedPass!23\x02.\r\n",
+  );
+  await vi.waitFor(async () => {
+    const msgs = (await app.inject(`/api/networks/${networkId}/messages?target=NickServ`)).json();
+    expect(msgs.length).toBe(1);
+    expect(msgs[0].text).not.toContain("EchoedPass!23");
+    expect(msgs[0].text).toContain("with the password \x02********\x02.");
+  }, { interval: 10, timeout: 2000 });
+});
+
 async function sessionFixture(autoConnect = false) {
   const opts = { ...(await temp()), basePath: "", password: "" };
   const { server, port } = await listen();

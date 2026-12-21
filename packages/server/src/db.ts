@@ -28,6 +28,19 @@ export function maskNickServCommand(text: string) {
   const email = /^register$/i.test(match[1]) && /^\S+\s+(\S+@\S+)$/.exec(text.slice(match[0].length))?.[1];
   return `${match[1]} ********${email ? " " + email : ""}`;
 }
+const nickServReplySecret =
+  /(\b(?:with(?:\s+the)?\s+password|your\s+password\s+is|password\s+(?:is|has\s+been\s+(?:set|changed)\s+to|was\s+set\s+to)|pass(?:word)?\s*[:=])\s*(?:[\x02\x1f\x1d\x1e\x16\x0f]|\x03\d{0,2}(?:,\d{1,2})?)*)([^\s\x02\x1f\x1d\x1e\x16\x0f]+)/gi;
+export function maskNickServReply(text: string, secrets: string[] = []) {
+  let out = text.replace(nickServReplySecret, (_, prefix: string, token: string) => {
+    const punct = /[.,;!?]+$/.exec(token)?.[0] ?? "";
+    const core = punct ? token.slice(0, -punct.length) : token;
+    return core ? `${prefix}********${punct}` : `${prefix}${token}`;
+  });
+  for (const s of secrets) {
+    if (s && s.length >= 4) out = out.replaceAll(s, "********");
+  }
+  return out;
+}
 export class DB {
   sql: Database.Database;
   settings: Settings;
@@ -136,12 +149,24 @@ export class DB {
   saveTransfer(t: Transfer) {
     this.save("xdcc_transfers", t);
   }
+  nickServSecrets(networkId: string): string[] {
+    const out: string[] = [];
+    if (this.settings.defaultNickServPassword) out.push(this.settings.defaultNickServPassword);
+    try {
+      for (const cmd of this.network(networkId).performCommands) {
+        const m = /^\/?msg\s+nickserv\s+identify\s+(\S+)/i.exec(cmd.trim());
+        if (m?.[1]) out.push(m[1]);
+      }
+    } catch {}
+    return out;
+  }
   history(
     id: string,
     target: string,
     before = Number.MAX_SAFE_INTEGER,
     limit = 100,
   ) {
+    const secrets = target.toLowerCase() === "nickserv" ? this.nickServSecrets(id) : [];
     return this.sql
       .prepare(
         "SELECT * FROM messages WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?",
@@ -149,9 +174,12 @@ export class DB {
       .all(id, target, before, limit)
       .map((row) => {
         const m = decode<Message>(row);
-        // Older versions persisted outgoing NickServ commands in plain text.
-        if (m.target.toLowerCase() === "nickserv" && m.fromNick.toLowerCase() !== "nickserv")
-          m.text = maskNickServCommand(m.text);
+        if (m.target.toLowerCase() === "nickserv") {
+          m.text =
+            m.fromNick.toLowerCase() === "nickserv"
+              ? maskNickServReply(m.text, secrets)
+              : maskNickServCommand(m.text);
+        }
         return m;
       })
       .reverse();
