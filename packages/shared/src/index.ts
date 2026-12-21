@@ -175,7 +175,7 @@ export interface Settings {
 export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
   hasDefaultNickServPassword: boolean;
 };
-export const nickServCredential = /^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY)\s+/i;
+export const nickServCredential = /^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY|CONFIRM)\s+/i;
 export interface NickServRequest {
   action: "register" | "identify" | "verify";
   password?: string;

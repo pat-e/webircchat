@@ -36,6 +36,7 @@ export class IrcManager {
   >();
   private userlists = new Set<string>();
   private listPending = new Set<string>();
+  private verifySubmitted = new Set<string>();
   private debugOverlay = new Map<
     number,
     { networkId: string; target: string; rawText: string; maskedText: string }
@@ -299,6 +300,7 @@ export class IrcManager {
     s.connectedAt = undefined;
     s.nickSince = undefined;
     this.listPending.delete(id);
+    this.verifySubmitted.delete(id);
     this.updateSession(id, false);
     for (const b of s.buffers) {
       b.joined = false;
@@ -336,6 +338,7 @@ export class IrcManager {
     }
     this.userlists.clear();
     this.listPending.clear();
+    this.verifySubmitted.clear();
     this.debugOverlay.clear();
     this.states.clear();
     this.session.clear();
@@ -364,6 +367,7 @@ export class IrcManager {
     const markIdentified = (force = false) => {
       if (awaitingVerification && !force) return;
       awaitingVerification = false;
+      this.verifySubmitted.delete(id);
       this.alerts.resolveMatching(a => a.networkId === id && a.category === "nickserv", "Identified with NickServ");
       if (!s.identified) {
         s.identified = true;
@@ -808,7 +812,7 @@ export class IrcManager {
                 status(s.status);
               }
             } else if (
-              /\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|(?:has (?:now )?been|is now|successfully) (?:confirmed|verified)|confirmation successful|thank you for verifying)\b/i.test(plain)
+              /\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|registered under your account|(?:has (?:now )?been|is now|successfully) (?:confirmed|verified)|confirmation successful|thank you for verifying)\b/i.test(plain)
             ) {
               markIdentified(true);
             } else if (
@@ -816,7 +820,7 @@ export class IrcManager {
                 /^nickname\s+\S+\s+(?:has been |is now )?registered\b/i.test(plain)) &&
               !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
             ) {
-              markIdentified(false);
+              markIdentified(this.verifySubmitted.has(id));
             }
           }
           if (
@@ -896,7 +900,9 @@ export class IrcManager {
       if (!raw && !code) throw Error("Enter a verification code or command");
       command = raw || `VERIFY REGISTER ${nick} ${code}`;
       masked = "VERIFY ********";
+      this.verifySubmitted.add(id);
     } else {
+      if (request.action === "register") this.verifySubmitted.delete(id);
       if (!password) throw Error("Enter a NickServ password or use a saved password");
       const verb = request.action.toUpperCase();
       const email = request.action === "register" && request.email?.trim();
@@ -994,10 +1000,14 @@ export class IrcManager {
         break;
       case "msg":
       case "query":
+        if (eq(first, "NickServ") && /^\s*(?:verify|confirm)\s+/i.test(rest))
+          this.verifySubmitted.add(id);
         this.say(id, first, rest);
         this.log(id, first, "privmsg", s.nick, rest);
         break;
       case "say":
+        if (eq(target, "NickServ") && /^\s*(?:verify|confirm)\s+/i.test(body))
+          this.verifySubmitted.add(id);
         this.say(id, target, body);
         this.log(id, target, "privmsg", s.nick, body);
         break;

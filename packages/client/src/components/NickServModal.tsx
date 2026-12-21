@@ -73,7 +73,7 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
     if (!canSend) return;
     const value = verification.trim();
     const input: NickServRequest = verify
-      ? { action, ...(/^\/msg\s+NickServ\s+|^VERIFY\s+/i.test(value) ? { rawCommand: value } : { code: value }) }
+      ? { action, ...(/^\/msg\s+NickServ\s+|^(?:VERIFY|CONFIRM)\s+/i.test(value) ? { rawCommand: value } : { code: value }) }
       : {
           action,
           ...(useDefaultPassword ? { useDefaultPassword } : { password }),

@@ -1347,6 +1347,21 @@ it("does not stay identified when NickServ requires email confirmation after reg
   await vi.waitFor(async () => expect(await identified()).toBe(false));
   peer.write(":NickServ!services@irc NOTICE Me :Me has now been verified.\r\n");
   await vi.waitFor(async () => expect(await identified()).toBe(true));
+  // Rizon flow: passcode prompt -> user submits confirm -> "Nickname ... registered under your account:" flips identified=true
+  peer.write(":NickServ!s@irc.local NOTICE Me :A passcode has been sent to me@example.com, please type /msg NickServ confirm <passcode> to complete registration\r\n");
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].identified).toBe(false),
+  );
+  const netId = (await app.inject("/api/state")).json().networks[0].id;
+  await app.inject({
+    method: "POST",
+    url: `/api/networks/${netId}/nickserv`,
+    payload: { action: "verify", rawCommand: "/msg NickServ confirm 123456" },
+  });
+  peer.write(":NickServ!s@irc.local NOTICE Me :Nickname \x02Me\x02 registered under your account: *Me@*.example.net\r\n");
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].identified).toBe(true),
+  );
 });
 
 it("authenticates via SASL using Default NickServ credentials and skips redundant IDENTIFY", async () => {
