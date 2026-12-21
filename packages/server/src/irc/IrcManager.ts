@@ -605,7 +605,7 @@ export class IrcManager {
                 title: "Wrong NickServ password", message: "NickServ authentication failed." });
             }
             if (
-              /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered)\b/i.test(plain)
+              /\b(?:no longer logged in|please choose a different nickname|this nickname is registered|is registered and protected|not registered|not confirmed|not (?:yet )?verified|to confirm (?:it|your)|to verify (?:it|your)|if not confirmed|confirmation code|verification code|emailed to you|check your email)\b/i.test(plain)
             ) {
               if (s.identified) {
                 s.identified = false;
@@ -615,6 +615,10 @@ export class IrcManager {
               (/\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|is now registered)\b/i.test(plain) ||
                 /^nickname\s+\S+\s+(?:has been |is now )?registered\b/i.test(plain)) &&
               !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
+            ) {
+              markIdentified();
+            } else if (
+              /\b(?:(?:has been|is now|successfully) (?:confirmed|verified)|confirmation successful)\b/i.test(plain)
             ) {
               markIdentified();
             }

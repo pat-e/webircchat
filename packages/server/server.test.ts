@@ -1311,3 +1311,22 @@ it("routes Global notices to *status, avoids red mentions on NOTICEs, and persis
     keepUnread: ["n1/friend"],
   });
 });
+
+it("does not stay identified when NickServ requires email confirmation after registration", async () => {
+  const { register } = await sessionFixture(true);
+  const { peer, app } = await register();
+  const identified = async () => (await app.inject("/api/state")).json().states[0].identified;
+  peer.write(
+    ":NickServ!services@irc NOTICE Me :Nickname Me registered.\r\n" +
+    ":NickServ!services@irc NOTICE Me :Your email address is not confirmed. To confirm it, follow the instructions that were emailed to you.\r\n" +
+    ":NickServ!services@irc NOTICE Me :Your account will expire, if not confirmed, in 1 day.\r\n",
+  );
+  await vi.waitFor(async () => {
+    const msgs = (await app.inject(`/api/networks/${(await app.inject("/api/state")).json().networks[0].id}/messages?target=NickServ`)).json();
+    expect(msgs.some((m: { text: string }) => m.text.includes("expire, if not confirmed"))).toBe(true);
+  });
+  expect(await identified()).toBe(false);
+
+  peer.write(":NickServ!services@irc NOTICE Me :Your email address has been confirmed.\r\n");
+  await vi.waitFor(async () => expect(await identified()).toBe(true));
+});
