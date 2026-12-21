@@ -24,6 +24,8 @@ const positive = z.number().int().positive();
 export const atom = z.string().regex(/^[^\s,\x00-\x1f]+$/);
 export const line = z.string().regex(/^[^\r\n\0]*$/);
 const optionalAtom = z.union([atom, z.literal("")]);
+export const randomWirc = () =>
+  "wirc" + String(1000 + Math.floor(Math.random() * 9000));
 export const settingsSchema = z
   .object({
     maxConcurrentDownloads: positive.default(2),
@@ -42,7 +44,7 @@ export const settingsSchema = z
     requestTimeoutSec: positive.default(90),
     defaultNick: optionalAtom.default(""),
     defaultAltNick: optionalAtom.default(""),
-    defaultUsername: optionalAtom.default("webirc"),
+    defaultUsername: optionalAtom.default(""),
     defaultRealname: line.default("WebIRC"),
   })
   .strict()
@@ -53,9 +55,9 @@ export const networkSchema = z.object({
   port,
   tls: z.boolean().default(false),
   rejectUnauthorized: z.boolean().default(true),
-  nick: atom.default("webirc" + Math.floor(Math.random() * 99999)),
+  nick: atom.default(() => randomWirc()),
   altNick: line.default(""),
-  username: atom.default("webirc"),
+  username: atom.default(() => randomWirc()),
   realname: line.default("WebIRC"),
   password: line.default(""),
   saslUsername: line.default(""),

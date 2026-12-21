@@ -34,7 +34,7 @@ const toDraft = (s: Settings): Draft => ({
   publicIp: s.publicIp,
   defaultNick: s.defaultNick ?? "",
   defaultAltNick: s.defaultAltNick ?? "",
-  defaultUsername: s.defaultUsername ?? "webirc",
+  defaultUsername: s.defaultUsername ?? "",
   defaultRealname: s.defaultRealname ?? "WebIRC",
 });
 
@@ -80,7 +80,7 @@ export function SettingsView() {
       publicIp: draft.publicIp.trim(),
       defaultNick: draft.defaultNick.trim(),
       defaultAltNick: draft.defaultAltNick.trim(),
-      defaultUsername: draft.defaultUsername.trim() || "webirc",
+      defaultUsername: draft.defaultUsername.trim() || settings.defaultUsername,
       defaultRealname: draft.defaultRealname.trim() || "WebIRC",
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
@@ -143,8 +143,8 @@ export function SettingsView() {
               <Field label="Alt nick" hint="Fallback if primary nick is taken">
                 <input className={inputCls} value={draft.defaultAltNick} onChange={(e) => set("defaultAltNick", e.target.value)} placeholder="e.g. pat_" autoCapitalize="off" />
               </Field>
-              <Field label="Username" hint="IRC ident username">
-                <input className={inputCls} value={draft.defaultUsername} onChange={(e) => set("defaultUsername", e.target.value)} placeholder="webirc" autoCapitalize="off" />
+              <Field label="Username" hint="IRC ident username (alphanumeric, ≤9 chars recommended)">
+                <input className={inputCls} value={draft.defaultUsername} onChange={(e) => set("defaultUsername", e.target.value)} placeholder="wirc1234" autoCapitalize="off" />
               </Field>
               <Field label="Real name" hint="Shown in /whois">
                 <input className={inputCls} value={draft.defaultRealname} onChange={(e) => set("defaultRealname", e.target.value)} placeholder="WebIRC" />

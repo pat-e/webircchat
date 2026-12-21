@@ -9,7 +9,7 @@ import type {
   Settings,
   SearchResult,
 } from "@webircchat/shared";
-import { config, networkSchema, settingsSchema } from "./config";
+import { config, networkSchema, randomWirc, settingsSchema } from "./config";
 const json = ["autoJoin", "performCommands", "detectedPacks"],
   bool = ["tls", "rejectUnauthorized", "autoConnect", "isMention"];
 function decode<T>(row: any): T {
@@ -31,14 +31,19 @@ export class DB {
  CREATE TABLE IF NOT EXISTS xdcc_transfers(id TEXT PRIMARY KEY,networkId REFERENCES networks ON DELETE CASCADE,channel,bot,packNumber,filename,totalBytes,receivedBytes,status,mode,queuePosition,statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,createdAt,updatedAt,completedAt);
  CREATE TABLE IF NOT EXISTS channel_packs(id INTEGER PRIMARY KEY,networkId REFERENCES networks ON DELETE CASCADE,channel,bot TEXT COLLATE NOCASE,packNumber,filename,sizeText,sizeBytes,updatedAt,UNIQUE(networkId,bot,packNumber));
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);`);
-    this.settings = settingsSchema.parse(
-      Object.fromEntries(
-        (this.sql.prepare("SELECT * FROM settings").all() as any[]).map((r) => [
-          r.key,
-          JSON.parse(r.value),
-        ]),
-      ),
+    const saved = Object.fromEntries(
+      (this.sql.prepare("SELECT * FROM settings").all() as any[]).map((r) => [
+        r.key,
+        JSON.parse(r.value),
+      ]),
     );
+    this.settings = settingsSchema.parse(saved);
+    if (!this.settings.defaultUsername) {
+      this.settings.defaultUsername = randomWirc();
+      this.sql
+        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+        .run("defaultUsername", JSON.stringify(this.settings.defaultUsername));
+    }
   }
   updateSettings(input: unknown) {
     const s = settingsSchema.parse({ ...this.settings, ...(input as object) });

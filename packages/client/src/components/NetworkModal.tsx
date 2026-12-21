@@ -59,7 +59,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
   const [reject, setReject] = useState(network?.rejectUnauthorized ?? true);
   const [nick, setNick] = useState(network?.nick ?? settings?.defaultNick ?? "");
   const [altNick, setAltNick] = useState(network?.altNick ?? settings?.defaultAltNick ?? "");
-  const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "webirc");
+  const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "");
   const [realname, setRealname] = useState(network?.realname ?? settings?.defaultRealname ?? "WebIRC");
   const [password, setPassword] = useState("");
   const [saslUser, setSaslUser] = useState(network?.saslUsername ?? "");
@@ -147,7 +147,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
       tls,
       rejectUnauthorized: reject,
       altNick: altNick.trim(),
-      username: username.trim() || "webirc",
+      username: username.trim() || settings?.defaultUsername || undefined,
       realname: realname.trim() || "WebIRC",
       saslUsername: saslUser.trim(),
       autoJoin: splitList(autoJoin),
@@ -200,7 +200,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
           </Btn>
         </div>
       )}
-      {!editing && !settings?.defaultNick?.trim() && (!settings?.defaultUsername || settings.defaultUsername === "webirc") && (
+      {!editing && !settings?.defaultNick?.trim() && (!settings?.defaultUsername || /^(?:webirc|wirc\d{4})$/.test(settings.defaultUsername)) && (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
           <span className="min-w-0 flex-1">
             <strong>Tip:</strong> Want your own nick &amp; username applied across all new and Multi-connect networks? Set your <strong>Default IRC identity</strong> in Settings first.
