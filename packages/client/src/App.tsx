@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { bootstrap, bufKey, isMutedEntry, useStore, visibleUnread } from "./lib/store";
 import { ChannelListModal } from "./components/ChannelListModal";
+import { ChannelRequestModal } from "./components/ChannelRequestModal";
 import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
 import { DownloadsView } from "./components/DownloadsView";
@@ -80,6 +81,7 @@ export function App() {
       </div>
       <TransferBar />
       <ChannelListModal />
+      <ChannelRequestModal />
       <FirstRunModal />
       {nickServModal && <NickServModal key={nickServModal.networkId} {...nickServModal} />}
       <Toasts />

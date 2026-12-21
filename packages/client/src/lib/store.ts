@@ -4,6 +4,7 @@ import {
   type Alert,
   type BufferState,
   type ChannelListItem,
+  type ChannelRequestRule,
   type Message,
   type MuteEntry,
   type MutePreset,
@@ -45,6 +46,16 @@ interface HistoryState {
   loading: boolean;
   more: boolean;
 }
+export interface ChannelRequestHelperState {
+  rule: ChannelRequestRule;
+  networkId?: string;
+  host: string;
+  channel: string;
+  bot: string;
+  packNumber: number;
+  filename?: string;
+  fallbackQueue?: () => Promise<void>;
+}
 export interface AppState {
   ready: boolean;
   ws: "connecting" | "open" | "closed";
@@ -72,6 +83,7 @@ export interface AppState {
   firstRunOpen: boolean;
   channelList: Events["channel_list"] | null;
   channelListCache: Record<string, ChannelListItem[]>;
+  channelRequestHelper: ChannelRequestHelperState | null;
 }
 
 export const bufKey = (networkId: string, target: string) => `${networkId}\n${target.toLowerCase()}`;
@@ -193,6 +205,7 @@ let state: AppState = {
   firstRunOpen: false,
   channelList: null,
   channelListCache: {},
+  channelRequestHelper: null,
 };
 const listeners = new Set<() => void>();
 export const getState = () => state;
@@ -897,6 +910,14 @@ export function openChannelList(networkId: string) {
 
 export function closeChannelList() {
   setState({ channelList: null });
+}
+
+export function openChannelRequestHelper(helper: ChannelRequestHelperState) {
+  setState({ channelRequestHelper: helper });
+}
+
+export function closeChannelRequestHelper() {
+  setState({ channelRequestHelper: null });
 }
 
 export function requestFocus(networkId: string, target: string) {

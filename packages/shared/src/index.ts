@@ -205,6 +205,48 @@ export interface SearchResult extends Pack {
   channel: string;
   sizeBytes?: number;
 }
+
+export interface ChannelRequestRule {
+  id: string;
+  host?: string;
+  announceChannel: string;
+  requestChannel: string;
+  commandPrefix: string;
+  note: string;
+}
+
+export const CHANNEL_REQUEST_RULES: ChannelRequestRule[] = [
+  {
+    id: "abjects-beast-xdcc",
+    host: "abjects.net",
+    announceChannel: "#beast-xdcc",
+    requestChannel: "#beast-chat",
+    commandPrefix: "!get",
+    note: "Packs announced in #BEAST-XDCC are requested manually in #beast-chat using !get instead of /msg <bot> xdcc send.",
+  },
+];
+
+export function findChannelRequestRule(
+  host: string | undefined,
+  channel: string | undefined,
+): ChannelRequestRule | undefined {
+  if (!channel) return undefined;
+  const ch = channel.trim().toLowerCase();
+  const h = (host || "").trim().toLowerCase();
+  return CHANNEL_REQUEST_RULES.find(
+    (r) =>
+      r.announceChannel.toLowerCase() === ch &&
+      (!r.host || !h || h.includes(r.host.toLowerCase())),
+  );
+}
+
+export function formatChannelRequestCommand(
+  rule: ChannelRequestRule,
+  pack: { bot: string; packNumber: number; filename?: string },
+): string {
+  const arg = pack.filename?.trim() || `#${pack.packNumber}`;
+  return `${rule.commandPrefix} ${arg}`;
+}
 export interface Alert {
   id: string;
   key: string;

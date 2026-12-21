@@ -755,3 +755,74 @@ it("shows live cooldown timers in NickServModal and ChannelListModal", async () 
   expect(text).toContain("Server cooldown: ready in");
   expect(text).toContain("Auto-send when ready");
 });
+
+it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without auto-sending", async () => {
+  const { App } = await import("./App");
+  const { getState, setState } = await import("./lib/store");
+  const abjectsState: State = {
+    ...state,
+    networks: [
+      { ...state.networks[0], id: "abj", name: "Abjects", host: "irc.abjects.net" },
+    ],
+    states: [
+      {
+        networkId: "abj",
+        status: "connected",
+        nick: "me",
+        buffers: [
+          buf("*status", { joined: false }),
+          buf("#beast-chat"),
+          buf("#BEAST-XDCC"),
+        ],
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      const body = url.includes("/xdcc/search")
+        ? {
+            results: [
+              {
+                source: "local",
+                host: "irc.abjects.net",
+                networkId: "abj",
+                channel: "#BEAST-XDCC",
+                bot: "BEAST-X-DELTA",
+                packNumber: 1461,
+                size: "12G",
+                filename: "I.Robot.2004.German.DTS.DL.1080p.BluRay.x264-VECTOR.mkv",
+              },
+            ],
+            warnings: [],
+            totalIndexed: 1,
+          }
+        : url.includes("/messages")
+          ? history
+          : url.includes("/state")
+            ? abjectsState
+            : { basePath: "" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+
+  await click("!get Helper");
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Manual request — #beast-chat");
+  const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
+  expect(cmdInput.value).toBe("!get I.Robot.2004.German.DTS.DL.1080p.BluRay.x264-VECTOR.mkv");
+  // Never sends an automatic XDCC request
+  expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
+
+  // Switching to #beast-chat opens that channel cleanly without sending !get
+  await click("Go to #beast-chat");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(getState().view).toBe("chat");
+  expect(getState().active).toEqual({ networkId: "abj", target: "#beast-chat" });
+});

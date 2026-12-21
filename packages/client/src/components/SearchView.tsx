@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Download, Loader2, RefreshCw, Search, X } from "lucide-react";
-import type { SearchResult } from "@webircchat/shared";
+import { ArrowDown, ArrowUp, Check, Download, Loader2, MessageSquare, RefreshCw, Search, X } from "lucide-react";
+import { findChannelRequestRule, type SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatBytes, parseSizeText } from "../lib/format";
-import { errText, getState, toast, useStore } from "../lib/store";
+import { errText, getState, openChannelRequestHelper, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 type SortKey = "filename" | "size" | "bot" | "packNumber";
@@ -198,10 +198,38 @@ export function SearchView() {
                       <div className="truncate text-xs text-zinc-500">{r.channel}</div>
                     </td>
                     <td className="px-3 py-2 text-right sm:pr-5">
-                      <Btn kind={queued[k] ? "outline" : "primary"} className="!px-2.5 !py-1" disabled={busy === k} onClick={() => void queue(r)}>
-                        {busy === k ? <Loader2 size={14} className="animate-spin" /> : queued[k] ? <Check size={14} /> : <Download size={14} />}
-                        {queued[k] ? "Queued" : "Queue"}
-                      </Btn>
+                      {(() => {
+                        const rule = findChannelRequestRule(r.host, r.channel);
+                        if (rule && !queued[k]) {
+                          return (
+                            <Btn
+                              kind="indigo"
+                              className="!px-2.5 !py-1"
+                              title={`Manual request in ${rule.requestChannel} (${rule.commandPrefix})`}
+                              onClick={() =>
+                                openChannelRequestHelper({
+                                  rule,
+                                  networkId: r.networkId,
+                                  host: r.host,
+                                  channel: r.channel,
+                                  bot: r.bot,
+                                  packNumber: r.packNumber,
+                                  filename: r.filename,
+                                  fallbackQueue: () => queue(r),
+                                })
+                              }
+                            >
+                              <MessageSquare size={14} /> {rule.commandPrefix} Helper
+                            </Btn>
+                          );
+                        }
+                        return (
+                          <Btn kind={queued[k] ? "outline" : "primary"} className="!px-2.5 !py-1" disabled={busy === k} onClick={() => void queue(r)}>
+                            {busy === k ? <Loader2 size={14} className="animate-spin" /> : queued[k] ? <Check size={14} /> : <Download size={14} />}
+                            {queued[k] ? "Queued" : "Queue"}
+                          </Btn>
+                        );
+                      })()}
                     </td>
                   </tr>
                 );

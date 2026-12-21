@@ -1,9 +1,9 @@
 import { memo, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, Download, Loader2 } from "lucide-react";
-import type { Message, Pack } from "@webircchat/shared";
+import { ArrowLeft, ArrowRight, Check, Download, Loader2, MessageSquare } from "lucide-react";
+import { findChannelRequestRule, type Message, type Pack } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatTime, isChannel, nickColor } from "../lib/format";
-import { guard, toast } from "../lib/store";
+import { guard, openChannelRequestHelper, toast, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { cx } from "./ui";
 
@@ -136,7 +136,9 @@ const MAX_CHIPS = 8;
 function PackChips({ m }: { m: Message }) {
   const [done, setDone] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const netHost = useStore((s) => s.networks.find((n) => n.id === m.networkId)?.host);
   const channel = isChannel(m.target) ? m.target : "";
+  const requestRule = findChannelRequestRule(netHost, channel);
   const key = (p: Pack) => `${p.bot}#${p.packNumber}`;
 
   const queue = async (packs: Pack[]) => {
@@ -163,22 +165,49 @@ function PackChips({ m }: { m: Message }) {
           <button
             key={k}
             disabled={!!busy || done[k]}
-            onClick={() => void queue([p])}
-            title={[p.filename, p.size].filter(Boolean).join(" · ") || `Request pack #${p.packNumber} from ${p.bot}`}
+            onClick={() => {
+              if (requestRule) {
+                openChannelRequestHelper({
+                  rule: requestRule,
+                  networkId: m.networkId,
+                  host: netHost ?? "",
+                  channel,
+                  bot: p.bot,
+                  packNumber: p.packNumber,
+                  filename: p.filename,
+                  fallbackQueue: () => queue([p]),
+                });
+              } else {
+                void queue([p]);
+              }
+            }}
+            title={
+              requestRule
+                ? `Manual ${requestRule.commandPrefix} helper for ${requestRule.requestChannel}`
+                : [p.filename, p.size].filter(Boolean).join(" · ") || `Request pack #${p.packNumber} from ${p.bot}`
+            }
             className={cx(
               "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-sans text-xs font-medium transition-colors",
               done[k] ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/25",
             )}
           >
-            {busy === k ? <Loader2 size={12} className="animate-spin" /> : done[k] ? <Check size={12} /> : <Download size={12} />}
-            {done[k] ? "Queued" : "Queue"} #{p.packNumber}
+            {busy === k ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : done[k] ? (
+              <Check size={12} />
+            ) : requestRule ? (
+              <MessageSquare size={12} />
+            ) : (
+              <Download size={12} />
+            )}
+            {done[k] ? "Queued" : requestRule ? `${requestRule.commandPrefix}` : "Queue"} #{p.packNumber}
             {p.bot.toLowerCase() !== m.fromNick.toLowerCase() && <span className="text-zinc-400">· {p.bot}</span>}
             {p.size && <span className="text-zinc-400">· {p.size}</span>}
           </button>
         );
       })}
       {rest > 0 && <span className="text-xs text-zinc-500">+{rest} more</span>}
-      {m.detectedPacks.length > 1 && todo.length > 0 && (
+      {!requestRule && m.detectedPacks.length > 1 && todo.length > 0 && (
         <button
           disabled={!!busy}
           onClick={() => void queue(todo)}
