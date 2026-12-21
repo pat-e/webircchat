@@ -1238,3 +1238,19 @@ it("tracks IRC failures through recovery, acknowledgement, export and history cl
   await post("/api/alerts/purge", { includeActive: true });
   expect(await list()).toEqual([]);
 });
+
+it("tracks announceUnread separately from human chat unread and resets both on read", async () => {
+  const { network, register } = await sessionFixture(true);
+  const { peer, app } = await register();
+  const chanBuf = async () =>
+    (await app.inject("/api/state")).json().states[0].buffers.find((b: { target: string }) => b.target === "#warez");
+  peer.write(
+    ":Me!u@h JOIN #warez\r\n" +
+    ":Bot1!b@h PRIVMSG #warez :#12 1x [1.2G] Show.S01E01.mkv\r\n" +
+    ":Bot2!b@h PRIVMSG #warez :** Bandwidth Usage ** Current: 0.0KB/s\r\n" +
+    ":Alice!a@h PRIVMSG #warez :hello everyone\r\n",
+  );
+  await vi.waitFor(async () => expect(await chanBuf()).toMatchObject({ unread: 3, announceUnread: 2, mentions: 0 }));
+  await app.inject({ method: "POST", url: `/api/networks/${network.id}/read`, payload: { target: "#warez" } });
+  expect(await chanBuf()).toMatchObject({ unread: 0, announceUnread: 0, mentions: 0 });
+});

@@ -20,8 +20,7 @@ export function App() {
   const nickServModal = useStore((s) => s.nickServModal);
   const netStates = useStore((s) => s.netStates);
   const muted = useStore((s) => s.muted);
-  const prefs = useStore((s) => s.prefs);
-  const suppressedUnread = useStore((s) => s.suppressedUnread);
+  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
 
   useEffect(() => {
     void bootstrap();
@@ -34,11 +33,11 @@ export function App() {
     for (const ns of Object.values(netStates))
       for (const b of ns.buffers) {
         if (muted[bufKey(ns.networkId, b.target)]) continue;
-        unread += visibleUnread({ prefs, suppressedUnread }, ns.networkId, b);
+        unread += visibleUnread(hideAnnounces, b);
         mentions += b.mentions;
       }
     document.title = mentions ? `(${mentions}!) webircchat` : unread ? `(${unread}) webircchat` : "webircchat";
-  }, [netStates, muted, prefs, suppressedUnread]);
+  }, [netStates, muted, hideAnnounces]);
 
   if (authRequired)
     return (

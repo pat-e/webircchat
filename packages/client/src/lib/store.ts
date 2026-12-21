@@ -1,18 +1,17 @@
 import { useSyncExternalStore } from "react";
-import {
-  isXdccAnnounce,
-  type Alert,
-  type BufferState,
-  type ChannelListItem,
-  type Message,
-  type NetworkState,
-  type PendingDccOffer,
-  type PublicNetwork,
-  type ServerEvent,
-  type PublicSettings,
-  type Events,
-  type State,
-  type Transfer,
+import type {
+  Alert,
+  BufferState,
+  ChannelListItem,
+  Message,
+  NetworkState,
+  PendingDccOffer,
+  PublicNetwork,
+  ServerEvent,
+  PublicSettings,
+  Events,
+  State,
+  Transfer,
 } from "@webircchat/shared";
 import { api, ApiError, getToken, setToken, setUnauthorizedHandler, wsUrl } from "./api";
 
@@ -58,7 +57,6 @@ export interface AppState {
   active: ActiveBuffer | null;
   hidden: Record<string, true>;
   muted: Record<string, true>;
-  suppressedUnread: Record<string, number>;
   toasts: Toast[];
   sidebarOpen: boolean;
   prefs: Prefs;
@@ -106,7 +104,6 @@ let state: AppState = {
   active: null,
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
   muted: load<Record<string, true>>(MUTED_KEY, {}),
-  suppressedUnread: {},
   toasts: [],
   sidebarOpen: false,
   prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true, networkSort: "alpha", networkOrder: [] }),
@@ -160,13 +157,11 @@ export function setPrefs(p: Partial<Prefs>) {
   });
 }
 export function visibleUnread(
-  s: Pick<AppState, "prefs" | "suppressedUnread">,
-  networkId: string,
-  b: Pick<BufferState, "target" | "unread">,
+  hideAnnounces: boolean,
+  b: Pick<BufferState, "unread" | "announceUnread">,
 ): number {
   if (!b.unread) return 0;
-  const sup = s.prefs.hideAnnounces ? (s.suppressedUnread[bufKey(networkId, b.target)] ?? 0) : 0;
-  return Math.max(0, b.unread - sup);
+  return hideAnnounces ? Math.max(0, b.unread - (b.announceUnread ?? 0)) : b.unread;
 }
 
 const pendingMarkReads = new Map<string, { networkId: string; target: string; timer: ReturnType<typeof setTimeout> }>();
@@ -208,17 +203,10 @@ export function openBuffer(networkId: string, target: string) {
       shouldMark = true;
       netStates = {
         ...s.netStates,
-        [networkId]: upsertBuffer(ns, networkId, { ...existing, unread: 0, mentions: 0 }),
+        [networkId]: upsertBuffer(ns, networkId, { ...existing, unread: 0, announceUnread: 0, mentions: 0 }),
       };
     }
-    const suppressedUnread = s.suppressedUnread[key]
-      ? (() => {
-          const next = { ...s.suppressedUnread };
-          delete next[key];
-          return next;
-        })()
-      : s.suppressedUnread;
-    return { view: "chat", active: { networkId, target }, sidebarOpen: false, hidden, netStates, suppressedUnread };
+    return { view: "chat", active: { networkId, target }, sidebarOpen: false, hidden, netStates };
   });
   if (shouldMark) markRead(networkId, target);
 }
@@ -275,7 +263,6 @@ export function handleEvent(ev: ServerEvent) {
       const { networkId, ...rawBuf } = ev.data;
       let needsMarkRead = false;
       setState((s) => {
-        const key = bufKey(networkId, rawBuf.target);
         const before = s.netStates[networkId]?.buffers.find((b) => b.target.toLowerCase() === rawBuf.target.toLowerCase());
         const isVisibleActive =
           s.view === "chat" &&
@@ -285,15 +272,10 @@ export function handleEvent(ev: ServerEvent) {
           (typeof document === "undefined" || document.visibilityState === "visible");
         let buf = rawBuf;
         if (isVisibleActive && (rawBuf.unread > 0 || rawBuf.mentions > 0)) {
-          buf = { ...rawBuf, unread: 0, mentions: 0 };
+          buf = { ...rawBuf, unread: 0, announceUnread: 0, mentions: 0 };
           needsMarkRead = true;
         }
         const patch: Partial<AppState> = { netStates: { ...s.netStates, [networkId]: upsertBuffer(s.netStates[networkId], networkId, buf) } };
-        if ((buf.unread === 0 || isVisibleActive) && s.suppressedUnread[key]) {
-          const next = { ...s.suppressedUnread };
-          delete next[key];
-          patch.suppressedUnread = next;
-        }
         const prompt = s.nickServPrompt;
         if (buf.joined && prompt?.networkId === networkId && prompt.channel?.toLowerCase() === buf.target.toLowerCase())
           patch.nickServPrompt = null;
@@ -337,12 +319,6 @@ export function handleEvent(ev: ServerEvent) {
         if (list.length && list[list.length - 1].id >= m.id) return {};
         const next = list.length >= MAX_MESSAGES ? [...list.slice(list.length - MAX_MESSAGES + 1), m] : [...list, m];
         const patch: Partial<AppState> = { messages: { ...s.messages, [key]: next } };
-        if (s.prefs.hideAnnounces && /^[#&+!]/.test(m.target) && !m.isMention && isXdccAnnounce(m)) {
-          const own = s.netStates[m.networkId]?.nick;
-          if (!own || m.fromNick.toLowerCase() !== own.toLowerCase()) {
-            patch.suppressedUnread = { ...s.suppressedUnread, [key]: (s.suppressedUnread[key] ?? 0) + 1 };
-          }
-        }
         if (s.hidden[key]) {
           const hidden = { ...s.hidden };
           delete hidden[key];

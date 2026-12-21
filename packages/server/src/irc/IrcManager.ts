@@ -1,6 +1,7 @@
 import type { AlertManager } from "../alerts";
 import {
   STATUS,
+  isXdccAnnounce,
   parsePackAnnouncements,
   type Message,
   type NetworkState,
@@ -67,6 +68,7 @@ export class IrcManager {
         users: [],
         mentions: 0,
         unread: 0,
+        announceUnread: 0,
       };
       s.buffers.push(b);
     }
@@ -77,7 +79,7 @@ export class IrcManager {
   }
   read(id: string, target: string) {
     const b = this.buffer(id, target);
-    b.unread = b.mentions = 0;
+    b.unread = b.announceUnread = b.mentions = 0;
     this.publish(id, b);
   }
   ready(id: string, target: string) {
@@ -107,10 +109,16 @@ export class IrcManager {
       incoming &&
       ((target !== STATUS && !channel(target)) ||
         text.toLowerCase().includes(s.nick.toLowerCase()));
-    if (incoming) b.unread++;
-    if (isMention) b.mentions++;
     const detectedPacks =
       channel(target) && incoming ? parsePackAnnouncements(text, fromNick) : [];
+    const announce =
+      channel(target) &&
+      incoming &&
+      !isMention &&
+      isXdccAnnounce({ type, text, detectedPacks });
+    if (incoming) b.unread++;
+    if (announce) b.announceUnread = (b.announceUnread ?? 0) + 1;
+    if (isMention) b.mentions++;
     const saved = this.db.message({
       networkId,
       target: b.target,

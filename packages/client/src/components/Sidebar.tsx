@@ -309,8 +309,7 @@ function NetworkTree({
   const view = useStore((s) => s.view);
   const hidden = useStore((s) => s.hidden);
   const muted = useStore((s) => s.muted);
-  const prefs = useStore((s) => s.prefs);
-  const suppressedUnread = useStore((s) => s.suppressedUnread);
+  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
   const transfers = useStore((s) => s.transfers);
   const offers = useStore((s) => s.offers);
   const [collapsed, setCollapsed] = useState(false);
@@ -355,15 +354,15 @@ function NetworkTree({
     };
   }, [ns, connected, hidden, muted, n.id, botNicks]);
 
-  const unreadOf = (b: BufferState) => visibleUnread({ prefs, suppressedUnread }, n.id, b);
+  const unreadOf = (b: BufferState) => visibleUnread(hideAnnounces, b);
 
   const totals = useMemo(
     () =>
       (ns?.buffers ?? []).reduce(
-        (a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + visibleUnread({ prefs, suppressedUnread }, n.id, b), m: a.m + b.mentions }),
+        (a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + visibleUnread(hideAnnounces, b), m: a.m + b.mentions }),
         { u: 0, m: 0 },
       ),
-    [ns, muted, prefs, suppressedUnread, n.id],
+    [ns, muted, hideAnnounces, n.id],
   );
 
   const join = async () => {

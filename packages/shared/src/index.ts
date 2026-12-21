@@ -91,6 +91,7 @@ export interface BufferState {
   topic: string;
   users: User[];
   unread: number;
+  announceUnread?: number;
   mentions: number;
   joined: boolean;
 }
