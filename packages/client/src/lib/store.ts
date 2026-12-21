@@ -69,6 +69,7 @@ export interface AppState {
   sidebarOpen: boolean;
   prefs: Prefs;
   focusRequest: ActiveBuffer | null;
+  firstRunOpen: boolean;
   channelList: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] } | null;
   channelListCache: Record<string, ChannelListItem[]>;
 }
@@ -189,6 +190,7 @@ let state: AppState = {
     networkOrder: [],
   }),
   focusRequest: null,
+  firstRunOpen: false,
   channelList: null,
   channelListCache: {},
 };
@@ -820,6 +822,57 @@ export function openNickServ(networkId: string) {
     nickServModal: prompt?.networkId === networkId ? prompt : { networkId },
     sidebarOpen: false,
   });
+}
+
+export function openFirstRun() {
+  setState({ firstRunOpen: true, sidebarOpen: false });
+}
+export function closeFirstRun() {
+  setState({ firstRunOpen: false });
+}
+export async function resetAll(): Promise<boolean> {
+  try {
+    await api.resetServer();
+    try {
+      localStorage.removeItem(PREFS_KEY);
+      localStorage.removeItem(MUTED_KEY);
+      localStorage.removeItem(KEEP_UNREAD_KEY);
+      localStorage.removeItem(HIDDEN_KEY);
+    } catch {
+      /* ignore */
+    }
+    setState({
+      view: "chat",
+      active: null,
+      messages: {},
+      history: {},
+      hidden: {},
+      muted: {},
+      keepUnread: {},
+      channelList: null,
+      channelListCache: {},
+      nickServModal: null,
+      nickServPrompt: null,
+      firstRunOpen: true,
+      prefs: {
+        monospace: DEFAULT_UI_PREFS.monospace,
+        showEvents: DEFAULT_UI_PREFS.showEvents,
+        hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+        streamerMode: DEFAULT_UI_PREFS.streamerMode,
+        onboardingDismissed: false,
+        userListOpen: DEFAULT_UI_PREFS.userListOpen,
+        networkSort: DEFAULT_UI_PREFS.networkSort,
+        networkOrder: [],
+      },
+    });
+    const fresh = await api.state();
+    applyState(fresh);
+    toast("success", "Reset complete — welcome back!");
+    return true;
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
+    return false;
+  }
 }
 
 export function openChannelList(networkId: string) {

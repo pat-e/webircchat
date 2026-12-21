@@ -282,6 +282,15 @@ export function api(
       return next;
     },
   });
+  app.post("/reset", async () => {
+    q.reset();
+    irc.reset();
+    alerts.purge({ includeActive: true });
+    db.reset();
+    uiPrefs.reset();
+    push("init_state", state());
+    return { ok: true };
+  });
   app.get("/downloads/:id/file", async (r, reply) => {
     const t = q.get(id(r));
     if (t.status !== "completed" || !t.localPath)

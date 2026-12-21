@@ -1496,3 +1496,25 @@ it("reports internal, external, and reverse-proxy authentication status via /api
   expect(cfgRes.statusCode).toBe(200);
   expect(cfgRes.json()).toMatchObject({ authEnabled: true, authUsernameEnabled: true });
 });
+
+it("factory resets networks, alerts, ui.yml, and session.yml via POST /api/reset", async () => {
+  const { file, register } = await sessionFixture(true);
+  const { app } = await register();
+  const dir = path.dirname(file);
+  await app.inject({ method: "PATCH", url: "/api/ui-prefs", payload: { onboardingDismissed: true, hideAnnounces: true } });
+  await app.inject({ method: "PATCH", url: "/api/settings", payload: { defaultNick: "pat" } });
+  expect((await app.inject("/api/state")).json().networks).toHaveLength(1);
+  expect(await fs.stat(path.join(dir, "ui.yml"))).toBeTruthy();
+
+  const res = await app.inject({ method: "POST", url: "/api/reset" });
+  expect(res.statusCode).toBe(200);
+  const after = (await app.inject("/api/state")).json();
+  expect(after.networks).toEqual([]);
+  expect(after.alerts).toEqual([]);
+  expect(after.transfers).toEqual([]);
+  expect(after.settings.defaultNick).toBe("");
+  expect(after.uiPrefs.onboardingDismissed).toBe(false);
+  expect(after.uiPrefsInitialized).toBe(false);
+  await expect(fs.stat(path.join(dir, "ui.yml"))).rejects.toThrow();
+  await expect(fs.stat(path.join(dir, "session.yml"))).rejects.toThrow();
+});

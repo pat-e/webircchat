@@ -234,4 +234,5 @@ export const api = {
   settings: () => request<PublicSettings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
   saveUiPrefs: (p: Partial<UiPrefs>) => request<UiPrefs>("PATCH", "/ui-prefs", p),
+  resetServer: () => request<{ ok: true }>("POST", "/reset"),
 };

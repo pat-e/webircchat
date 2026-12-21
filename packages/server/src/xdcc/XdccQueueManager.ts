@@ -1,3 +1,5 @@
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { AlertManager } from "../alerts";
 import { randomUUID } from "node:crypto";
 import {
@@ -49,6 +51,27 @@ export class XdccQueueManager {
       for (const t of this.items)
         if (busy(t)) this.update(t, { status: "queued", speedBps: 0 });
     this.timer = setInterval(() => this.tick(), 1000);
+  }
+  reset() {
+    if (this.saveTimer) {
+      clearImmediate(this.saveTimer);
+      this.saveTimer = undefined;
+    }
+    for (const ac of this.running.values()) ac.abort();
+    this.running.clear();
+    this.offers.clear();
+    this.accepted.clear();
+    this.retryAt.clear();
+    this.forceSsl.clear();
+    this.sslFallback.clear();
+    this.items = [];
+    if (this.configDir) {
+      try {
+        rmSync(join(this.configDir, "downloads-queue.yml"), { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
   }
   private restore(configDir: string) {
     const entries = loadQueue(configDir);

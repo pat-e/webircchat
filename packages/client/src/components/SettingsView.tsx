@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, User } from "lucide-react";
+import { AlertTriangle, FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
 import type { PublicSettings, Settings } from "@webircchat/shared";
 import { api, BASE_PATH, type ServerConfig } from "../lib/api";
-import { errText, setPrefs, setState, toast, useStore } from "../lib/store";
-import { Btn, Card, Check, cx, Field, inputCls, PageHeader } from "./ui";
+import { errText, openFirstRun, resetAll, setPrefs, setState, toast, useStore } from "../lib/store";
+import { Btn, Card, Check, cx, Field, inputCls, Modal, PageHeader } from "./ui";
 
 interface Draft {
   maxConcurrentDownloads: string;
@@ -57,6 +57,8 @@ export function SettingsView() {
   const [draft, setDraft] = useState<Draft | null>(settings ? toDraft(settings) : null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
 
   useEffect(() => {
@@ -129,7 +131,16 @@ export function SettingsView() {
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
-          <Card title="Default IRC identity" icon={<User size={16} className="text-emerald-400" />} className="lg:col-span-2">
+          <Card
+            title="Default IRC identity"
+            icon={<User size={16} className="text-emerald-400" />}
+            actions={
+              <Btn kind="ghost" className="!px-2.5 !py-1 text-xs" onClick={openFirstRun}>
+                <Sparkles size={13} className="text-indigo-400" /> First-start setup guide
+              </Btn>
+            }
+            className="lg:col-span-2"
+          >
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Default nick" hint="Used for new networks & irc:// links (random if blank)">
                 <input className={inputCls} value={draft.defaultNick} onChange={(e) => set("defaultNick", e.target.value)} placeholder="e.g. pat" autoCapitalize="off" />
@@ -287,6 +298,14 @@ export function SettingsView() {
               )}
             </dl>
             <p className="mt-3 text-xs text-zinc-500">These are set with environment variables on the server and are read-only here.</p>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
+              <div className="text-xs text-zinc-400">
+                Need a clean slate? Reset all networks, history &amp; preferences and re-run setup.
+              </div>
+              <Btn kind="dangerGhost" className="!px-2.5 !py-1 text-xs" onClick={() => setConfirmReset(true)}>
+                <Trash2 size={13} /> Factory reset…
+              </Btn>
+            </div>
           </Card>
 
           <div className="flex items-center justify-end gap-2 pt-1 lg:col-span-2">
@@ -307,6 +326,45 @@ export function SettingsView() {
           </div>
         </div>
       </div>
+      {confirmReset && (
+        <Modal
+          title="Factory reset webircchat?"
+          onClose={() => !resetting && setConfirmReset(false)}
+          dismissable={!resetting}
+          footer={
+            <>
+              <Btn kind="outline" autoFocus disabled={resetting} onClick={() => setConfirmReset(false)}>
+                Cancel
+              </Btn>
+              <Btn
+                kind="danger"
+                disabled={resetting}
+                onClick={async () => {
+                  setResetting(true);
+                  const ok = await resetAll();
+                  setResetting(false);
+                  if (ok) setConfirmReset(false);
+                }}
+              >
+                {resetting ? "Resetting…" : "Yes, reset everything"}
+              </Btn>
+            </>
+          }
+        >
+          <div className="flex items-start gap-3 text-sm text-zinc-300">
+            <AlertTriangle size={20} className="mt-0.5 shrink-0 text-red-400" />
+            <div className="space-y-2">
+              <p>
+                This deletes all saved <strong>networks, chat history, alerts, pending download queue, and preferences</strong>{" "}
+                in <code className="text-zinc-200">/config</code>, then launches the first-start setup guide.
+              </p>
+              <p className="text-xs text-zinc-400">
+                Your completed downloads on disk and custom <code>presets.yml</code> are kept untouched.
+              </p>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

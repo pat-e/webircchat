@@ -1,3 +1,5 @@
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import type { AlertManager } from "../alerts";
 import {
   STATUS,
@@ -303,6 +305,38 @@ export class IrcManager {
     this.closing = true;
     for (const id of [...this.clients.keys(), ...this.reconnects.keys()])
       this.disconnect(id);
+  }
+  reset() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    for (const timer of this.reconnects.values()) clearTimeout(timer);
+    this.reconnects.clear();
+    this.recentDisconnects.clear();
+    for (const timer of this.pruneTimers.values()) clearTimeout(timer);
+    this.pruneTimers.clear();
+    for (const p of this.pendingAutoJoins.values()) if (p.timer) clearTimeout(p.timer);
+    this.pendingAutoJoins.clear();
+    for (const [id, c] of this.clients) {
+      if (c.connection) {
+        c.connection.auto_reconnect = false;
+        c.connection.requested_disconnect = true;
+      }
+      try {
+        c.quit("Reset");
+      } catch {
+        /* ignore */
+      }
+      this.clients.delete(id);
+    }
+    this.userlists.clear();
+    this.debugOverlay.clear();
+    this.states.clear();
+    this.session.clear();
+    try {
+      rmSync(join(this.configDir, "session.yml"), { force: true });
+    } catch {
+      /* ignore */
+    }
   }
   connect(id: string) {
     if (this.clients.has(id)) return;

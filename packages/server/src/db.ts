@@ -289,4 +289,20 @@ export class DB {
         .run(networkId, bot);
     }
   }
+  reset() {
+    this.sql.transaction(() => {
+      this.sql.exec(`
+        DELETE FROM alerts;
+        DELETE FROM messages;
+        DELETE FROM channel_packs;
+        DELETE FROM xdcc_transfers;
+        DELETE FROM networks;
+        DELETE FROM settings;
+      `);
+      this.settings = settingsSchema.parse({ defaultUsername: randomWirc() });
+      this.sql
+        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+        .run("defaultUsername", JSON.stringify(this.settings.defaultUsername));
+    })();
+  }
 }

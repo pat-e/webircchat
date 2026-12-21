@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
@@ -123,5 +123,15 @@ export class UiPrefsStore {
     const tmp = join(this.configDir, ".ui.yml.tmp");
     writeFileSync(tmp, header + stringify(this.data, { singleQuote: false }));
     renameSync(tmp, this.path);
+  }
+
+  reset() {
+    this.data = { ...DEFAULT_UI_PREFS, networkOrder: [], muted: {}, keepUnread: [], hidden: [] };
+    this.initialized = false;
+    try {
+      rmSync(this.path, { force: true });
+    } catch {
+      /* ignore */
+    }
   }
 }

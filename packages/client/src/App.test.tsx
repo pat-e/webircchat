@@ -520,16 +520,21 @@ it("shows Username and Password inputs when server requires AUTH_USERNAME", asyn
 it("shows optional First-run identity setup on a fresh instance and allows saving or skipping", async () => {
   const { App } = await import("./App");
   const { setPrefs, setState } = await import("./lib/store");
-  const freshState = { ...state, networks: [], states: [] };
+  const freshState = {
+    ...state,
+    networks: [],
+    states: [],
+    settings: { ...state.settings, defaultNick: "", defaultUsername: "wirc1234", defaultNickServEmail: "" },
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
-      const body = url.includes("/state") ? freshState : url.includes("/settings") ? { ...state.settings, defaultNick: "alex" } : { basePath: "" };
+      const body = url.includes("/state") ? freshState : url.includes("/settings") ? { ...freshState.settings, defaultNick: "alex" } : { basePath: "" };
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
-  setState({ ready: false, networks: [], netStates: {}, channelList: null });
+  setState({ ready: false, networks: [], netStates: {}, channelList: null, firstRunOpen: false });
   setPrefs({ onboardingDismissed: false });
   root = createRoot(host);
   await act(async () => root.render(<App />));
@@ -548,5 +553,29 @@ it("shows optional First-run identity setup on a fresh instance and allows savin
     defaultAltNick: "alex_",
     defaultUsername: "alex",
   });
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("opens the First-start setup guide and Factory reset confirmation from Settings", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "settings", firstRunOpen: false, channelList: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  await click("First-start setup guide");
+  const setupDialog = host.querySelector('[role="dialog"]')!;
+  expect(setupDialog.textContent).toContain("Welcome to webircchat — Quick setup");
+  const setupCancel = [...setupDialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel")!;
+  await act(async () => setupCancel.click());
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+  await click("Factory reset…");
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Factory reset webircchat?");
+  const cancelBtn = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel")!;
+  expect(document.activeElement).toBe(cancelBtn);
+  await act(async () => cancelBtn.click());
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 });

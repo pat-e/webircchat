@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldAlert, Sparkles } from "lucide-react";
 import { api } from "../lib/api";
-import { errText, setPrefs, setState, toast, useStore } from "../lib/store";
+import { closeFirstRun, errText, setPrefs, setState, toast, useStore } from "../lib/store";
 import { Btn, Field, inputCls, Modal } from "./ui";
 
 export function FirstRunModal() {
@@ -9,21 +9,35 @@ export function FirstRunModal() {
   const networks = useStore((s) => s.networks);
   const settings = useStore((s) => s.settings);
   const dismissed = useStore((s) => s.prefs.onboardingDismissed);
+  const manualOpen = useStore((s) => s.firstRunOpen);
+  const autoOpen = ready && !!settings && !dismissed && networks.length === 0 && !settings.defaultNick.trim();
+  const visible = (manualOpen && !!settings) || autoOpen;
+
   const [nick, setNick] = useState("");
   const [altNick, setAltNick] = useState("");
   const [username, setUsername] = useState("");
-  const [realname, setRealname] = useState(settings?.defaultRealname && settings.defaultRealname !== "WebIRC" ? settings.defaultRealname : "");
-  const [email, setEmail] = useState(settings?.defaultNickServEmail ?? "");
+  const [realname, setRealname] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  if (!ready || !settings || dismissed || networks.length > 0 || settings.defaultNick.trim()) {
-    return null;
-  }
+  useEffect(() => {
+    if (!visible || !settings) return;
+    setNick(settings.defaultNick ?? "");
+    setAltNick(settings.defaultAltNick ?? "");
+    setUsername(/^wirc\d{4}$/.test(settings.defaultUsername) ? "" : (settings.defaultUsername ?? ""));
+    setRealname(settings.defaultRealname && settings.defaultRealname !== "WebIRC" ? settings.defaultRealname : "");
+    setEmail(settings.defaultNickServEmail ?? "");
+    setPassword("");
+    setErr("");
+  }, [visible, settings]);
+
+  if (!visible || !settings) return null;
 
   const skip = () => {
-    setPrefs({ onboardingDismissed: true });
+    closeFirstRun();
+    if (!dismissed) setPrefs({ onboardingDismissed: true });
   };
 
   const save = async () => {
@@ -49,7 +63,8 @@ export function FirstRunModal() {
         const updated = await api.saveSettings(patch);
         setState({ settings: updated });
       }
-      setPrefs({ onboardingDismissed: true });
+      closeFirstRun();
+      if (!dismissed) setPrefs({ onboardingDismissed: true });
       toast("success", cleanNick ? `Default identity saved as ${cleanNick}` : "Setup complete");
     } catch (e) {
       setErr(errText(e));
@@ -68,7 +83,7 @@ export function FirstRunModal() {
         <>
           {err && <span className="mr-auto text-sm text-red-400">{err}</span>}
           <Btn kind="ghost" disabled={busy} onClick={skip}>
-            Skip for now
+            {manualOpen && !autoOpen ? "Cancel" : "Skip for now"}
           </Btn>
           <Btn kind="primary" disabled={busy} onClick={() => void save()}>
             {busy ? "Saving…" : nick.trim() || email.trim() || password ? "Save & continue" : "Continue"}
@@ -155,7 +170,7 @@ export function FirstRunModal() {
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Optional"
+                  placeholder={settings.hasDefaultNickServPassword ? "•••••••• (saved — type to replace)" : "Optional"}
                 />
               </Field>
             </div>
