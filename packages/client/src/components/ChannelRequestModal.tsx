@@ -25,8 +25,8 @@ export function ChannelRequestModal() {
   useEffect(() => {
     setCopied(false);
     setBusy(false);
-    setUseSsl(Boolean(helper?.rule.sslCommandPrefix && settings?.preferSslDcc));
-  }, [helper, settings?.preferSslDcc]);
+    setUseSsl(false);
+  }, [helper]);
 
   if (!helper) return null;
 
@@ -167,6 +167,7 @@ export function ChannelRequestModal() {
                 </button>
                 <button
                   type="button"
+                  title="Encrypted TLS transfer (active bots only — passive |P| bots require plain !get)"
                   onClick={() => {
                     setUseSsl(true);
                     setCopied(false);

@@ -935,11 +935,9 @@ it("opens the manual !get/!sget helper modal for Secure #packs packs in #lounge"
   const dialog = host.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Manual request — #lounge");
   const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
-  // Defaults to !sget when Prefer encrypted transfers (XDCC SSEND) is enabled
-  expect(cmdInput.value).toBe("!sget Example.Movie.2026.1080p.mkv");
-  // Can switch back to plain !get cleanly
-  await click("!get");
   expect(cmdInput.value).toBe("!get Example.Movie.2026.1080p.mkv");
+  await click("!sget (TLS)");
+  expect(cmdInput.value).toBe("!sget Example.Movie.2026.1080p.mkv");
   expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
 
   await click("Go to #lounge");
