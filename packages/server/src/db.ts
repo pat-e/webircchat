@@ -2,11 +2,13 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { nickServCredential } from "@webircchat/shared";
 import type {
   Network,
   Transfer,
   Message,
   Settings,
+  PublicSettings,
   SearchResult,
 } from "@webircchat/shared";
 import { config, networkSchema, randomWirc, settingsSchema } from "./config";
@@ -16,6 +18,15 @@ function decode<T>(row: any): T {
   for (const k of json) if (k in row) row[k] = JSON.parse(row[k]);
   for (const k of bool) if (k in row) row[k] = !!row[k];
   return row;
+}
+export function redactSettings({ defaultNickServPassword, ...safe }: Settings): PublicSettings {
+  return { ...safe, hasDefaultNickServPassword: Boolean(defaultNickServPassword) };
+}
+export function maskNickServCommand(text: string) {
+  const match = nickServCredential.exec(text);
+  if (!match) return text;
+  const email = /^register$/i.test(match[1]) && /^\S+\s+(\S+@\S+)$/.exec(text.slice(match[0].length))?.[1];
+  return `${match[1]} ********${email ? " " + email : ""}`;
 }
 export class DB {
   sql: Database.Database;
@@ -37,7 +48,12 @@ export class DB {
         JSON.parse(r.value),
       ]),
     );
-    this.settings = settingsSchema.parse(saved);
+    this.settings = settingsSchema.parse({ ...saved, debugShowPasswords: false });
+    if (saved.debugShowPasswords) {
+      this.sql
+        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+        .run("debugShowPasswords", "false");
+    }
     if (!this.settings.defaultUsername) {
       this.settings.defaultUsername = randomWirc();
       this.sql
@@ -46,7 +62,9 @@ export class DB {
     }
   }
   updateSettings(input: unknown) {
-    const s = settingsSchema.parse({ ...this.settings, ...(input as object) });
+    const { hasDefaultNickServPassword, defaultNickServPassword = this.settings.defaultNickServPassword, ...patch } =
+      input as Partial<Settings & PublicSettings>;
+    const s = settingsSchema.parse({ ...this.settings, ...patch, defaultNickServPassword });
     this.sql.transaction(() => {
       for (const [k, v] of Object.entries(s))
         this.sql
@@ -126,7 +144,13 @@ export class DB {
         "SELECT * FROM messages WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?",
       )
       .all(id, target, before, limit)
-      .map(decode<Message>)
+      .map((row) => {
+        const m = decode<Message>(row);
+        // Older versions persisted outgoing NickServ commands in plain text.
+        if (m.target.toLowerCase() === "nickserv" && m.fromNick.toLowerCase() !== "nickserv")
+          m.text = maskNickServCommand(m.text);
+        return m;
+      })
       .reverse();
   }
   message(m: Omit<Message, "id">) {

@@ -7,7 +7,7 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import { z } from "zod";
 import type { Push, State } from "@webircchat/shared";
 import { config, atom, line } from "./config";
-import { DB } from "./db";
+import { DB, redactSettings } from "./db";
 import { seedPresets } from "./presets";
 import { IrcManager } from "./irc/IrcManager";
 import { XdccQueueManager } from "./xdcc/XdccQueueManager";
@@ -38,7 +38,7 @@ export async function buildServer(
     networks: db.networks().map(redact),
     states: db.networks().map((n) => irc.state(n.id)),
     transfers: q.items,
-    settings: db.settings,
+    settings: redactSettings(db.settings),
     offers: [...q.offers.values()],
   });
   app.addHook("onClose", async () => {

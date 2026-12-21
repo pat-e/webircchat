@@ -20,6 +20,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `GET /networks/:id/buffers` | List all runtime buffers (including `*status` and PMs). |
 | `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). |
 | `POST /networks/:id/send` | Send chat text or a slash command (`{ target, text }`). |
+| `POST /networks/:id/nickserv` | Run NickServ `register`, `identify`, or `verify` (supports using saved default password, updating Perform commands, and saving defaults). |
 | `POST /networks/:id/read` | Mark a buffer as read (`{ target }`). |
 | `GET /xdcc/transfers` | List all queued, active, and historical transfers. |
 | `POST /xdcc/transfers` | Enqueue a pack (`{ networkId, channel?, bot, packNumber }`). |
@@ -51,6 +52,8 @@ Connect to `${BASE_PATH}/ws` (with `?token=<password>` if `AUTH_PASSWORD` is ena
 - `channel_list` — `/list` browser payload (`{ networkId, status: "loading" | "done", channels }`)
 - `users_update` — channel user list update
 - `message` — new incoming or outgoing message
+- `messages_masked` — ephemeral debug password overlay scrubbed back to `********`
+- `nickserv_prompt` — server returned `477` (registered nick required to join channel)
 - `cleared` — buffer history cleared
 - `transfer_update` / `transfer_removed` — XDCC transfer progress/status change or removal
 - `pending_offer` / `offer_removed` — unsolicited DCC offer awaiting decision

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { PublicNetwork, Settings } from "@webircchat/shared";
+import type { PublicNetwork, PublicSettings } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { getState, setState } from "../lib/store";
 import { NetworkModal } from "./NetworkModal";
@@ -31,7 +31,7 @@ beforeEach(() => {
   close.mockClear();
   setState({
     networks: [existing],
-    settings: { defaultNick: "testnick", defaultAltNick: "alt", defaultUsername: "user", defaultRealname: "Test User" } as Settings,
+    settings: { defaultNick: "testnick", defaultAltNick: "alt", defaultUsername: "user", defaultRealname: "Test User", defaultNickServEmail: "", hasDefaultNickServPassword: false } as PublicSettings,
   });
   vi.spyOn(api, "presets").mockResolvedValue({ presets, includeBuiltIn: true, configPath: "" });
   vi.spyOn(api, "createNetwork").mockResolvedValue(existing);

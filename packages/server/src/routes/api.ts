@@ -5,11 +5,12 @@ import { z } from "zod";
 import {
   parseSmartPaste,
   type Network,
+  type NickServRequest,
   type Push,
   type State,
 } from "@webircchat/shared";
 import { atom, config, line } from "../config";
-import type { DB } from "../db";
+import { redactSettings, type DB } from "../db";
 import { loadPresets } from "../presets";
 import type { IrcManager } from "../irc/IrcManager";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
@@ -103,11 +104,43 @@ export function api(
         limit: z.coerce.number().int().min(1).max(500).optional(),
       })
       .parse(r.query);
-    return db.history(id(r), p.target, p.before, p.limit);
+    return irc.applyDebugOverlay(db.history(id(r), p.target, p.before, p.limit));
   });
   app.post("/networks/:id/send", async (r) => {
     const p = z.object({ target: atom, text: line }).parse(r.body);
     irc.send(id(r), p.target, p.text);
+    return { ok: true };
+  });
+  app.post("/networks/:id/nickserv", async (r) => {
+    const key = id(r);
+    const p: NickServRequest = z.object({
+      action: z.enum(["register", "identify", "verify"]),
+      password: line.optional(),
+      useDefaultPassword: z.boolean().optional(),
+      email: line.optional(),
+      code: line.optional(),
+      rawCommand: line.optional(),
+      savePerform: z.boolean().optional(),
+      saveAsDefault: z.boolean().optional(),
+    }).parse(r.body);
+    const email = p.email?.trim();
+    const explicitPassword = p.password?.trim();
+    const password = explicitPassword || (p.useDefaultPassword ? db.settings.defaultNickServPassword : "");
+    irc.nickServ(key, p, password);
+    if (p.action !== "verify" && p.savePerform !== false) {
+      const performCommands = db.network(key).performCommands.filter(
+        (cmd) => !/^\/?msg\s+nickserv\s+identify\b/i.test(cmd.trimStart()),
+      );
+      performCommands.push(`/msg NickServ IDENTIFY ${password}`);
+      db.saveNetwork({ performCommands }, key);
+    }
+    if (p.saveAsDefault && (email || explicitPassword)) {
+      const settings = db.updateSettings({
+        ...(email && { defaultNickServEmail: email }),
+        ...(explicitPassword && { defaultNickServPassword: explicitPassword }),
+      });
+      push("settings_update", redactSettings(settings));
+    }
     return { ok: true };
   });
   app.post("/networks/:id/read", async (r) => {
@@ -167,12 +200,13 @@ export function api(
       .parse(r.query);
     return search.search(p.q);
   });
-  app.get("/settings", async () => db.settings);
+  app.get("/settings", async () => redactSettings(db.settings));
   app.route({
     method: ["PUT", "PATCH"],
     url: "/settings",
     handler: async (r) => {
-      const s = db.updateSettings(r.body);
+      const s = redactSettings(db.updateSettings(r.body));
+      if (!s.debugShowPasswords) irc.scrubDebugOverlay();
       push("settings_update", s);
       q.tick();
       return s;

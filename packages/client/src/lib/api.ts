@@ -1,6 +1,8 @@
 import type {
   Message,
   NetworkState,
+  NickServRequest,
+  PublicSettings,
   NetworkPreset,
   PendingDccOffer,
   PublicNetwork,
@@ -188,6 +190,7 @@ export const api = {
     return request<Message[]>("GET", `/networks/${enc(id)}/messages?${q}`);
   },
   send: (id: string, target: string, text: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/send`, { target, text }),
+  nickServ: (id: string, input: NickServRequest) => request<{ ok: true }>("POST", `/networks/${enc(id)}/nickserv`, input),
   read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
   enqueue: (networkId: string, channel: string, bot: string, packNumber: number) =>
     request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber }),
@@ -208,6 +211,6 @@ export const api = {
   },
   search: (q: string, source: string, signal?: AbortSignal) =>
     request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
-  settings: () => request<Settings>("GET", "/settings"),
-  saveSettings: (s: Partial<Settings>) => request<Settings>("PATCH", "/settings", s),
+  settings: () => request<PublicSettings>("GET", "/settings"),
+  saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
 };

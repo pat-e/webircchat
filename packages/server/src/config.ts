@@ -46,6 +46,9 @@ export const settingsSchema = z
     defaultAltNick: optionalAtom.default(""),
     defaultUsername: optionalAtom.default(""),
     defaultRealname: line.default("WebIRC"),
+    defaultNickServEmail: line.default(""),
+    defaultNickServPassword: line.default(""),
+    debugShowPasswords: z.boolean().default(false),
   })
   .strict()
   .refine((s) => s.passivePortMax >= s.passivePortMin);

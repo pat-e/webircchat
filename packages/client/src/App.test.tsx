@@ -37,7 +37,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90 },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -130,4 +130,78 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
     await flush();
     expect(text()).toContain(expected);
   }
+});
+
+const click = async (label: string) => {
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+  await act(async () => button.click());
+};
+const typeValue = (input: HTMLInputElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const lastPayload = (path: string) => {
+  const call = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(path)).at(-1);
+  return JSON.parse(String(call?.[1]?.body));
+};
+
+it("opens the helper for a blocked join, uses saved credentials and shows replies live", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "chat" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  act(() => handleEvent({ type: "nickserv_prompt", data: { networkId: "n1", channel: "#locked", reason: "Registered nick required" } }));
+  expect(host.textContent).toContain("Registered nick required");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await click("Open NickServ Helper");
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Connected as me");
+  expect(dialog.querySelector('input[type="password"]')).toBeNull();
+  expect(dialog.querySelector<HTMLInputElement>('input[type="email"]')!.value).toBe("me@example.com");
+  await click("Send Register");
+  expect(lastPayload("/nickserv")).toEqual({
+    action: "register", useDefaultPassword: true, email: "me@example.com", savePerform: true, saveAsDefault: false,
+  });
+  act(() => handleEvent({ type: "message", data: msg(4, { target: "nickserv", fromNick: "NickServ", text: "Check your email" }) }));
+  expect(dialog.querySelector('[role="log"]')?.textContent).toContain("Check your email");
+  await click("Verify");
+  typeValue(dialog.querySelector("input")!, "/msg NickServ VERIFY REGISTER me 1234");
+  await click("Send Verification");
+  expect(lastPayload("/nickserv")).toEqual({ action: "verify", rawCommand: "/msg NickServ VERIFY REGISTER me 1234" });
+  await click("Retry /join #locked");
+  expect(lastPayload("/send")).toEqual({ target: "*status", text: "/join #locked" });
+  act(() => handleEvent({ type: "channel_update", data: { ...buf("#locked"), networkId: "n1" } }));
+  expect(host.textContent).not.toContain("Open NickServ Helper");
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="NickServ Helper — Rizon"]')!.click());
+  await click("Identify");
+  await click("Send Identify");
+  expect(lastPayload("/nickserv")).toEqual({ action: "identify", useDefaultPassword: true, savePerform: true });
+});
+
+it("omits an untouched password from settings and clears only on explicit request", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "settings", nickServModal: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+  expect(input.value).toBe("");
+  expect(input.placeholder).toBe("•••••••• (saved — type to replace)");
+  typeValue(host.querySelector<HTMLInputElement>('input[type="email"]')!, "other@example.com");
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(state.settings));
+  await click("Save");
+  expect(lastPayload("/settings")).not.toHaveProperty("defaultNickServPassword");
+  typeValue(input, "replacement");
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(state.settings));
+  await click("Save");
+  expect(lastPayload("/settings").defaultNickServPassword).toBe("replacement");
+  expect(input.value).toBe("");
+  await click("Clear");
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, hasDefaultNickServPassword: false }));
+  await click("Save");
+  expect(lastPayload("/settings").defaultNickServPassword).toBe("");
+  expect(input.placeholder).toBe("");
 });

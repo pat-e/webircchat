@@ -145,6 +145,23 @@ export interface Settings {
   defaultAltNick: string;
   defaultUsername: string;
   defaultRealname: string;
+  defaultNickServEmail: string;
+  defaultNickServPassword: string;
+  debugShowPasswords: boolean;
+}
+export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
+  hasDefaultNickServPassword: boolean;
+};
+export const nickServCredential = /^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY)\s+/i;
+export interface NickServRequest {
+  action: "register" | "identify" | "verify";
+  password?: string;
+  useDefaultPassword?: boolean;
+  email?: string;
+  code?: string;
+  rawCommand?: string;
+  savePerform?: boolean;
+  saveAsDefault?: boolean;
 }
 export interface PendingDccOffer {
   id: string;
@@ -169,7 +186,7 @@ export interface State {
   states: NetworkState[];
   transfers: Transfer[];
   offers: PendingDccOffer[];
-  settings: Settings;
+  settings: PublicSettings;
 }
 export interface ChannelListItem {
   channel: string;
@@ -182,10 +199,12 @@ export interface Events {
   channel_update: BufferState & { networkId: string };
   channel_list: { networkId: string; status: "loading" | "done"; channels: ChannelListItem[] };
   message: Message;
+  messages_masked: { id: number; networkId: string; target: string; text: string }[];
   users_update: { networkId: string; target: string; users: User[] };
   transfer_update: Transfer;
   pending_offer: PendingDccOffer;
-  settings_update: Settings;
+  settings_update: PublicSettings;
+  nickserv_prompt: { networkId: string; channel?: string; reason: string };
   offer_removed: string;
   transfer_removed: string;
   error: string;

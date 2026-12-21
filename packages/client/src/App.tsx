@@ -5,6 +5,7 @@ import { ChannelListModal } from "./components/ChannelListModal";
 import { ChatView } from "./components/ChatView";
 import { DownloadsView } from "./components/DownloadsView";
 import { LoginModal } from "./components/LoginModal";
+import { NickServModal } from "./components/NickServModal";
 import { SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
@@ -15,6 +16,7 @@ export function App() {
   const view = useStore((s) => s.view);
   const ready = useStore((s) => s.ready);
   const authRequired = useStore((s) => s.authRequired);
+  const nickServModal = useStore((s) => s.nickServModal);
   const netStates = useStore((s) => s.netStates);
 
   useEffect(() => {
@@ -68,6 +70,7 @@ export function App() {
       </div>
       <TransferBar />
       <ChannelListModal />
+      {nickServModal && <NickServModal key={nickServModal.networkId} {...nickServModal} />}
       <Toasts />
     </div>
   );

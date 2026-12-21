@@ -7,7 +7,8 @@ import type {
   PendingDccOffer,
   PublicNetwork,
   ServerEvent,
-  Settings,
+  PublicSettings,
+  Events,
   State,
   Transfer,
 } from "@webircchat/shared";
@@ -43,7 +44,9 @@ export interface AppState {
   netStates: Record<string, NetworkState>;
   transfers: Transfer[];
   offers: PendingDccOffer[];
-  settings: Settings | null;
+  settings: PublicSettings | null;
+  nickServPrompt: Events["nickserv_prompt"] | null;
+  nickServModal: { networkId: string; channel?: string; reason?: string } | null;
   messages: Record<string, Message[]>;
   history: Record<string, HistoryState>;
   view: View;
@@ -86,6 +89,8 @@ let state: AppState = {
   transfers: [],
   offers: [],
   settings: null,
+  nickServPrompt: null,
+  nickServModal: null,
   messages: {},
   history: {},
   view: "chat",
@@ -197,6 +202,9 @@ export function handleEvent(ev: ServerEvent) {
       setState((s) => {
         const before = s.netStates[networkId]?.buffers.find((b) => b.target.toLowerCase() === buf.target.toLowerCase());
         const patch: Partial<AppState> = { netStates: { ...s.netStates, [networkId]: upsertBuffer(s.netStates[networkId], networkId, buf) } };
+        const prompt = s.nickServPrompt;
+        if (buf.joined && prompt?.networkId === networkId && prompt.channel?.toLowerCase() === buf.target.toLowerCase())
+          patch.nickServPrompt = null;
         // we left (or were kicked from) the channel being viewed: fall back to the status console
         const a = s.active;
         if (before?.joined && !buf.joined && s.netStates[networkId]?.status === "connected" && a && a.networkId === networkId && a.target.toLowerCase() === buf.target.toLowerCase() && /^[#&+!]/.test(buf.target))
@@ -272,8 +280,23 @@ export function handleEvent(ev: ServerEvent) {
     case "offer_removed":
       setState((s) => ({ offers: s.offers.filter((o) => o.id !== ev.data) }));
       break;
+    case "nickserv_prompt":
+      setState({ nickServPrompt: ev.data });
+      break;
     case "settings_update":
       setState({ settings: ev.data });
+      break;
+    case "messages_masked":
+      setState((s) => {
+        const next = { ...s.messages };
+        for (const u of ev.data) {
+          const key = bufKey(u.networkId, u.target);
+          const list = next[key];
+          if (!list) continue;
+          next[key] = list.map((m) => (m.id === u.id ? { ...m, text: u.text } : m));
+        }
+        return { messages: next };
+      });
       break;
     case "channel_list":
       setState({ channelList: ev.data });
@@ -294,6 +317,8 @@ function applyState(d: State) {
     return {
       ready: true,
       networks: d.networks,
+      nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
+      nickServPrompt: s.nickServPrompt && netStates[s.nickServPrompt.networkId] ? s.nickServPrompt : null,
       netStates,
       transfers: d.transfers,
       offers: d.offers,
@@ -449,6 +474,14 @@ export async function sendText(networkId: string, target: string, text: string):
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
     return false;
   }
+}
+
+export function openNickServ(networkId: string) {
+  const prompt = state.nickServPrompt;
+  setState({
+    nickServModal: prompt?.networkId === networkId ? prompt : { networkId },
+    sidebarOpen: false,
+  });
 }
 
 export function closeChannelList() {

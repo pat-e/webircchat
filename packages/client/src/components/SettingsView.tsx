@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { FolderOpen, Network, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, User } from "lucide-react";
-import type { Settings } from "@webircchat/shared";
+import type { PublicSettings, Settings } from "@webircchat/shared";
 import { api, BASE_PATH, type ServerConfig } from "../lib/api";
-import { errText, setPrefs, toast, useStore } from "../lib/store";
+import { errText, setPrefs, setState, toast, useStore } from "../lib/store";
 import { Btn, Card, Check, cx, Field, inputCls, PageHeader } from "./ui";
 
 interface Draft {
@@ -20,8 +20,11 @@ interface Draft {
   defaultAltNick: string;
   defaultUsername: string;
   defaultRealname: string;
+  defaultNickServEmail: string;
+  defaultNickServPassword?: string;
+  debugShowPasswords: boolean;
 }
-const toDraft = (s: Settings): Draft => ({
+const toDraft = (s: PublicSettings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
   maxPerBot: String(s.maxPerBot),
   speedLimitKBps: String(s.speedLimitKBps),
@@ -36,6 +39,8 @@ const toDraft = (s: Settings): Draft => ({
   defaultAltNick: s.defaultAltNick ?? "",
   defaultUsername: s.defaultUsername ?? "",
   defaultRealname: s.defaultRealname ?? "WebIRC",
+  defaultNickServEmail: s.defaultNickServEmail,
+  debugShowPasswords: !!s.debugShowPasswords,
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
@@ -64,10 +69,11 @@ export function SettingsView() {
     setDraft({ ...draft, [k]: v });
     setDirty(true);
   };
+  const savedPassword = settings.hasDefaultNickServPassword && draft.defaultNickServPassword === undefined;
   const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
 
   const save = async () => {
-    const body: Settings = {
+    const body = {
       maxConcurrentDownloads: num(draft.maxConcurrentDownloads),
       maxPerBot: num(draft.maxPerBot),
       speedLimitKBps: num(draft.speedLimitKBps),
@@ -82,6 +88,9 @@ export function SettingsView() {
       defaultAltNick: draft.defaultAltNick.trim(),
       defaultUsername: draft.defaultUsername.trim() || settings.defaultUsername,
       defaultRealname: draft.defaultRealname.trim() || "WebIRC",
+      defaultNickServEmail: draft.defaultNickServEmail.trim(),
+      defaultNickServPassword: draft.defaultNickServPassword,
+      debugShowPasswords: draft.debugShowPasswords,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
       return toast("error", "Nick, alt nick and username must not contain spaces.");
@@ -92,7 +101,7 @@ export function SettingsView() {
     if (body.passivePortMax < body.passivePortMin) return toast("error", "Port range max must be ≥ min.");
     setSaving(true);
     try {
-      await api.saveSettings(body);
+      setState({ settings: await api.saveSettings(body) });
       setDirty(false);
       toast("success", "Settings saved");
     } catch (e) {
@@ -131,6 +140,24 @@ export function SettingsView() {
               <Field label="Real name" hint="Shown in /whois">
                 <input className={inputCls} value={draft.defaultRealname} onChange={(e) => set("defaultRealname", e.target.value)} placeholder="WebIRC" />
               </Field>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="Default NickServ email" hint="Optional">
+                <input className={inputCls} type="email" placeholder="you@example.com" value={draft.defaultNickServEmail} onChange={(e) => set("defaultNickServEmail", e.target.value)} />
+              </Field>
+              <div className="flex items-start gap-2">
+                <Field label="Default NickServ password" className="min-w-0 flex-1" hint={draft.defaultNickServPassword === "" ? "Save to clear the default. Network Perform commands are unchanged." : undefined}>
+                  <input
+                    className={inputCls}
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={savedPassword ? "•••••••• (saved — type to replace)" : undefined}
+                    value={draft.defaultNickServPassword ?? ""}
+                    onChange={(e) => set("defaultNickServPassword", e.target.value || undefined)}
+                  />
+                </Field>
+                {savedPassword && <Btn kind="dangerGhost" className="mt-5" onClick={() => set("defaultNickServPassword", "")}>Clear</Btn>}
+              </div>
             </div>
           </Card>
 
@@ -175,6 +202,19 @@ export function SettingsView() {
               <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
               <Check checked={prefs.hideAnnounces} onChange={(v) => setPrefs({ hideAnnounces: v })} label="Hide XDCC bot announce spam in channels" hint="Packs are still indexed for Search." />
               <Check checked={prefs.userListOpen} onChange={(v) => setPrefs({ userListOpen: v })} label="Show user list in channels" />
+              <div className="border-t border-zinc-800 pt-3">
+                <Check
+                  checked={draft.debugShowPasswords}
+                  onChange={(v) => set("debugShowPasswords", v)}
+                  label="Debug: temporarily show NickServ passwords in chat logs"
+                  hint="In-memory overlay only (never saved to disk, never retroactive). Turning this off or restarting immediately masks them back to ********."
+                />
+                {settings.debugShowPasswords && (
+                  <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
+                    Debug password overlay is currently active — disable and click Save when done troubleshooting.
+                  </p>
+                )}
+              </div>
             </div>
           </Card>
 

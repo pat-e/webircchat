@@ -1,3 +1,4 @@
+import type { Message, ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import net from "node:net";
@@ -194,6 +195,127 @@ it("serves authenticated REST, SPA, WS and public health under a subpath", async
   );
   expect(JSON.parse((await msg)[0].toString()).type).toBe("channel_update");
   ws.close();
+});
+it("keeps the NickServ password private across settings, state and WebSocket updates", async () => {
+  const opts = await temp();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const secret = "private-default-password";
+  const update = (payload: object, method: "PUT" | "PATCH" = "PATCH") =>
+    app.inject({ method, url: "/api/settings", payload });
+  const saved = await update({ defaultNickServPassword: secret });
+  const frames: ServerEvent[] = [];
+  const ws = await app.injectWS("/ws", {}, {
+    onInit: (socket) => socket.on("message", (m) => frames.push(JSON.parse(m.toString()))),
+  });
+  cleanup.push(() => ws.close());
+  for (const response of [
+    saved,
+    await app.inject("/api/settings"),
+    await app.inject("/api/state"),
+    await update({ defaultNick: "newnick" }),
+    await update({ defaultNickServEmail: "me@example.com" }, "PUT"),
+  ]) {
+    expect(response.statusCode).toBe(200);
+    const data = response.json();
+    expect(data.settings ?? data).toMatchObject({ hasDefaultNickServPassword: true });
+    expect(response.body).not.toContain("defaultNickServPassword");
+    expect(response.body).not.toContain(secret);
+  }
+  const db = new DB(opts.configDir);
+  expect(db.settings.defaultNickServPassword).toBe(secret);
+  db.sql.close();
+  expect((await update({ defaultNickServPassword: "" })).json().hasDefaultNickServPassword).toBe(false);
+  expect((await app.inject("/api/settings")).json().hasDefaultNickServPassword).toBe(false);
+  await vi.waitFor(() => expect(frames).toMatchObject([
+    { type: "init_state", data: { settings: { hasDefaultNickServPassword: true } } },
+    { type: "settings_update", data: { hasDefaultNickServPassword: true } },
+    { type: "settings_update", data: { hasDefaultNickServPassword: true } },
+    { type: "settings_update", data: { hasDefaultNickServPassword: false } },
+  ]));
+  expect(JSON.stringify(frames)).not.toContain(secret);
+  expect(JSON.stringify(frames)).not.toContain("defaultNickServPassword");
+});
+
+it("masks pre-existing NickServ credentials when reading old history", async () => {
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  const { id } = db.saveNetwork({ host: "localhost" });
+  db.message({
+    networkId: id, target: "nickserv", type: "privmsg", fromNick: "OldNick",
+    text: "identify legacy-secret", timestamp: 1, detectedPacks: [], isMention: false,
+  });
+  expect(db.history(id, "NickServ")[0].text).toBe("identify ********");
+});
+
+it("sends NickServ commands on IRC, prompts on 477 and masks helper and manual messages", async () => {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const post = (url: string, payload: object) => app.inject({ method: "POST", url, payload });
+  const res = await post("/api/networks", {
+    host: "127.0.0.1", port, nick: "Me",
+    performCommands: ["/msg nickserv IDENTIFY old-secret", "/join #chat"],
+  });
+  const networkId = res.json().id;
+  const path = `/api/networks/${networkId}`;
+  const send = (payload: object) => post(path + "/nickserv", payload);
+  expect((await send({ action: "register", password: "unused" })).statusCode).toBe(400);
+  const frames: ServerEvent[] = [];
+  const ws = await app.injectWS("/ws");
+  cleanup.push(() => ws.close());
+  ws.on("message", (m) => frames.push(JSON.parse(m.toString())));
+  const conn = once(server, "connection");
+  await post(path + "/connect", {});
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let lines = "";
+  peer.on("data", (b: Buffer) => (lines += b.toString()));
+  const waitFor = (s: string) => vi.waitFor(() => expect(lines).toContain(s), { interval: 10, timeout: 3000 });
+  await waitFor("NICK Me");
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await waitFor("JOIN #chat");
+  peer.write(":irc.local 477 Me #chat :Registered nick required\r\n");
+  await vi.waitFor(() => expect(frames).toContainEqual({
+    type: "nickserv_prompt", data: { networkId, channel: "#chat", reason: "Registered nick required" },
+  }));
+  expect((await send({ action: "identify", useDefaultPassword: true })).statusCode).toBe(400);
+  expect((await send({ action: "verify" })).statusCode).toBe(400);
+  await app.inject({
+    method: "PATCH", url: "/api/settings", payload: { defaultNickServPassword: "saved-secret" },
+  });
+  const email = "me@example.com";
+  const registered = await send({ action: "register", useDefaultPassword: true, savePerform: true, email });
+  expect(registered.json()).toEqual({ ok: true });
+  await waitFor("PRIVMSG NickServ :REGISTER saved-secret me@example.com");
+  await send({ action: "identify", password: " new-secret ", savePerform: false, saveAsDefault: true, email });
+  await waitFor("PRIVMSG NickServ :IDENTIFY new-secret");
+  await send({ action: "verify", code: "abc123" });
+  await send({ action: "verify", rawCommand: "/msg NickServ VERIFY REGISTER Me def456" });
+  await waitFor("PRIVMSG NickServ :VERIFY REGISTER Me abc123");
+  await waitFor("PRIVMSG NickServ :VERIFY REGISTER Me def456");
+  for (const command of ["IDENTIFY manual-secret", "SET PASSWORD manual-secret", "REGISTER manual-secret"]) {
+    await post(path + "/send", { target: "*status", text: "/msg NickServ " + command });
+    await waitFor("PRIVMSG NickServ :" + command);
+  }
+  const db = new DB(opts.configDir);
+  cleanup.push(() => db.sql.close());
+  expect(db.settings).toMatchObject({ defaultNickServPassword: "new-secret", defaultNickServEmail: email });
+  expect(db.network(networkId).performCommands).toEqual(["/join #chat", "/msg NickServ IDENTIFY saved-secret"]);
+  expect(db.sql.prepare("SELECT text FROM messages WHERE text LIKE '%-secret%'").all()).toEqual([]);
+  const history = await app.inject(path + "/messages?target=NickServ");
+  expect(history.json().map((m: Message) => m.text)).toEqual([
+    "IDENTIFY ********", "REGISTER ******** me@example.com", "IDENTIFY ********",
+    "VERIFY ********", "VERIFY ********", "IDENTIFY ********", "SET PASSWORD ********", "REGISTER ********",
+  ]);
+  expect(frames).toContainEqual({
+    type: "settings_update",
+    data: expect.objectContaining({ defaultNickServEmail: email, hasDefaultNickServPassword: true }),
+  });
+  expect(JSON.stringify(frames)).not.toContain("-secret");
+  expect(history.body).not.toContain("-secret");
+  expect((await app.inject("/api/state")).body).not.toContain("-secret");
 });
 it("registers on loopback IRC, waits for JOIN, indexes packs and negotiates CTCP resume", async () => {
   const opts = await temp();
@@ -406,4 +528,90 @@ it("GET /api/presets reloads runtime edits under BASE_PATH", async () => {
       presets: expect.arrayContaining([expect.objectContaining({ name })]),
     });
   }
+});
+
+it("overlays NickServ passwords only while debugShowPasswords is ON and scrubs them when OFF", async () => {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const conn = once(server, "connection");
+  const netRes = await app.inject({
+    method: "POST",
+    url: "/api/networks",
+    payload: { host: "127.0.0.1", port, nick: "Me", autoConnect: true },
+  });
+  const networkId = netRes.json().id;
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let lines = "";
+  peer.on("data", (b: Buffer) => (lines += b.toString()));
+  await vi.waitFor(() => expect(lines).toContain("NICK Me"), { interval: 10, timeout: 2000 });
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await vi.waitFor(
+    async () =>
+      expect(
+        (await app.inject("/api/state")).json().states[0].status,
+      ).toBe("connected"),
+    { interval: 10, timeout: 2000 },
+  );
+
+  // 1. Sent BEFORE debug enabled -> stays masked forever (never retroactive)
+  await app.inject({
+    method: "POST",
+    url: `/api/networks/${networkId}/send`,
+    payload: { target: "*status", text: "/msg NickServ IDENTIFY oldSecret" },
+  });
+
+  // 2. Enable debugShowPasswords -> old stays masked, new shows in overlay ONLY
+  await app.inject({
+    method: "PATCH",
+    url: "/api/settings",
+    payload: { debugShowPasswords: true },
+  });
+  await app.inject({
+    method: "POST",
+    url: `/api/networks/${networkId}/send`,
+    payload: { target: "*status", text: "/msg NickServ IDENTIFY newSecret" },
+  });
+
+  const during = (
+    await app.inject(`/api/networks/${networkId}/messages?target=NickServ`)
+  ).json();
+  expect(during[0].text).not.toContain("oldSecret");
+  expect(during[0].text).toContain("********");
+  expect(during[1].text).toContain("newSecret");
+
+  // SQLite on disk NEVER contains newSecret
+  const rawDb = new DB(opts.configDir);
+  cleanup.push(() => rawDb.sql.close());
+  const diskRows = rawDb.sql
+    .prepare("SELECT text FROM messages WHERE target='NickServ'")
+    .all() as { text: string }[];
+  expect(diskRows.every((r) => !r.text.includes("newSecret"))).toBe(true);
+
+  // 3. Disable debugShowPasswords -> emits messages_masked and scrubs history
+  const ws = await app.injectWS("/ws");
+  const maskedEv = new Promise<any>((resolve) =>
+    ws.on("message", (raw: Buffer) => {
+      const ev = JSON.parse(raw.toString());
+      if (ev.type === "messages_masked") resolve(ev.data);
+    }),
+  );
+  await app.inject({
+    method: "PATCH",
+    url: "/api/settings",
+    payload: { debugShowPasswords: false },
+  });
+  const updates = await maskedEv;
+  expect(updates).toHaveLength(1);
+  expect(updates[0].text).toContain("********");
+  expect(updates[0].text).not.toContain("newSecret");
+  ws.close();
+
+  const after = (
+    await app.inject(`/api/networks/${networkId}/messages?target=NickServ`)
+  ).json();
+  expect(after[1].text).not.toContain("newSecret");
+  expect(after[1].text).toContain("********");
 });

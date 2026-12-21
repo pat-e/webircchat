@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { nickServCredential } from "@webircchat/shared";
 import { SendHorizontal } from "lucide-react";
 import { COMMANDS, findCommand } from "../lib/commands";
 import { isChannel } from "../lib/format";
@@ -31,6 +32,10 @@ export function Composer({ networkId, target }: { networkId: string; target: str
     if (window.matchMedia?.("(pointer: fine)").matches) input.current?.focus();
   }, [networkId, target]);
 
+  const direct = /^\/(?:msg|query|notice)\s+NickServ\s+/i.exec(text);
+  const sensitive = direct
+    ? nickServCredential.test(text.slice(direct[0].length))
+    : /^NickServ$/i.test(target) && nickServCredential.test(text.replace(/^\/say\s+/i, ""));
   const cmdPrefix = /^\/(\w*)$/.exec(text);
   const matches = cmdPrefix ? COMMANDS.filter((c) => c.name.startsWith(cmdPrefix[1].toLowerCase())) : [];
   const popup = !!cmdPrefix && matches.length > 0 && !(matches.length === 1 && matches[0].name === cmdPrefix[1].toLowerCase());
@@ -115,7 +120,7 @@ export function Composer({ networkId, target }: { networkId: string; target: str
     const line = text;
     if (!line.trim()) return;
     const h = history.current;
-    if (h[h.length - 1] !== line) h.push(line);
+    if (!sensitive && h[h.length - 1] !== line) h.push(line);
     if (h.length > 200) h.shift();
     histPos.current = h.length;
     comp.current = null;
@@ -197,6 +202,7 @@ export function Composer({ networkId, target }: { networkId: string; target: str
       <div className="flex items-center gap-2">
         <input
           ref={input}
+          type={sensitive ? "password" : "text"}
           value={text}
           onChange={(e) => {
             setText(e.target.value);

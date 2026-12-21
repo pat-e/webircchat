@@ -3,11 +3,12 @@ import {
   parsePackAnnouncements,
   type Message,
   type NetworkState,
+  type NickServRequest,
   type BufferState,
   type Push,
   type User,
 } from "@webircchat/shared";
-import { DB } from "../db";
+import { DB, maskNickServCommand } from "../db";
 import { atom, line } from "../config";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
 const { Client } = require("irc-framework");
@@ -20,6 +21,10 @@ export class IrcManager {
   private reconnects = new Map<string, NodeJS.Timeout>();
   private pruneTimers = new Map<string, NodeJS.Timeout>();
   private userlists = new Set<string>();
+  private debugOverlay = new Map<
+    number,
+    { networkId: string; target: string; rawText: string; maskedText: string }
+  >();
   pruneGraceMs = 10_000;
   constructor(
     private db: DB,
@@ -78,6 +83,9 @@ export class IrcManager {
   ) {
     const s = this.state(networkId),
       b = this.buffer(networkId, target);
+    const rawText = text;
+    if (eq(target, "NickServ") && eq(fromNick, s.nick))
+      text = maskNickServCommand(text);
     const incoming =
       !eq(fromNick, s.nick) && ["privmsg", "notice", "action"].includes(type);
     const isMention =
@@ -88,20 +96,51 @@ export class IrcManager {
     if (isMention) b.mentions++;
     const detectedPacks =
       channel(target) && incoming ? parsePackAnnouncements(text, fromNick) : [];
-    this.push(
-      "message",
-      this.db.message({
+    const saved = this.db.message({
+      networkId,
+      target: b.target,
+      type,
+      fromNick,
+      text,
+      isMention,
+      detectedPacks,
+      timestamp: Date.now(),
+    });
+    if (this.db.settings.debugShowPasswords && rawText !== text) {
+      this.debugOverlay.set(saved.id, {
         networkId,
         target: b.target,
-        type,
-        fromNick,
-        text,
-        isMention,
-        detectedPacks,
-        timestamp: Date.now(),
-      }),
-    );
+        rawText,
+        maskedText: text,
+      });
+      if (this.debugOverlay.size > 200) {
+        const oldest = this.debugOverlay.keys().next().value;
+        if (oldest !== undefined) this.debugOverlay.delete(oldest);
+      }
+      this.push("message", { ...saved, text: rawText });
+    } else {
+      this.push("message", saved);
+    }
     this.publish(networkId, b);
+  }
+  applyDebugOverlay(messages: Message[]): Message[] {
+    if (!this.db.settings.debugShowPasswords || !this.debugOverlay.size)
+      return messages;
+    return messages.map((m) => {
+      const entry = this.debugOverlay.get(m.id);
+      return entry ? { ...m, text: entry.rawText } : m;
+    });
+  }
+  scrubDebugOverlay() {
+    if (!this.debugOverlay.size) return;
+    const updates = [...this.debugOverlay.entries()].map(([id, entry]) => ({
+      id,
+      networkId: entry.networkId,
+      target: entry.target,
+      text: entry.maskedText,
+    }));
+    this.debugOverlay.clear();
+    this.push("messages_masked", updates);
   }
   private pruneKey(networkId: string, bot: string, ch?: string) {
     return `${networkId}\n${(ch || "*").toLowerCase()}\n${bot.toLowerCase()}`;
@@ -251,6 +290,12 @@ export class IrcManager {
       const msg = parts.length ? parts.join(": ") : `IRC error ${cmd}`;
       log(`[${cmd}] ${msg}`, "error");
       this.push("error", `${n.name}: ${msg}`);
+      if (cmd === "477")
+        this.push("nickserv_prompt", {
+          networkId: id,
+          channel: parts[0],
+          reason: parts.slice(1).join(": ") || msg,
+        });
     });
     on("nick in use", (e) =>
       c.changeNick(
@@ -260,10 +305,11 @@ export class IrcManager {
     on("registered", () => {
       s.nick = c.user.nick;
       status("connected");
-      for (const cmd of n.performCommands)
+      const current = this.db.network(id);
+      for (const cmd of current.performCommands)
         cmd.startsWith("/") ? this.send(id, STATUS, cmd) : c.raw(cmd);
       for (const target of new Set([
-        ...this.db.network(id).autoJoin,
+        ...current.autoJoin,
         ...this.queue.items
           .filter((t) => t.networkId === id && t.status === "queued")
           .map((t) => t.channel),
@@ -362,6 +408,8 @@ export class IrcManager {
       "ctcp response",
     ] as const)
       on(type, (e) => {
+        // Our outgoing NickServ messages were already logged locally.
+        if (e.nick && eq(e.nick, s.nick) && eq(e.target, "NickServ")) return;
         const target = channel(e.target) ? e.target : e.nick || STATUS;
         this.log(
           id,
@@ -422,6 +470,28 @@ export class IrcManager {
   }
   ctcp(id: string, bot: string, text: string) {
     this.clients.get(id).ctcpRequest(bot, "DCC", line.parse(text).slice(4));
+  }
+  nickServ(id: string, request: NickServRequest, password: string) {
+    const { status, nick } = this.state(id);
+    if (status !== "connected") throw Error("Network disconnected");
+    let command: string;
+    let masked: string;
+    if (request.action === "verify") {
+      const raw = request.rawCommand?.trim().replace(/^\/msg\s+NickServ\s+/i, "");
+      const code = request.code?.trim();
+      if (!raw && !code) throw Error("Enter a verification code or command");
+      command = raw || `VERIFY REGISTER ${nick} ${code}`;
+      masked = "VERIFY ********";
+    } else {
+      if (!password) throw Error("Enter a NickServ password or use a saved password");
+      const verb = request.action.toUpperCase();
+      const email = request.action === "register" && request.email?.trim();
+      const suffix = email ? " " + email : "";
+      command = `${verb} ${password}${suffix}`;
+      masked = `${verb} ********${suffix}`;
+    }
+    this.say(id, "NickServ", command);
+    this.log(id, "NickServ", "privmsg", nick, masked);
   }
   send(id: string, target: string, text: string) {
     line.parse(text);

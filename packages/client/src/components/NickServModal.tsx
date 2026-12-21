@@ -1,0 +1,146 @@
+import { useEffect, useRef, useState } from "react";
+import type { NickServRequest } from "@webircchat/shared";
+import { api } from "../lib/api";
+import { bufKey, guard, loadHistory, markRead, requestFocus, sendText, setState, STATUS, useStore } from "../lib/store";
+import { Formatted } from "./Formatted";
+import { Btn, Check, cx, Field, inputCls, Modal } from "./ui";
+
+const tabs = { register: "Register", identify: "Identify", verify: "Verify" };
+const close = () => setState({ nickServModal: null });
+
+export function NickServModal({ networkId, channel, reason }: { networkId: string; channel?: string; reason?: string }) {
+  const net = useStore((s) => s.networks.find((n) => n.id === networkId));
+  const ns = useStore((s) => s.netStates[networkId]);
+  const settings = useStore((s) => s.settings);
+  const [action, setAction] = useState<NickServRequest["action"]>("register");
+  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState(settings?.defaultNickServEmail ?? "");
+  const [useSaved, setUseSaved] = useState(true);
+  const [savePerform, setSavePerform] = useState(true);
+  const [saveAsDefault, setSaveAsDefault] = useState(!settings?.hasDefaultNickServPassword && !email);
+  const [verification, setVerification] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!net || !ns || !settings) return null;
+
+  const connected = ns.status === "connected";
+  const useDefaultPassword = settings.hasDefaultNickServPassword && useSaved;
+  const register = action === "register";
+  const verify = action === "verify";
+  const canSend = connected && !busy && (verify ? verification.trim() : useDefaultPassword || password.trim());
+
+  const submit = async () => {
+    if (!canSend) return;
+    const value = verification.trim();
+    const input: NickServRequest = verify
+      ? { action, ...(/^\/msg\s+NickServ\s+|^VERIFY\s+/i.test(value) ? { rawCommand: value } : { code: value }) }
+      : {
+          action,
+          ...(useDefaultPassword ? { useDefaultPassword } : { password }),
+          savePerform,
+          ...(register && { email: email.trim(), saveAsDefault }),
+        };
+    setBusy(true);
+    const sent = await guard(api.nickServ(networkId, input), "Command sent. Check the NickServ replies below.");
+    setBusy(false);
+    if (sent) {
+      setPassword("");
+      setVerification("");
+      if (register && saveAsDefault) {
+        setUseSaved(true);
+        setSaveAsDefault(false);
+      }
+    }
+  };
+
+  const retry = async () => {
+    if (!channel) return;
+    requestFocus(networkId, channel);
+    if (await sendText(networkId, STATUS, `/join ${channel}`)) close();
+  };
+
+  return (
+    <Modal
+      title={`NickServ Helper — ${net.name}`}
+      onClose={close}
+      footer={
+        <>
+          {channel && <Btn className="mr-auto min-w-0 break-all" disabled={!connected || busy} onClick={() => void retry()}>Retry /join {channel}</Btn>}
+          <Btn kind="ghost" onClick={close}>Close</Btn>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="space-y-1 text-sm text-zinc-300">
+          <p>{connected ? <>Connected as <strong className="text-emerald-300">{ns.nick}</strong></> : "Network disconnected"}</p>
+          {reason && <p className="break-words text-xs text-zinc-400">{channel} {reason}</p>}
+          {register && /^wirc\d{4}$/.test(ns.nick) && (
+            <p className="text-amber-300">You're currently using a random nick — consider changing it with <code>/nick YourNick</code> before registering!</p>
+          )}
+        </div>
+        <div className="flex rounded-lg bg-zinc-950 p-1" role="group" aria-label="NickServ action">
+          {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => (
+            <button key={key} aria-pressed={action === key} disabled={busy} onClick={() => setAction(key)}
+              className={cx("flex-1 rounded-md py-1.5 text-sm font-medium", action === key ? "bg-zinc-800 text-white" : "text-zinc-400 hover:text-white")}>
+              {tabs[key]}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <fieldset disabled={busy} className="min-w-0 space-y-3">
+            {verify ? (
+              <Field label="Verification code or command" hint="Paste the code or the full /msg NickServ VERIFY command from your email.">
+                <input className={inputCls} type="password" autoComplete="off" value={verification} onChange={(e) => setVerification(e.target.value)} />
+              </Field>
+            ) : (
+              <>
+                {settings.hasDefaultNickServPassword && (
+                  <Check checked={useSaved} onChange={setUseSaved} label="Use saved default password (••••••••)" />
+                )}
+                {!useDefaultPassword && (
+                  <Field label="NickServ password">
+                    <input className={inputCls} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                  </Field>
+                )}
+                {register && (
+                  <Field label="Email (optional)" hint="Required by most networks, optional on some">
+                    <input className={inputCls} type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </Field>
+                )}
+                <Check checked={savePerform} onChange={setSavePerform} label={register ? "Auto-identify on future reconnects (save to Perform commands)" : "Save to Perform commands"} />
+                {register && <Check checked={saveAsDefault} onChange={setSaveAsDefault} label="Save password / email as defaults in Settings" />}
+              </>
+            )}
+            <Btn kind="primary" type="submit" className="w-full" disabled={!canSend}>Send {verify ? "Verification" : tabs[action]}</Btn>
+          </fieldset>
+        </form>
+        <NickServReplies networkId={networkId} />
+      </div>
+    </Modal>
+  );
+}
+
+function NickServReplies({ networkId }: { networkId: string }) {
+  const key = bufKey(networkId, "NickServ");
+  const messages = useStore((s) => s.messages[key]);
+  const loaded = useStore((s) => s.history[key]?.loaded);
+  const unread = useStore((s) => s.netStates[networkId]?.buffers.find((b) => b.target.toLowerCase() === "nickserv")?.unread);
+  const log = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!loaded) void loadHistory(networkId, "NickServ");
+  }, [networkId, loaded]);
+  useEffect(() => {
+    if (unread) markRead(networkId, "NickServ");
+  }, [networkId, unread]);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [messages]);
+  const replies = messages?.filter((m) => m.fromNick.toLowerCase() === "nickserv").slice(-12);
+  return (
+    <section>
+      <h3 className="mb-1.5 text-xs font-medium uppercase tracking-wide text-zinc-400">Live NickServ Replies</h3>
+      <div ref={log} role="log" className="max-h-40 min-h-16 space-y-2 overflow-y-auto break-words rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-sm text-zinc-200">
+        {replies?.length ? replies.map((m) => <p key={m.id}><Formatted text={m.text} /></p>) : <p className="text-zinc-500">Waiting for NickServ…</p>}
+      </div>
+    </section>
+  );
+}

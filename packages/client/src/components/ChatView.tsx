@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu,
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { closeQuery, errText, markRead, sendText, setSidebarOpen, setPrefs, STATUS, toast, useStore } from "../lib/store";
+import { closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
 import { MessageLog } from "./MessageLog";
@@ -14,6 +14,8 @@ import { Btn, cx, inputCls } from "./ui";
 export function ChatView() {
   const active = useStore((s) => s.active);
   const networks = useStore((s) => s.networks);
+  const prompt = useStore((s) => s.nickServPrompt);
+  const promptNetwork = networks.find((n) => n.id === prompt?.networkId);
   const net = networks.find((n) => n.id === active?.networkId);
   const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
   const prefs = useStore((s) => s.prefs);
@@ -192,6 +194,15 @@ export function ChatView() {
           {topicOpen && buf?.topic && (
             <div className="max-h-40 overflow-y-auto border-t border-zinc-800/70 bg-zinc-900/50 px-4 py-2 text-sm text-zinc-300 msg-text">
               <Formatted text={buf.topic} />
+            </div>
+          )}
+          {prompt && promptNetwork && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-100">
+              <span className="min-w-0 flex-1 basis-48 break-words">
+                <strong>{promptNetwork.name} {prompt.channel}</strong> — {prompt.reason}
+              </span>
+              <Btn kind="indigo" onClick={() => openNickServ(prompt.networkId)}>Open NickServ Helper</Btn>
+              <Btn kind="icon" aria-label="Dismiss NickServ prompt" onClick={() => setState({ nickServPrompt: null })}><X size={15} /></Btn>
             </div>
           )}
           {notJoined && <div className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">You are not in this channel. Use /join {active.target}</div>}

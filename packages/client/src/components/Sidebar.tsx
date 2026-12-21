@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   Hash,
+  KeyRound,
   List,
   LogOut,
   MessageSquare,
@@ -29,6 +30,7 @@ import {
   hasToken,
   logout,
   openBuffer,
+  openNickServ,
   requestFocus,
   sendText,
   setSidebarOpen,
@@ -239,6 +241,9 @@ function NetworkTree({ network: n, onEdit }: { network: PublicNetwork; onEdit: (
         <div className="flex items-center opacity-60 transition-opacity group-hover:opacity-100 max-lg:opacity-100">
           {connected && (
             <>
+              <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="NickServ Helper" aria-label={`NickServ Helper — ${n.name}`} onClick={() => openNickServ(n.id)}>
+                <KeyRound size={13} />
+              </button>
               <button className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white" title="Browse channel list (/list)" aria-label="Browse channel list" onClick={() => void sendText(n.id, STATUS, "/list")}>
                 <List size={13} />
               </button>
