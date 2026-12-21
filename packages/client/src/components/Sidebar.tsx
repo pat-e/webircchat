@@ -46,6 +46,7 @@ import {
   STATUS,
   toggleMute,
   useStore,
+  visibleUnread,
   type View,
 } from "../lib/store";
 import { Badge, Btn, cx, Modal } from "./ui";
@@ -207,6 +208,7 @@ export function Sidebar() {
 function BufferRow({
   networkId,
   b,
+  unread,
   active,
   dim,
   isBot,
@@ -216,6 +218,7 @@ function BufferRow({
 }: {
   networkId: string;
   b: BufferState;
+  unread: number;
   active: boolean;
   dim?: boolean;
   isBot?: boolean;
@@ -236,7 +239,7 @@ function BufferRow({
             ? "text-zinc-500"
             : b.mentions
               ? "font-semibold text-red-300"
-              : b.unread
+              : unread
                 ? "font-medium text-amber-200"
                 : dim
                   ? "text-zinc-600"
@@ -248,12 +251,13 @@ function BufferRow({
       <span className="shrink-0 opacity-70">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {!muted &&
+        !active &&
         (b.mentions > 0 ? (
           <span className="shrink-0 rounded-full bg-red-500 px-1.5 text-[11px] font-bold leading-4 text-white" title={`${b.mentions} mention(s)`}>
             {b.mentions}
           </span>
-        ) : b.unread > 0 ? (
-          <span className="shrink-0 rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{b.unread}</span>
+        ) : unread > 0 ? (
+          <span className="shrink-0 rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{unread}</span>
         ) : null)}
       <button
         className={cx(
@@ -305,6 +309,8 @@ function NetworkTree({
   const view = useStore((s) => s.view);
   const hidden = useStore((s) => s.hidden);
   const muted = useStore((s) => s.muted);
+  const prefs = useStore((s) => s.prefs);
+  const suppressedUnread = useStore((s) => s.suppressedUnread);
   const transfers = useStore((s) => s.transfers);
   const offers = useStore((s) => s.offers);
   const [collapsed, setCollapsed] = useState(false);
@@ -349,9 +355,15 @@ function NetworkTree({
     };
   }, [ns, connected, hidden, muted, n.id, botNicks]);
 
+  const unreadOf = (b: BufferState) => visibleUnread({ prefs, suppressedUnread }, n.id, b);
+
   const totals = useMemo(
-    () => (ns?.buffers ?? []).reduce((a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + b.unread, m: a.m + b.mentions }), { u: 0, m: 0 }),
-    [ns, muted, n.id],
+    () =>
+      (ns?.buffers ?? []).reduce(
+        (a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + visibleUnread({ prefs, suppressedUnread }, n.id, b), m: a.m + b.mentions }),
+        { u: 0, m: 0 },
+      ),
+    [ns, muted, prefs, suppressedUnread, n.id],
   );
 
   const join = async () => {
@@ -425,12 +437,12 @@ function NetworkTree({
 
       {!collapsed && (
         <div>
-          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
+          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} unread={unreadOf(statusBuf)} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
           {channels.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
+            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
           ))}
           {queries.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
           ))}
           {botQueries.length > 0 && (
             <div className="mt-1">
@@ -446,7 +458,7 @@ function NetworkTree({
               </button>
               {!botsCollapsed &&
                 botQueries.map((b) => (
-                  <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+                  <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
                 ))}
             </div>
           )}
@@ -469,6 +481,7 @@ function NetworkTree({
                     key={b.target}
                     networkId={n.id}
                     b={b}
+                    unread={0}
                     active={isActive(b.target)}
                     dim={isChannel(b.target) ? !b.joined : true}
                     isBot={botNicks.has(b.target.toLowerCase())}

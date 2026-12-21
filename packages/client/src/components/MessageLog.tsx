@@ -1,16 +1,12 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, History, Loader2 } from "lucide-react";
-import type { Message } from "@webircchat/shared";
+import { isXdccAnnounce, type Message } from "@webircchat/shared";
 import { dayKey, isChannel } from "../lib/format";
 import { bufKey, loadHistory, useStore } from "../lib/store";
 import { MessageRow } from "./MessageRow";
 
 const EMPTY: Message[] = [];
 const EVENT_TYPES = new Set(["join", "part", "quit", "nick"]);
-const ANNOUNCE_RE = /\b(?:total offered:|to request a file,? type|packs offered|xdcc\s+(?:send|list|info)|bandwidth usage:|slots open)\b/i;
-const isXdccAnnounce = (m: Message) =>
-  (m.type === "privmsg" || m.type === "notice") &&
-  (m.detectedPacks.length > 0 || ANNOUNCE_RE.test(m.text.replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")));
 
 export function MessageLog({ networkId, target, ownNick }: { networkId: string; target: string; ownNick: string }) {
   const key = bufKey(networkId, target);

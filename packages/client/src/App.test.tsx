@@ -307,3 +307,40 @@ it("mutes individual buffers into the Muted sub-section and suppresses their unr
   expect([...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))).toBeUndefined();
   expect(host.querySelector('aside button[aria-label="Mute chat"]')).not.toBeNull();
 });
+
+it("avoids unread flicker on the active channel and ignores hidden XDCC announces on inactive channels", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, openBuffer, setPrefs, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {}, suppressedUnread: {} });
+  setPrefs({ hideAnnounces: true });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  // Open #chat so it is active and cleared
+  await act(async () => openBuffer("n1", "#chat"));
+  expect(document.title).toBe("webircchat");
+
+  // Incoming announce on the active channel must not flash an unread badge or title count
+  act(() => {
+    handleEvent({ type: "message", data: msg(10, { target: "#chat", fromNick: "THE-SOURCE", text: "** Bandwidth Usage ** Current: 0.0KB/s" }) });
+    handleEvent({ type: "channel_update", data: { ...buf("#chat", { unread: 1 }), networkId: "n1" } });
+  });
+  expect(document.title).toBe("webircchat");
+  expect(host.textContent).not.toContain("Bandwidth Usage");
+
+  // Switch to *status; hidden XDCC announces in #chat must not raise unread badge/title
+  await act(async () => openBuffer("n1", "*status"));
+  act(() => {
+    handleEvent({ type: "message", data: msg(11, { target: "#chat", fromNick: "Bot", text: "#5 [1.0G] Pack.mkv", detectedPacks: [{ bot: "Bot", packNumber: 5, size: "1.0G", filename: "Pack.mkv" }] }) });
+    handleEvent({ type: "channel_update", data: { ...buf("#chat", { unread: 1 }), networkId: "n1" } });
+  });
+  expect(document.title).toBe("webircchat");
+
+  // A real human message in #chat DOES show 1 unread
+  act(() => {
+    handleEvent({ type: "message", data: msg(12, { target: "#chat", fromNick: "alice", text: "anyone around?" }) });
+    handleEvent({ type: "channel_update", data: { ...buf("#chat", { unread: 2 }), networkId: "n1" } });
+  });
+  expect(document.title).toBe("(1) webircchat");
+});
