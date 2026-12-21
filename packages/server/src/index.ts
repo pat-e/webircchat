@@ -36,7 +36,7 @@ export async function buildServer(
   const session = await loadSession(opts.configDir, networks);
   const uiPrefs = new UiPrefsStore(opts.configDir);
   const alerts = new AlertManager(db, push);
-  const irc = new IrcManager(db, push, opts.configDir, session ?? new Map(), alerts);
+  const irc = new IrcManager(db, push, opts.configDir, session ?? new Map(), alerts, uiPrefs);
   const q = (irc.queue = new XdccQueueManager(
     db,
     irc,

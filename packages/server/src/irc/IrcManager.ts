@@ -15,6 +15,7 @@ import {
   type User,
 } from "@webircchat/shared";
 import { DB, maskNickServCommand, maskNickServReply } from "../db";
+import type { UiPrefsStore } from "../uiPrefs";
 import { saveSession, uniqueChannels, type Session } from "../session";
 import { atom, line } from "../config";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
@@ -37,6 +38,7 @@ export class IrcManager {
   private userlists = new Set<string>();
   private listPending = new Set<string>();
   private verifySubmitted = new Set<string>();
+  private recentlyCompletedBots = new Map<string, number>();
   private debugOverlay = new Map<
     number,
     { networkId: string; target: string; rawText: string; maskedText: string }
@@ -51,6 +53,7 @@ export class IrcManager {
     private configDir: string,
     private session: Session,
     private alerts: AlertManager,
+    private uiPrefs?: UiPrefsStore,
   ) {}
   state(id: string): NetworkState {
     let s = this.states.get(id);
@@ -90,6 +93,23 @@ export class IrcManager {
     const b = this.buffer(id, target);
     b.unread = b.announceUnread = b.mentions = 0;
     this.publish(id, b);
+  }
+  onTransferStarted(id: string, bot: string) {
+    if (!bot) return;
+    this.recentlyCompletedBots.delete(`${id}\n${bot.toLowerCase()}`);
+  }
+  onTransferCompleted(id: string, bot: string) {
+    if (!bot || bot === STATUS || channel(bot) || eq(bot, "NickServ")) return;
+    const protectKey = `${id}/${bot.toLowerCase()}`;
+    if (this.uiPrefs?.get().keepUnread.includes(protectKey)) return;
+    this.recentlyCompletedBots.set(`${id}\n${bot.toLowerCase()}`, Date.now() + 15_000);
+    const s = this.states.get(id);
+    if (!s) return;
+    const next = s.buffers.filter((b) => !eq(b.target, bot));
+    if (next.length !== s.buffers.length) {
+      s.buffers = next;
+      this.push("network_state", s);
+    }
   }
   ready(id: string, target: string) {
     return (
@@ -339,6 +359,7 @@ export class IrcManager {
     this.userlists.clear();
     this.listPending.clear();
     this.verifySubmitted.clear();
+    this.recentlyCompletedBots.clear();
     this.debugOverlay.clear();
     this.states.clear();
     this.session.clear();
@@ -763,6 +784,27 @@ export class IrcManager {
           : type === "notice" && eq(e.nick || "", "Global")
             ? STATUS
             : e.nick || STATUS;
+        // Trailing bot completion notices (e.g. "** Transfer Completed ...") should not reopen an auto-closed XDCC bot PM.
+        if (type === "notice" && target !== STATUS && !channel(target)) {
+          const graceKey = `${id}\n${target.toLowerCase()}`;
+          const until = this.recentlyCompletedBots.get(graceKey);
+          if (until) {
+            if (until > Date.now() && !s.buffers.some((b) => eq(b.target, target))) {
+              this.db.message({
+                networkId: id,
+                target,
+                type: "notice",
+                fromNick: e.nick || "",
+                text: String(e.message || ""),
+                isMention: false,
+                detectedPacks: [],
+                timestamp: Date.now(),
+              });
+              return;
+            }
+            if (until <= Date.now()) this.recentlyCompletedBots.delete(graceKey);
+          }
+        }
         this.log(
           id,
           target,

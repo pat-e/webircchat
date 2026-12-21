@@ -1798,3 +1798,68 @@ it("turns /list connection-warmup cooldowns into a channel_list timer instead of
   );
   expect((await app.inject("/api/alerts")).json()).toEqual([]);
 });
+
+it("auto-closes the XDCC bot PM after transfer completion and ignores trailing completion notices", async () => {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+
+  const conn = once(server, "connection");
+  const net = (
+    await app.inject({
+      method: "POST",
+      url: "/api/networks",
+      payload: { host: "127.0.0.1", port, nick: "Me", autoConnect: true },
+    })
+  ).json();
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+
+  const dccSrv = await listen();
+  let raw = "";
+  let welcomed = false;
+  let offered = false;
+  peer.on("data", (chunk: Buffer) => {
+    raw += chunk.toString();
+    if (!welcomed && raw.includes("NICK Me")) {
+      welcomed = true;
+      peer.write(":irc.local 001 Me :Welcome\r\n");
+    }
+    if (!offered && raw.includes("PRIVMSG SakuraServ :xdcc send #1")) {
+      offered = true;
+      peer.write(":SakuraServ!bot@irc.local NOTICE Me :** Sending you pack #1\r\n");
+      peer.write(`:SakuraServ!bot@irc.local PRIVMSG Me :\x01DCC SEND episode.mkv 2130706433 ${dccSrv.port} 5\x01\r\n`);
+    }
+  });
+
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].status).toBe("connected"),
+  );
+  const dccConn = once(dccSrv.server, "connection");
+  await app.inject({
+    method: "POST",
+    url: "/api/xdcc/transfers",
+    payload: { networkId: net.id, bot: "SakuraServ", packNumber: 1 },
+  });
+  const [dccSock] = await dccConn;
+  // Bot PM buffer exists while downloading
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].buffers.some((b: { target: string }) => b.target === "SakuraServ")).toBe(true),
+  );
+  dccSock.end(Buffer.from("hello"));
+
+  // Once transfer finishes, SakuraServ PM auto-closes from buffers
+  await vi.waitFor(async () => {
+    const st = (await app.inject("/api/state")).json();
+    expect(st.transfers[0].status).toBe("completed");
+    expect(st.states[0].buffers.some((b: { target: string }) => b.target === "SakuraServ")).toBe(false);
+  });
+
+  // Trailing "** Transfer Completed" notice shortly afterward must NOT reopen the closed bot PM
+  peer.write(":SakuraServ!bot@irc.local NOTICE Me :** Transfer Completed (5 bytes)\r\n");
+  await new Promise((r) => setTimeout(r, 80));
+  expect(
+    (await app.inject("/api/state")).json().states[0].buffers.some((b: { target: string }) => b.target === "SakuraServ"),
+  ).toBe(false);
+});

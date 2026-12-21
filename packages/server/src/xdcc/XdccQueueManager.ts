@@ -19,6 +19,8 @@ interface IRC {
   join: (id: string, channel: string) => void;
   say: (id: string, bot: string, text: string) => void;
   ctcp: (id: string, bot: string, text: string) => void;
+  onTransferStarted?: (id: string, bot: string) => void;
+  onTransferCompleted?: (id: string, bot: string) => void;
 }
 const busy = (t: Transfer) =>
   ["requesting", "waiting_bot", "downloading"].includes(t.status);
@@ -201,7 +203,18 @@ export class XdccQueueManager {
     )
       this.scheduleSave();
     this.push("transfer_update", t);
-    if (p.status === "completed") this.alerts.resolveByKey(`xdcc:${t.id}`, "Completed");
+    if (p.status === "completed") {
+      this.alerts.resolveByKey(`xdcc:${t.id}`, "Completed");
+      const hasMoreFromBot = this.items.some(
+        (other) =>
+          other.id !== t.id &&
+          same(other, t.networkId, t.bot) &&
+          (pending(other) || other.status === "extracting"),
+      );
+      if (!hasMoreFromBot) {
+        this.irc.onTransferCompleted?.(t.networkId, t.bot);
+      }
+    }
   }
   get(id: string) {
     const t = this.items.find((t) => t.id === id);
@@ -251,6 +264,7 @@ export class XdccQueueManager {
       autoResume: false,
     });
     this.items.push(t);
+    this.irc.onTransferStarted?.(networkId, bot);
     if (ssl) this.forceSsl.add(t.id);
     this.update(t, {});
     this.scheduleSave();
@@ -461,6 +475,7 @@ export class XdccQueueManager {
   }
   private async start(t: Transfer, o: Offer) {
     this.accepted.delete(t.id);
+    this.irc.onTransferStarted?.(t.networkId, t.bot);
     const c = new AbortController();
     this.running.set(t.id, c);
     const willExtract =

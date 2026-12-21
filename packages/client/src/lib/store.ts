@@ -481,6 +481,16 @@ export function handleEvent(ev: ServerEvent) {
           delete next[ev.data.networkId];
           patch.channelListCache = next;
         }
+        const a = s.active;
+        if (
+          a &&
+          a.networkId === ev.data.networkId &&
+          a.target !== STATUS &&
+          !/^[#&+!]/.test(a.target) &&
+          !ev.data.buffers.some((b) => b.target.toLowerCase() === a.target.toLowerCase())
+        ) {
+          patch.active = { networkId: ev.data.networkId, target: STATUS };
+        }
         return patch;
       });
       break;
