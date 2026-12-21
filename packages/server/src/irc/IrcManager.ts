@@ -204,7 +204,18 @@ export class IrcManager {
       });
     status("connecting");
     on("reconnecting", () => status("reconnecting"));
-    on("socket close", () => {
+    on("socket close", (err) => {
+      if (err && typeof err === "object") {
+        const code = String(err.code || "");
+        const certErr = /SELF_SIGNED|CERT_|UNABLE_TO_VERIFY/i.test(code);
+        const detail = err.message || code || String(err);
+        log(
+          certErr
+            ? `TLS error (${detail}) — disable "Reject unauthorized certificates" in network settings if you trust this server.`
+            : `Connection closed: ${detail}`,
+          "error",
+        );
+      }
       this.clearNetworkPrunes(id);
       for (const b of s.buffers) {
         b.joined = false;

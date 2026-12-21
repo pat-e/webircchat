@@ -56,7 +56,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
   const [port, setPort] = useState(String(init.port));
   const [portTouched, setPortTouched] = useState(editing);
   const [tls, setTls] = useState(init.tls);
-  const [reject, setReject] = useState(network?.rejectUnauthorized ?? true);
+  const [reject, setReject] = useState(network?.rejectUnauthorized ?? ("rejectUnauthorized" in init ? init.rejectUnauthorized ?? true : true));
   const [nick, setNick] = useState(network?.nick ?? settings?.defaultNick ?? "");
   const [altNick, setAltNick] = useState(network?.altNick ?? settings?.defaultAltNick ?? "");
   const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "");
@@ -84,6 +84,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
     setHost(u.host);
     setPort(String(u.port));
     setTls(u.tls);
+    setReject(matchedPreset?.rejectUnauthorized ?? true);
     setPortTouched(true);
     setAutoJoin((u.channels.length ? u.channels : matchedPreset?.autoJoin ?? []).join("\n"));
   };
@@ -95,6 +96,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
     setHost(p.host);
     setPort(String(p.port));
     setTls(p.tls);
+    setReject(p.rejectUnauthorized ?? true);
     setPortTouched(false);
     setAutoJoin((p.autoJoin ?? []).join("\n"));
   };
@@ -113,7 +115,7 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
       try {
         await api.createNetwork({
           name: p.name, host: p.host.trim(), port: p.port, tls: p.tls,
-          rejectUnauthorized: true, autoJoin: p.autoJoin ?? [], autoConnect,
+          rejectUnauthorized: p.rejectUnauthorized ?? true, autoJoin: p.autoJoin ?? [], autoConnect,
           nick: settings?.defaultNick?.trim() || undefined,
           altNick: settings?.defaultAltNick?.trim() || undefined,
           username: settings?.defaultUsername?.trim() || undefined,
