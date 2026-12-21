@@ -43,6 +43,8 @@ export interface Network {
   username: string;
   realname: string;
   password: string;
+  saslEnabled?: boolean;
+  saslUseNickServ?: boolean;
   saslUsername: string;
   saslPassword: string;
   autoJoin: string[];

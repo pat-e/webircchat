@@ -65,6 +65,8 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
   const [username, setUsername] = useState(network?.username ?? settings?.defaultUsername ?? "");
   const [realname, setRealname] = useState(network?.realname ?? settings?.defaultRealname ?? "WebIRC");
   const [password, setPassword] = useState("");
+  const [saslEnabled, setSaslEnabled] = useState(Boolean(network?.saslEnabled ?? network?.saslUsername));
+  const [saslUseNickServ, setSaslUseNickServ] = useState(Boolean(network?.saslUseNickServ));
   const [saslUser, setSaslUser] = useState(network?.saslUsername ?? "");
   const [saslPass, setSaslPass] = useState("");
   const [autoJoin, setAutoJoin] = useState((init.autoJoin ?? []).join("\n"));
@@ -154,6 +156,8 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
       altNick: altNick.trim(),
       username: username.trim() || settings?.defaultUsername || undefined,
       realname: realname.trim() || "WebIRC",
+      saslEnabled,
+      saslUseNickServ: saslEnabled && saslUseNickServ,
       saslUsername: saslUser.trim(),
       autoJoin: splitList(autoJoin),
       autoConnect,
@@ -338,12 +342,46 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
             <input type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
           </Field>
           <div className="hidden sm:block" />
-          <Field label="SASL username">
-            <input className={inputCls} value={saslUser} onChange={(e) => setSaslUser(e.target.value)} autoComplete="off" />
-          </Field>
-          <Field label="SASL password" hint={editing ? "Leave blank to keep the stored password" : undefined}>
-            <input type="password" className={inputCls} value={saslPass} onChange={(e) => setSaslPass(e.target.value)} autoComplete="new-password" />
-          </Field>
+          <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 sm:col-span-2">
+            <Check
+              checked={saslEnabled}
+              onChange={(v) => {
+                setSaslEnabled(v);
+                if (v && !saslUser.trim() && settings?.hasDefaultNickServPassword) setSaslUseNickServ(true);
+              }}
+              label="Enable SASL"
+              hint="Authenticate during login before joining channels (recommended on Libera.Chat and VPS/VM servers)."
+            />
+            {saslEnabled && (
+              <div className="space-y-3 border-t border-zinc-800/80 pt-3">
+                <Check
+                  checked={saslUseNickServ}
+                  onChange={setSaslUseNickServ}
+                  label="Use NickServ credentials"
+                  hint={
+                    settings?.hasDefaultNickServPassword
+                      ? `Uses this network's nick (${nick.trim() || "auto"}) and your saved Default NickServ password from Settings.`
+                      : "Uses this network's nick and your Default NickServ password from Settings."
+                  }
+                />
+                {saslUseNickServ && !settings?.hasDefaultNickServPassword && (
+                  <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
+                    No Default NickServ password is saved in Settings yet — save one in Settings, or uncheck to enter custom SASL credentials below.
+                  </p>
+                )}
+                {!saslUseNickServ && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="SASL username">
+                      <input className={inputCls} value={saslUser} onChange={(e) => setSaslUser(e.target.value)} autoComplete="off" />
+                    </Field>
+                    <Field label="SASL password" hint={editing ? "Leave blank to keep the stored password" : undefined}>
+                      <input type="password" className={inputCls} value={saslPass} onChange={(e) => setSaslPass(e.target.value)} autoComplete="new-password" />
+                    </Field>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <Field label="Auto-join channels" hint="Comma or newline separated">
             <textarea className={inputCls + " h-24 font-mono"} value={autoJoin} onChange={(e) => setAutoJoin(e.target.value)} placeholder={"#channel\n#another"} />
           </Field>

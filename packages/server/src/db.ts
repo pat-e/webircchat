@@ -14,7 +14,7 @@ import type {
 } from "@webircchat/shared";
 import { config, networkSchema, randomWirc, settingsSchema } from "./config";
 const json = ["autoJoin", "performCommands", "detectedPacks"],
-  bool = ["tls", "rejectUnauthorized", "autoConnect", "isMention", "autoResume"];
+  bool = ["tls", "rejectUnauthorized", "autoConnect", "isMention", "autoResume", "saslEnabled", "saslUseNickServ"];
 function decode<T>(row: any): T {
   for (const k of json) if (k in row) row[k] = JSON.parse(row[k]);
   for (const k of bool) if (k in row) row[k] = !!row[k];
@@ -51,7 +51,7 @@ export class DB {
     this.sql.pragma("journal_mode = WAL");
     this.sql.exec(`
  CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,key TEXT,category TEXT,networkId TEXT,networkName TEXT,target TEXT,title TEXT,message TEXT,status TEXT,resolutionNote TEXT,count INTEGER,createdAt INTEGER,updatedAt INTEGER,resolvedAt INTEGER);
- CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);
+ CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);
  CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,networkId REFERENCES networks ON DELETE CASCADE,target TEXT COLLATE NOCASE,type,fromNick,text,timestamp,isMention,detectedPacks);
  CREATE INDEX IF NOT EXISTS history ON messages(networkId,target,id);
  CREATE TABLE IF NOT EXISTS xdcc_transfers(id TEXT PRIMARY KEY,networkId REFERENCES networks ON DELETE CASCADE,channel,bot,packNumber,filename,totalBytes,receivedBytes,status,mode,queuePosition,statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,createdAt,updatedAt,completedAt,autoResume INTEGER DEFAULT 0);
@@ -59,6 +59,12 @@ export class DB {
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);`);
     if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('xdcc_transfers') WHERE name='autoResume'").get())
       this.sql.exec("ALTER TABLE xdcc_transfers ADD COLUMN autoResume INTEGER DEFAULT 0");
+    if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('networks') WHERE name='saslEnabled'").get()) {
+      this.sql.exec("ALTER TABLE networks ADD COLUMN saslEnabled INTEGER DEFAULT 0");
+      this.sql.exec("UPDATE networks SET saslEnabled=1 WHERE COALESCE(saslUsername,'') != ''");
+    }
+    if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('networks') WHERE name='saslUseNickServ'").get())
+      this.sql.exec("ALTER TABLE networks ADD COLUMN saslUseNickServ INTEGER DEFAULT 0");
     const saved = Object.fromEntries(
       (this.sql.prepare("SELECT * FROM settings").all() as any[]).map((r) => [
         r.key,

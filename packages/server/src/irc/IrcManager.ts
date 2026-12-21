@@ -456,8 +456,10 @@ export class IrcManager {
       status("connected");
       this.updateSession(id, true);
       const current = this.db.network(id);
-      for (const cmd of current.performCommands)
+      for (const cmd of current.performCommands) {
+        if (s.identified && /\b(?:nickserv|ns)\b.*\bidentify\b/i.test(cmd)) continue;
         cmd.startsWith("/") ? this.send(id, STATUS, cmd) : c.raw(cmd);
+      }
       const joinTargets = uniqueChannels([
         ...current.autoJoin,
         ...(this.session.get(id)?.channels ?? []),
@@ -666,6 +668,16 @@ export class IrcManager {
       listItems.sort((a, b) => b.users - a.users || a.channel.localeCompare(b.channel));
       this.push("channel_list", { networkId: id, status: "done", channels: listItems });
     });
+    const saslAccount = n.saslEnabled
+      ? n.saslUseNickServ
+        ? n.nick
+        : n.saslUsername
+      : "";
+    const saslPassword = n.saslEnabled
+      ? n.saslUseNickServ
+        ? this.db.settings.defaultNickServPassword
+        : n.saslPassword
+      : "";
     c.connect({
       host: n.host,
       port: n.port,
@@ -675,9 +687,10 @@ export class IrcManager {
       username: n.username,
       gecos: n.realname,
       password: n.password,
-      account: n.saslUsername
-        ? { account: n.saslUsername, password: n.saslPassword }
-        : undefined,
+      account:
+        saslAccount && saslPassword
+          ? { account: saslAccount, password: saslPassword }
+          : undefined,
       auto_reconnect_max_retries: Infinity,
     });
   }

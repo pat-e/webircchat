@@ -64,6 +64,8 @@ export const networkSchema = z.object({
   username: atom.default(() => randomWirc()),
   realname: line.default("WebIRC"),
   password: line.default(""),
+  saslEnabled: z.boolean().default(false),
+  saslUseNickServ: z.boolean().default(false),
   saslUsername: line.default(""),
   saslPassword: line.default(""),
   autoJoin: z.array(atom).default([]),

@@ -129,3 +129,32 @@ it("shows primary language hints in the preset dropdown and Multi-connect list",
   expect(container.textContent).toContain("Italian");
   expect(container.textContent).toContain("English");
 });
+
+it("supports Enable SASL and Use NickServ credentials in the network editor", async () => {
+  setState({
+    networks: [existing],
+    settings: { ...getState().settings!, hasDefaultNickServPassword: true } as PublicSettings,
+  });
+  vi.spyOn(api, "updateNetwork").mockResolvedValue({ ...existing, saslEnabled: true, saslUseNickServ: true });
+  await act(async () => root.render(<NetworkModal network={existing} onClose={close} />));
+
+  const findCheck = (label: string) =>
+    [...container.querySelectorAll("label")].find((l) => l.textContent?.includes(label))!.querySelector<HTMLInputElement>("input")!;
+
+  expect(container.textContent).not.toContain("Use NickServ credentials");
+  await act(async () => findCheck("Enable SASL").click());
+  // Automatically selects "Use NickServ credentials" when a default password is saved
+  expect(findCheck("Use NickServ credentials").checked).toBe(true);
+  expect(container.textContent).not.toContain("SASL username");
+
+  // Unchecking reveals custom SASL fields; re-checking hides them again
+  await act(async () => findCheck("Use NickServ credentials").click());
+  expect(container.textContent).toContain("SASL username");
+  await act(async () => findCheck("Use NickServ credentials").click());
+
+  await click("Save changes");
+  expect(vi.mocked(api.updateNetwork)).toHaveBeenCalledWith(
+    existing.id,
+    expect.objectContaining({ saslEnabled: true, saslUseNickServ: true }),
+  );
+});

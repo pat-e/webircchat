@@ -1340,3 +1340,65 @@ it("does not stay identified when NickServ requires email confirmation after reg
   peer.write(":NickServ!services@irc NOTICE Me :Me has now been verified.\r\n");
   await vi.waitFor(async () => expect(await identified()).toBe(true));
 });
+
+it("authenticates via SASL using Default NickServ credentials and skips redundant IDENTIFY", async () => {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const db = new DB(opts.configDir);
+  db.updateSettings({ defaultNickServPassword: "my-ns-password" });
+  const network = db.saveNetwork({
+    host: "127.0.0.1",
+    port,
+    nick: "MyNick",
+    saslEnabled: true,
+    saslUseNickServ: true,
+    performCommands: ["/msg NickServ IDENTIFY oldpass", "/mode MyNick +i"],
+    autoConnect: true,
+  });
+  db.sql.close();
+
+  const conn = once(server, "connection");
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+
+  let raw = "";
+  let sentCapAck = false;
+  let sentAuthPlus = false;
+  let sentLoggedIn = false;
+  peer.on("data", (chunk: Buffer) => {
+    raw += chunk.toString();
+    if (!sentCapAck && raw.includes("CAP LS")) {
+      sentCapAck = true;
+      peer.write(":irc.local CAP * LS :sasl\r\n");
+    }
+    if (!sentAuthPlus && raw.includes("CAP REQ") && raw.includes("sasl")) {
+      peer.write(":irc.local CAP * ACK :sasl\r\n");
+    }
+    if (!sentAuthPlus && raw.includes("AUTHENTICATE PLAIN")) {
+      sentAuthPlus = true;
+      peer.write("AUTHENTICATE +\r\n");
+    }
+    const expectedB64 = Buffer.from("MyNick\0MyNick\0my-ns-password").toString("base64");
+    if (!sentLoggedIn && raw.includes(`AUTHENTICATE ${expectedB64}`)) {
+      sentLoggedIn = true;
+      peer.write(
+        ":irc.local 900 MyNick MyNick!u@h MyNick :You are now logged in as MyNick\r\n" +
+        ":irc.local 903 MyNick :SASL authentication successful\r\n" +
+        ":irc.local 001 MyNick :Welcome\r\n",
+      );
+    }
+  });
+
+  await vi.waitFor(async () => {
+    const st = (await app.inject("/api/state")).json().states[0];
+    expect(st).toMatchObject({ status: "connected", identified: true });
+  });
+  await vi.waitFor(() => expect(raw).toContain("MODE MyNick +i"));
+  expect(raw).not.toContain("PRIVMSG NickServ :IDENTIFY");
+  expect((await app.inject(`/api/networks/${network.id}`)).json()).toMatchObject({
+    saslEnabled: true,
+    saslUseNickServ: true,
+  });
+});
