@@ -264,10 +264,12 @@ export function SettingsView() {
                   <dd className="text-xs">
                     {cfg.authEnabled && cfg.externalAuth ? (
                       <span className="font-medium text-emerald-300">
-                        Internal (AUTH_PASSWORD) + External ({cfg.externalAuth})
+                        Internal ({cfg.authUsernameEnabled ? "AUTH_USERNAME + AUTH_PASSWORD" : "AUTH_PASSWORD"}) + External ({cfg.externalAuth})
                       </span>
                     ) : cfg.authEnabled ? (
-                      <span className="font-medium text-emerald-300">Internal auth (AUTH_PASSWORD)</span>
+                      <span className="font-medium text-emerald-300">
+                        Internal auth ({cfg.authUsernameEnabled ? "AUTH_USERNAME + AUTH_PASSWORD" : "AUTH_PASSWORD"})
+                      </span>
                     ) : cfg.externalAuth ? (
                       <span className="font-medium text-emerald-300">Externally secured ({cfg.externalAuth})</span>
                     ) : (

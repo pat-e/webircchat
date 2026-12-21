@@ -79,18 +79,21 @@ export async function buildServer(
     if (!protectedPath && (req.method === "GET" || req.method === "HEAD"))
       return;
     const auth = req.headers.authorization || "";
+    const reqUser = opts.username || "";
+    const expected = reqUser ? `${reqUser}:${opts.password}` : opts.password;
     let value = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (auth.startsWith("Basic ")) {
       const pair = Buffer.from(auth.slice(6), "base64").toString();
-      if (pair.includes(":")) value = pair.slice(pair.indexOf(":") + 1);
+      if (reqUser) value = pair;
+      else if (pair.includes(":")) value = pair.slice(pair.indexOf(":") + 1);
     }
     if (path === base + "/ws" && !value)
       value = new URLSearchParams(req.url.split("?")[1]).get("token") || "";
-    if (!timingSafeEqual(digest(value), digest(opts.password)))
+    if (!timingSafeEqual(digest(value), digest(expected)))
       return reply
         .header("WWW-Authenticate", 'Basic realm="WebIRC"')
         .code(401)
-        .send({ error: "Unauthorized" });
+        .send({ error: "Unauthorized", usernameRequired: Boolean(reqUser) });
   });
   app.register(async (a) => api(a, db, irc, q, alerts, uiPrefs, push, state, base, opts), {
     prefix: base + "/api",

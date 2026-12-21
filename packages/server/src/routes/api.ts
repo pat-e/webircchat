@@ -40,6 +40,7 @@ export function api(
     incompleteDir?: string;
     configDir?: string;
     history?: number;
+    username?: string;
     password?: string;
     externalAuth?: string;
   } = {},
@@ -69,6 +70,7 @@ export function api(
       configDir: paths.configDir ?? "",
       historyLimit: paths.history ?? 0,
       authEnabled: Boolean(paths.password),
+      authUsernameEnabled: Boolean(paths.password && paths.username),
       externalAuth: paths.externalAuth || headerAuth,
     };
   });

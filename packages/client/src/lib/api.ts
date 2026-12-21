@@ -60,7 +60,7 @@ export class ApiError extends Error {
   }
 }
 
-type AuthListener = () => void;
+type AuthListener = (usernameRequired: boolean) => void;
 let onUnauthorized: AuthListener = () => {};
 export const setUnauthorizedHandler = (fn: AuthListener) => (onUnauthorized = fn);
 
@@ -85,10 +85,6 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     headers: { ...authHeaders(), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401) {
-    onUnauthorized();
-    throw new ApiError("Unauthorized", 401);
-  }
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -97,6 +93,11 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     } catch {
       data = text;
     }
+  }
+  if (res.status === 401) {
+    const usernameRequired = Boolean(data && typeof data === "object" && "usernameRequired" in data && (data as { usernameRequired?: unknown }).usernameRequired);
+    onUnauthorized(usernameRequired);
+    throw new ApiError("Unauthorized", 401);
   }
   if (!res.ok) {
     const msg =
@@ -155,6 +156,7 @@ export interface ServerConfig {
   configDir?: string;
   historyLimit?: number;
   authEnabled?: boolean;
+  authUsernameEnabled?: boolean;
   externalAuth?: string;
 }
 export interface ParsedPaste {

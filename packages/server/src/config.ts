@@ -10,6 +10,7 @@ export const config = {
   basePath: ("/" + (e.BASE_PATH || ""))
     .replace(/^\/+/, "/")
     .replace(/\/+$/, ""),
+  username: (e.AUTH_USERNAME || "").trim(),
   password: e.AUTH_PASSWORD || "",
   externalAuth: (e.EXTERNAL_AUTH || "").trim(),
   configDir: dir("CONFIG_DIR", "config"),

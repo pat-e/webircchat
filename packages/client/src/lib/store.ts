@@ -48,6 +48,7 @@ export interface AppState {
   ready: boolean;
   ws: "connecting" | "open" | "closed";
   authRequired: boolean;
+  authUsernameRequired: boolean;
   networks: PublicNetwork[];
   netStates: Record<string, NetworkState>;
   alerts: Alert[];
@@ -158,6 +159,7 @@ let state: AppState = {
   ready: false,
   ws: "connecting",
   authRequired: false,
+  authUsernameRequired: false,
   networks: [],
   netStates: {},
   alerts: [],
@@ -744,16 +746,17 @@ export function stopConnection() {
   socket = null;
 }
 
-setUnauthorizedHandler(() => {
-  if (!state.authRequired) {
+setUnauthorizedHandler((usernameRequired) => {
+  if (!state.authRequired || state.authUsernameRequired !== usernameRequired) {
     stopConnection();
-    setState({ authRequired: true, ws: "closed" });
+    setState({ authRequired: true, authUsernameRequired: usernameRequired, ws: "closed" });
   }
 });
 
-/** Called by the login modal. Resolves true when the token was accepted. */
-export async function login(password: string): Promise<boolean> {
-  setToken(password);
+/** Called by the login modal. Resolves true when the credentials were accepted. */
+export async function login(password: string, username = ""): Promise<boolean> {
+  const token = state.authUsernameRequired || username ? `${username}:${password}` : password;
+  setToken(token);
   try {
     const d = await api.state();
     applyState(d);

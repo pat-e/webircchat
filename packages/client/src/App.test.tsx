@@ -484,3 +484,35 @@ it("caches fetched channel lists for instant reopen and supports Wrap topics tog
   expect(calls.filter((c) => c.endsWith("/send"))).toHaveLength(1);
   expect(host.textContent).toContain("A very long channel topic with rules");
 });
+
+it("shows Username and Password inputs when server requires AUTH_USERNAME", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("authorization");
+      if (auth !== "Bearer pat:secret") {
+        return new Response(JSON.stringify({ error: "Unauthorized", usernameRequired: true }), { status: 401 });
+      }
+      const body = url.includes("/messages") ? history : url.includes("/state") ? state : { basePath: "" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  setState({ ready: false, authRequired: false, authUsernameRequired: false, channelList: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Username");
+  expect(dialog.textContent).toContain("Password");
+  const userInput = dialog.querySelector<HTMLInputElement>('input[type="text"]')!;
+  const passInput = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+  typeValue(userInput, "pat");
+  typeValue(passInput, "secret");
+  await click("Sign in");
+  await flush();
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.textContent).toContain("Rizon");
+});

@@ -1480,4 +1480,19 @@ it("reports internal, external, and reverse-proxy authentication status via /api
   expect(
     (await app2.inject({ url: "/api/config", headers: { "remote-user": "pat" } })).json(),
   ).toMatchObject({ authEnabled: false, externalAuth: "Reverse proxy" });
+
+  const app3 = await buildServer({ ...(await temp()), basePath: "", username: "pat", password: "secret", externalAuth: "" });
+  cleanup.push(() => app3.close());
+  const unauth = await app3.inject("/api/state");
+  expect(unauth.statusCode).toBe(401);
+  expect(unauth.json()).toMatchObject({ usernameRequired: true });
+  // Password alone or wrong username is rejected
+  expect((await app3.inject({ url: "/api/state", headers: { authorization: "Bearer secret" } })).statusCode).toBe(401);
+  expect((await app3.inject({ url: "/api/state", headers: { authorization: "Bearer other:secret" } })).statusCode).toBe(401);
+  // Correct username + password succeeds via Bearer and Basic
+  expect((await app3.inject({ url: "/api/state", headers: { authorization: "Bearer pat:secret" } })).statusCode).toBe(200);
+  const basic = Buffer.from("pat:secret").toString("base64");
+  const cfgRes = await app3.inject({ url: "/api/config", headers: { authorization: `Basic ${basic}` } });
+  expect(cfgRes.statusCode).toBe(200);
+  expect(cfgRes.json()).toMatchObject({ authEnabled: true, authUsernameEnabled: true });
 });

@@ -15,6 +15,7 @@ services:
       UMASK: "${UMASK:-002}"
       TZ: "${TZ:-UTC}"
       BASE_PATH: "${BASE_PATH:-}"
+      # AUTH_USERNAME: "admin"   # optional: require both username and password
       # AUTH_PASSWORD: "${AUTH_PASSWORD:?Set AUTH_PASSWORD in .env}"
       # EXTERNAL_AUTH: "Authelia" # or "Nginx Basic Auth" when secured by a reverse proxy
       # DCC_PASSIVE_ENABLED: "true"

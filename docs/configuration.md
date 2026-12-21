@@ -7,6 +7,7 @@
 | `PORT` | `9000` | HTTP / WebSocket listening port inside the container. |
 | `HOST` | `0.0.0.0` | Bind address inside the container (bind `127.0.0.1:9000:9000` on the host when behind a reverse proxy). |
 | `BASE_PATH` | *(empty)* | Optional URL subpath prefix, e.g. `/irc`. Both `/irc` and `/irc/` work; `/irc` redirects to `/irc/`. |
+| `AUTH_USERNAME` | *(empty)* | Optional username paired with `AUTH_PASSWORD`. When set, built-in sign-in requires both username and password. |
 | `AUTH_PASSWORD` | *(empty)* | Optional built-in password for standalone use. Leave empty when behind Authelia or another SSO proxy. |
 | `EXTERNAL_AUTH` | *(empty)* | Optional display label for external reverse-proxy authentication shown in Settings (e.g. `Authelia`, `Nginx Basic Auth`). |
 | `CONFIG_DIR` | `/config` *(prod)* / `./data/config` *(dev)* | Directory storing `webircchat.db` (networks, settings, scrollback, transfer history, pack index). Keep private. |
