@@ -39,4 +39,5 @@ By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webirc
 
 - [sbox-pack integration](docs/sbox-pack.md) — Compose profile fragment, nginx `/irc/` WebSocket + Authelia config, and Passive DCC notes
 - [Configuration & development](docs/configuration.md) — Environment variables, subpath routing, auth, Passive DCC, and running from source
+- [Backup & server migration](docs/migration.md) — Moving `/config` (and optionally `/irc`) cleanly between Docker hosts
 - [REST API & WebSocket reference](docs/api.md) — Endpoints and realtime WebSocket event protocol
