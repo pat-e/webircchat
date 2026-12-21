@@ -1,0 +1,73 @@
+# Configuration & Development
+
+## Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `9000` | HTTP / WebSocket listening port inside the container. |
+| `HOST` | `0.0.0.0` | Bind address inside the container (bind `127.0.0.1:9000:9000` on the host when behind a reverse proxy). |
+| `BASE_PATH` | *(empty)* | Optional URL subpath prefix, e.g. `/irc`. Both `/irc` and `/irc/` work; `/irc` redirects to `/irc/`. |
+| `AUTH_PASSWORD` | *(empty)* | Optional password for standalone use. Leave empty when behind Authelia or another SSO proxy. |
+| `CONFIG_DIR` | `/config` *(prod)* / `./data/config` *(dev)* | Directory storing `webircchat.db` (networks, settings, scrollback, transfer history, pack index). Keep private. |
+| `DOWNLOAD_DIR` | `/irc/downloads` *(prod)* / `./data/irc/downloads` *(dev)* | Completed XDCC downloads. |
+| `INCOMPLETE_DIR` | `/irc/incomplete` *(prod)* / `./data/irc/incomplete` *(dev)* | In-progress transfers (moved atomically to `DOWNLOAD_DIR` when complete). |
+| `HISTORY_LIMIT` | `2000` | Maximum stored chat messages per channel / conversation. |
+| `PUID` / `PGID` | `1000` / `1000` | User and group ID the container runs as (controls file ownership on mounted volumes). |
+| `UMASK` | `002` | File creation mask inside the container. |
+| `TZ` | `UTC` | Container timezone (used for log timestamps). |
+| `DCC_PASSIVE_ENABLED` | `false` | Initial default for Passive / Reverse DCC (can be toggled later in **Settings**). |
+| `DCC_PASSIVE_PORT_MIN` | `50000` | Start of the TCP port range used for Passive DCC listeners. |
+| `DCC_PASSIVE_PORT_MAX` | `50020` | End of the TCP port range used for Passive DCC listeners. |
+| `DCC_PUBLIC_IP` | *(auto-detect)* | Public IPv4 address advertised to bots during Passive DCC. |
+
+Settings changed in the web UI are persisted in SQLite and take precedence over environment defaults.
+
+## Subpath routing & reverse proxy
+
+When `BASE_PATH=/irc` is set:
+- The web client loads from `/irc/` with relative asset paths.
+- REST API endpoints live under `/irc/api/*`.
+- WebSocket upgrades live at `/irc/ws`.
+- Health checks respond on both `/healthz` and `/irc/healthz` (always unauthenticated).
+
+Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgrades with a generous read timeout (e.g. `3600s`). See [docs/sbox-pack.md](sbox-pack.md) for a ready-to-use nginx snippet.
+
+## Optional built-in authentication
+
+If `AUTH_PASSWORD` is set:
+- The static client shell loads without credentials so the login modal can render.
+- All `/api/*` and `/ws` requests require either `Authorization: Bearer <password>`, HTTP Basic auth (any username, password = `AUTH_PASSWORD`), or `?token=<password>` on the WebSocket URL.
+- Avoid logging query strings in reverse-proxy access logs when using `?token=`.
+
+## Passive / Reverse DCC
+
+Standard DCC `SEND` uses outbound TCP connections from your server to the bot and requires **no inbound ports**.
+
+Only enable Passive / Reverse DCC if you download from bots that sit behind NAT (`port = 0`):
+1. Publish and allow the TCP port range (default `50000–50020`) through Docker and your firewall.
+2. Enable **Passive / Reverse DCC** in **Settings** (or via `DCC_PASSIVE_ENABLED=true`).
+3. Optionally set **Public IP override** if auto-detection doesn't match your server's external IPv4 address.
+
+## Local development
+
+Requires Node 20 and npm 9+.
+
+```sh
+npm ci
+npm run build
+npm test
+```
+
+Run the server and Vite dev client side by side:
+
+```sh
+npm run dev        # Fastify server on :9000
+npm run dev:client # Vite dev server (proxies /api and /ws to :9000)
+```
+
+To test a production build under a subpath locally:
+
+```sh
+npm run build
+BASE_PATH=/irc npm start
+```
