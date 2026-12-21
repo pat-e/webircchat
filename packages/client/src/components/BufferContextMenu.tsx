@@ -64,10 +64,12 @@ async function copyText(text: string, label: string) {
 
 export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const subRef = useRef<HTMLDivElement>(null);
   const prefs = useStore((s) => s.prefs);
   const [pos, setPos] = useState({ left: menu.x, top: menu.y });
   const [subOpen, setSubOpen] = useState<"mute" | "filter" | null>(null);
   const [flipLeft, setFlipLeft] = useState(false);
+  const [subTopOffset, setSubTopOffset] = useState<number>(0);
   const muted = isMutedEntry(menu.muteEntry);
   const remaining = formatMuteRemaining(menu.muteEntry);
   const isStatus = menu.target === STATUS;
@@ -83,8 +85,29 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
     const left = Math.max(pad, Math.min(menu.x, window.innerWidth - rect.width - pad));
     const top = Math.max(pad, Math.min(menu.y, window.innerHeight - rect.height - pad));
     setPos({ left, top });
-    setFlipLeft(left + rect.width + 215 > window.innerWidth);
+    setFlipLeft(left + rect.width + 245 > window.innerWidth);
   }, [menu.x, menu.y]);
+
+  useLayoutEffect(() => {
+    if (!subOpen) {
+      setSubTopOffset(0);
+      return;
+    }
+    const sub = subRef.current;
+    const parent = sub?.parentElement;
+    if (!sub || !parent) return;
+    const pad = 8;
+    const pRect = parent.getBoundingClientRect();
+    const sRect = sub.getBoundingClientRect();
+    const overflowBottom = pRect.top + sRect.height - (window.innerHeight - pad);
+    if (overflowBottom > 0) {
+      // Shift upward so the submenu stays fully inside the viewport (never clipping off the bottom or top).
+      const clampedTop = Math.max(pad, window.innerHeight - pad - sRect.height);
+      setSubTopOffset(clampedTop - pRect.top);
+    } else {
+      setSubTopOffset(0);
+    }
+  }, [subOpen, pos]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -211,8 +234,10 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
 
           {subOpen === "filter" && (
             <div
+              ref={subRef}
+              style={{ top: subTopOffset }}
               className={cx(
-                "absolute top-0 z-50",
+                "absolute z-50",
                 flipLeft ? "right-full pr-1" : "left-full pl-1",
               )}
             >
@@ -267,8 +292,10 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
 
         {subOpen === "mute" && (
           <div
+            ref={subRef}
+            style={{ top: subTopOffset }}
             className={cx(
-              "absolute top-0 z-50",
+              "absolute z-50",
               flipLeft ? "right-full pr-1" : "left-full pl-1",
             )}
           >
