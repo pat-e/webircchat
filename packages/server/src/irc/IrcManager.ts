@@ -221,8 +221,26 @@ export class IrcManager {
         setTimeout(() => this.connect(id), 30000),
       );
     });
-    for (const event of ["socket error", "irc error", "error"])
+    for (const event of ["socket error", "error"])
       on(event, (e) => log(e?.error || e?.message || String(e), "error"));
+    on("irc error", (e) => {
+      const msg = [
+        e?.channel || e?.nick,
+        e?.reason || e?.error || e?.message || String(e),
+      ]
+        .filter(Boolean)
+        .join(": ");
+      log(msg, "error");
+      this.push("error", `${n.name}: ${msg}`);
+    });
+    on("unknown command", (e) => {
+      const cmd = String(e?.command || "");
+      if (!/^[45]\d\d$/.test(cmd)) return;
+      const parts = Array.isArray(e?.params) ? e.params.slice(1).filter(Boolean) : [];
+      const msg = parts.length ? parts.join(": ") : `IRC error ${cmd}`;
+      log(`[${cmd}] ${msg}`, "error");
+      this.push("error", `${n.name}: ${msg}`);
+    });
     on("nick in use", (e) =>
       c.changeNick(
         n.altNick && e.nick !== n.altNick ? n.altNick : e.nick + "_",
