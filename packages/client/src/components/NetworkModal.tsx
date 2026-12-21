@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BUILTIN_NETWORK_PRESETS, parseSmartPaste, type NetworkPreset, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
-import { errText, getState, toast, useStore } from "../lib/store";
+import { errText, getState, setView, toast, useStore } from "../lib/store";
 import { Badge, Btn, Check, Field, inputCls, Modal } from "./ui";
 
 const custom: NetworkPreset = { id: "custom", name: "", host: "", port: 6697, tls: true };
@@ -197,6 +197,23 @@ function NetworkForm({ network, onClose, presets }: Props & { presets: NetworkPr
           </Btn>
           <Btn kind={multi ? "indigo" : "ghost"} aria-pressed={multi} disabled={busy} onClick={() => setMulti(true)}>
             Multi-connect <Badge>{available.length}</Badge>
+          </Btn>
+        </div>
+      )}
+      {!editing && !settings?.defaultNick?.trim() && (!settings?.defaultUsername || settings.defaultUsername === "webirc") && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
+          <span className="min-w-0 flex-1">
+            <strong>Tip:</strong> Want your own nick &amp; username applied across all new and Multi-connect networks? Set your <strong>Default IRC identity</strong> in Settings first.
+          </span>
+          <Btn
+            kind="outline"
+            className="shrink-0 !px-2.5 !py-1 text-xs"
+            onClick={() => {
+              onClose();
+              setView("settings");
+            }}
+          >
+            Open Settings
           </Btn>
         </div>
       )}
