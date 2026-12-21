@@ -1,6 +1,6 @@
 import { loadRequestRules, seedRequestRules } from "./src/requestRules";
 import { AlertManager } from "./src/alerts";
-import { BUILTIN_NETWORK_PRESETS, CHANNEL_REQUEST_RULES, parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
+import { parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import { parse, stringify } from "yaml";
@@ -421,7 +421,7 @@ it("retries timed out requests up to the configured count", async () => {
   expect(db.alerts()[0]).toMatchObject({ status: "resolved", resolutionNote: "Retrying" });
 });
 
-it("seeds request rules once and falls back when the image file is missing", async () => {
+it("seeds request rules once and upgrades only the empty legacy template", async () => {
   const { configDir } = await temp();
   const file = path.join(configDir, "request-rules.yml");
   await seedRequestRules(configDir);
@@ -431,34 +431,35 @@ it("seeds request rules once and falls back when the image file is missing", asy
   await fs.writeFile(file, "# user edits");
   await seedRequestRules(configDir);
   expect(await fs.readFile(file, "utf8")).toBe("# user edits");
+  await fs.writeFile(file, "includeBuiltIn: true\nrules: []");
+  expect(loadRequestRules(configDir)).toMatchObject({ rules: [], warning: undefined });
+  await seedRequestRules(configDir);
+  expect(loadRequestRules(configDir).rules).toHaveLength(3);
+  await fs.writeFile(file, "rules: []");
+  await seedRequestRules(configDir);
+  expect(loadRequestRules(configDir).rules).toEqual([]);
   await fs.unlink(file);
-  await seedRequestRules(configDir, path.join(configDir, "missing.yml"));
-  expect(parse(await fs.readFile(file, "utf8"))).toEqual({ includeBuiltIn: true, rules: [] });
+  expect(loadRequestRules(configDir).rules).toHaveLength(3);
 });
 
-it("merges runtime request rules over image and built-in rules ignoring case", async () => {
+it("uses only runtime request rules when present", async () => {
   const { configDir } = await temp();
   const image = path.join(configDir, "image.yml");
-  await fs.writeFile(image, `rules:
-  - host: abjects.net
-    announceChannel: "#beast-xdcc"
-    requestChannel: "#image"
-    commandPrefix: "!get"
-`);
+  await fs.writeFile(image, 'rules: [{announceChannel: "#other", requestChannel: "#image", commandPrefix: "!get"}]');
   await fs.writeFile(path.join(configDir, "request-rules.yml"), `rules:
-  - host: " Abjects.NET "
-    announceChannel: " #BEAST-XDCC "
+  - host: " Example.NET "
+    announceChannel: " #ANNOUNCE "
     requestChannel: " #custom "
     commandPrefix: " !fetch "
     sslCommandPrefix: " !secure "
 `);
   const { rules, warning } = loadRequestRules(configDir, image);
   expect(warning).toBeUndefined();
-  expect(rules).toHaveLength(CHANNEL_REQUEST_RULES.length);
+  expect(rules).toHaveLength(1);
   expect(rules[0]).toMatchObject({
-    host: "Abjects.NET", announceChannel: "#BEAST-XDCC", requestChannel: "#custom",
+    host: "Example.NET", announceChannel: "#ANNOUNCE", requestChannel: "#custom",
     commandPrefix: "!fetch", sslCommandPrefix: "!secure",
-    note: "Packs announced in #BEAST-XDCC are requested manually in #custom using !fetch.",
+    note: "Packs announced in #ANNOUNCE are requested manually in #custom using !fetch.",
   });
 });
 
@@ -469,7 +470,7 @@ it("warns on malformed YAML and skips only invalid request rules", async () => {
   cleanup.push(() => warn.mockRestore());
   await fs.writeFile(file, "rules: [");
   const fallback = loadRequestRules(configDir);
-  expect(fallback.rules).toEqual(CHANNEL_REQUEST_RULES);
+  expect(fallback.rules).toEqual([]);
   expect(fallback.warning).toContain("YAML");
   expect(warn).toHaveBeenCalledWith(fallback.warning);
   await fs.writeFile(file, `includeBuiltIn: false
@@ -494,7 +495,7 @@ it("GET /api/request-rules and state reload runtime edits under BASE_PATH", asyn
     const response = await app.inject("/irc/api/request-rules");
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      includeBuiltIn: false, configPath: file, rules: [rule],
+      configPath: file, rules: [rule],
     });
     const snapshot = await app.inject("/irc/api/state");
     expect(snapshot.json().requestRules).toEqual(response.json().rules);
@@ -505,6 +506,10 @@ it("seeds presets once and preserves runtime edits", async () => {
   const { configDir } = await temp();
   const file = path.join(configDir, "presets.yml");
   await seedPresets(configDir);
+  expect(await fs.readFile(path.join(configDir, "presets_manual.yml"), "utf8")).toBe(
+    await fs.readFile(path.resolve(__dirname, "../../presets_manual.yml"), "utf8"),
+  );
+  expect((await loadPresets(configDir)).presets).toHaveLength(15);
   expect(await fs.readFile(file, "utf8")).toBe(
     await fs.readFile(path.resolve(__dirname, "../../presets.yml"), "utf8"),
   );
@@ -534,35 +539,44 @@ presets:
   ]);
 });
 
-it("prefers runtime over image over built-ins by host and port", async () => {
+it("moves legacy custom presets to the manual file before restoring defaults", async () => {
   const { configDir } = await temp();
-  const image = path.join(configDir, "image.yml");
-  await fs.writeFile(
-    image,
-    `
-includeBuiltIn: false
-presets:
-  - {name: Image, host: irc.rizon.net}
-  - {name: Alternate, host: irc.rizon.net, port: 7000}
-  - {name: ImageLibera, host: irc.libera.chat}
-`,
-  );
-  await fs.writeFile(
-    path.join(configDir, "presets.yml"),
-    `
-includeBuiltIn: true
-presets:
-  - {name: Runtime, host: IRC.RIZON.NET}
-`,
-  );
-  const result = await loadPresets(configDir, image);
-  expect(result.presets).toHaveLength(BUILTIN_NETWORK_PRESETS.length + 1);
-  expect(result.presets.slice(0, 3).map((p) => p.name)).toEqual([
-    "Runtime",
-    "Alternate",
-    "ImageLibera",
+  const custom = { name: "Mine", host: "mine.example", autoJoin: ["#chat"] };
+  const file = path.join(configDir, "presets.yml");
+  await fs.writeFile(file, stringify({ includeBuiltIn: true, presets: [custom] }));
+  await seedPresets(configDir);
+  const result = await loadPresets(configDir);
+  expect(result.presets).toHaveLength(16);
+  expect(parse(await fs.readFile(result.manualPath, "utf8"))).toEqual({
+    includeDefaults: true, presets: [custom],
+  });
+  const legacy = "includeBuiltIn: true\npresets: []";
+  await fs.writeFile(file, legacy);
+  await seedPresets(configDir);
+  expect(await fs.readFile(file, "utf8")).toBe(legacy);
+  expect((await loadPresets(configDir)).presets).toMatchObject([{ ...custom, builtIn: false }]);
+});
+
+it("overrides defaults by case-insensitive host and port and can hide defaults", async () => {
+  const { configDir } = await temp();
+  const { configPath, manualPath, presets, warning } = await loadPresets(configDir);
+  expect(presets).toHaveLength(15);
+  expect(warning).toBeUndefined();
+  await fs.writeFile(configPath, `presets:
+  - {name: Default, host: irc.example.net}
+  - {name: Alternate, host: irc.example.net, port: 7000}
+`);
+  const custom = { name: "Manual", host: "IRC.EXAMPLE.NET" };
+  await fs.writeFile(manualPath, stringify({ presets: [custom] }));
+  expect((await loadPresets(configDir)).presets).toMatchObject([
+    { ...custom, builtIn: false }, { name: "Alternate", builtIn: true },
   ]);
-  expect(result.presets[3].builtIn).toBe(true);
+  for (const flag of ["includeDefaults", "includeBuiltIn"]) {
+    await fs.writeFile(manualPath, stringify({ [flag]: false, presets: [custom] }));
+    expect(await loadPresets(configDir)).toMatchObject({
+      includeDefaults: false, presets: [{ ...custom, builtIn: false }],
+    });
+  }
 });
 
 it("allows an intentionally empty preset list", async () => {
@@ -588,7 +602,7 @@ it("warns on malformed YAML and skips only invalid entries", async () => {
   await fs.writeFile(file, "presets: [");
   const fallback = await loadPresets(configDir, image);
   expect(fallback.warning).toContain("YAML");
-  expect(fallback.presets).toHaveLength(BUILTIN_NETWORK_PRESETS.length);
+  expect(fallback.presets).toEqual([]);
   await fs.writeFile(
     file,
     `
@@ -618,7 +632,8 @@ it("GET /api/presets reloads runtime edits under BASE_PATH", async () => {
     const response = await app.inject("/irc/api/presets");
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      includeBuiltIn: false,
+      includeDefaults: true,
+      manualPath: path.join(opts.configDir, "presets_manual.yml"),
       configPath: file,
       presets: expect.arrayContaining([expect.objectContaining({ name })]),
     });
@@ -1239,7 +1254,7 @@ it("waits for NickServ identification before auto-joining channels and suppresse
       port,
       nick: "Me",
       autoConnect: true,
-      autoJoin: ["#THE.SOURCE"],
+      autoJoin: ["#news"],
       performCommands: ["/msg NickServ IDENTIFY topsecret"],
     },
   });
@@ -1255,11 +1270,11 @@ it("waits for NickServ identification before auto-joining channels and suppresse
   // Must NOT treat NickServ's "This nickname is registered and protected." warning as identified
   peer.write(":NickServ!s@irc.local NOTICE Me :This nickname is registered and protected. If it is your nick, type /msg NickServ IDENTIFY password.\r\n");
   await new Promise((r) => setTimeout(r, 80));
-  expect(raw).not.toContain("JOIN #THE.SOURCE");
+  expect(raw).not.toContain("JOIN #news");
   expect(events.some((e) => e.type === "error" && e.data.includes("You have not registered"))).toBe(false);
   // Once NickServ accepts the password, JOIN is flushed immediately
   peer.write(":NickServ!s@irc.local NOTICE Me :Password accepted - you are now recognized.\r\n");
-  await vi.waitFor(() => expect(raw).toContain("JOIN #THE.SOURCE"));
+  await vi.waitFor(() => expect(raw).toContain("JOIN #news"));
 });
 
 it("suppresses recovered alerts and publishes only the latest pending detail at the first deadline", async () => {
@@ -1443,7 +1458,7 @@ it("does not stay identified when NickServ requires email confirmation after reg
   peer.write(":NickServ!services@irc NOTICE Me :Your email address has been confirmed.\r\n");
   await vi.waitFor(async () => expect(await identified()).toBe(true));
 
-  // Also handle Atheme/Libera.Chat order: activation instructions BEFORE "is now registered", then "has now been verified"
+  // Also handle Atheme order: activation instructions BEFORE "is now registered", then "has now been verified"
   peer.write(
     ":NickServ!services@irc NOTICE Me :An email containing nickname activation instructions has been sent to me@example.com.\r\n" +
     ":NickServ!services@irc NOTICE Me :If you do not complete registration within one day, your nickname will expire.\r\n" +
@@ -1452,7 +1467,7 @@ it("does not stay identified when NickServ requires email confirmation after reg
   await vi.waitFor(async () => expect(await identified()).toBe(false));
   peer.write(":NickServ!services@irc NOTICE Me :Me has now been verified.\r\n");
   await vi.waitFor(async () => expect(await identified()).toBe(true));
-  // Rizon flow: passcode prompt -> user submits confirm -> "Nickname ... registered under your account:" flips identified=true
+  // Passcode flow: passcode prompt -> user submits confirm -> "Nickname ... registered under your account:" flips identified=true
   peer.write(":NickServ!s@irc.local NOTICE Me :A passcode has been sent to me@example.com, please type /msg NickServ confirm <passcode> to complete registration\r\n");
   await vi.waitFor(async () =>
     expect((await app.inject("/api/state")).json().states[0].identified).toBe(false),
@@ -1697,7 +1712,16 @@ it("factory resets networks, alerts, ui.yml, and session.yml via POST /api/reset
   expect((await app.inject("/api/state")).json().networks).toHaveLength(1);
   expect(await fs.stat(path.join(dir, "ui.yml"))).toBeTruthy();
 
+  const { configPath, manualPath } = await loadPresets(dir);
+  const edited = "presets: [{name: Keep, host: keep.example}]";
+  await fs.writeFile(configPath, edited);
+  await fs.writeFile(manualPath, "includeDefaults: false\npresets: []");
   const res = await app.inject({ method: "POST", url: "/api/reset" });
+  await expect(fs.stat(manualPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(configPath, "utf8")).toBe(edited);
+  expect((await app.inject("/api/presets")).json()).toEqual({
+    configPath, manualPath, includeDefaults: true, presets: [expect.objectContaining({ name: "Keep" })],
+  });
   expect(res.statusCode).toBe(200);
   const after = (await app.inject("/api/state")).json();
   expect(after.networks).toEqual([]);
@@ -1708,6 +1732,18 @@ it("factory resets networks, alerts, ui.yml, and session.yml via POST /api/reset
   expect(after.uiPrefsInitialized).toBe(false);
   await expect(fs.stat(path.join(dir, "ui.yml"))).rejects.toThrow();
   await expect(fs.stat(path.join(dir, "session.yml"))).rejects.toThrow();
+});
+
+it("seeds missing defaults on reset without recreating manual presets", async () => {
+  const opts = await temp();
+  const app = await buildServer({ ...opts, password: "" });
+  cleanup.push(() => app.close());
+  const { configPath, manualPath } = await loadPresets(opts.configDir);
+  await fs.unlink(manualPath);
+  await fs.unlink(configPath);
+  expect((await app.inject({ method: "POST", url: "/api/reset" })).statusCode).toBe(200);
+  expect(parse(await fs.readFile(configPath, "utf8")).presets).toHaveLength(15);
+  await expect(fs.stat(manualPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("auto-extracts archives safely, rejects path traversal, and optionally deletes source archive", async () => {
@@ -1960,7 +1996,7 @@ it("populates queued transfer filename and estimated size immediately from Searc
     await app.inject({
       method: "POST",
       url: "/api/networks",
-      payload: { host: "irc.abjects.net", port: 6697, tls: true, autoConnect: false },
+      payload: { host: "irc.example.net", port: 6697, tls: true, autoConnect: false },
     })
   ).json();
 
@@ -1972,7 +2008,7 @@ it("populates queued transfer filename and estimated size immediately from Searc
       payload: {
         text: "xdcc send #1461",
         networkId: net.id,
-        channel: "#BEAST-XDCC",
+        channel: "#ANNOUNCE",
         bot: "BEAST-X-DELTA",
         filename: "I.Robot.2004.German.1080p.mkv",
       },
@@ -1985,7 +2021,7 @@ it("populates queued transfer filename and estimated size immediately from Searc
   cleanup.push(() => db.sql.close());
   db.message({
     networkId: net.id,
-    target: "#BEAST-XDCC",
+    target: "#ANNOUNCE",
     type: "privmsg",
     fromNick: "BEAST-X-STYLES",
     text: "#236  1x [696M] Special.2026.mkv",
@@ -1997,7 +2033,7 @@ it("populates queued transfer filename and estimated size immediately from Searc
     await app.inject({
       method: "POST",
       url: "/api/xdcc/transfers",
-      payload: { networkId: net.id, channel: "#BEAST-XDCC", bot: "BEAST-X-STYLES", packNumber: 236 },
+      payload: { networkId: net.id, channel: "#ANNOUNCE", bot: "BEAST-X-STYLES", packNumber: 236 },
     })
   ).json();
   expect(t2.filename).toBe("Special.2026.mkv");

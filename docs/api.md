@@ -9,8 +9,8 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | Method & path | Description |
 | --- | --- |
 | `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
-| `GET /presets` | Active network presets merged from built-ins, image `presets.yml`, and `${CONFIG_DIR}/presets.yml` (`{ presets, includeBuiltIn, configPath, warning? }`). |
-| `GET /request-rules` | Reads the active manual request rules from built-ins, the image, and `/config/request-rules.yml` on each call. Returns `{ rules, includeBuiltIn, configPath, warning? }`. The same rules appear as `requestRules` in state and WebSocket `init_state`. |
+| `GET /presets` | Reloads `presets.yml` and optional `presets_manual.yml` from `CONFIG_DIR`. Returns `{ presets, includeDefaults, configPath, manualPath, warning? }`. Defaults have `builtIn: true`. Manual entries have `builtIn: false` and override by case-insensitive host and port. Set `includeDefaults: false` in the manual file to hide defaults. |
+| `GET /request-rules` | Reloads `request-rules.yml` from `CONFIG_DIR`. Returns `{ rules, configPath, warning? }`. An empty list disables all helpers. State and WebSocket `init_state` expose the same list as `requestRules`. |
 | `GET /state` | Full initial snapshot: networks, live connection states, alerts, transfers, pending DCC offers, settings, and synced UI preferences. |
 | `GET /alerts` | List active, resolved, and acknowledged alerts (connection, channel, NickServ, download, system). |
 | `POST /alerts/:id/ack` | Acknowledge a single alert. |
@@ -54,7 +54,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, one literal password per line). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, streamer mode, sort order) and broadcast to connected clients. |
-| `POST /reset` | Factory reset networks, history, alerts, pending queue, and preferences (preserves files in `DOWNLOAD_DIR`, `presets.yml`, `request-rules.yml`, and `extract-passwords.txt`). |
+| `POST /reset` | Factory Reset clears networks, history, alerts, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
 
 Health check: `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 

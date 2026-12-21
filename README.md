@@ -29,13 +29,17 @@ By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webirc
 
 | Host path | Purpose |
 | --- | --- |
-| `./config` | SQLite database, `presets.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
+| `./config` | SQLite database, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
 | `~/irc/incomplete` | Active transfers and auto-extract staging. |
 | `~/irc/downloads` | Completed files (same mount as `incomplete` for instant atomic moves). |
 
 *(To build locally instead of pulling from GHCR, uncomment `build: .` in [docker-compose.yml](docker-compose.yml) and run with `--build`.)*
 
-Edit [`/config/request-rules.yml`](request-rules.yml) to open a copy-and-paste helper for packs that require manual requests. Click **Refresh** in Search or reload the page to apply changes.
+Edit [`/config/presets.yml`](presets.yml) to change or remove the 15 shipped networks. Add custom servers in [`/config/presets_manual.yml`](presets_manual.yml). Matching hosts and ports override defaults. Set `includeDefaults: false` in the manual file to hide all defaults. Reopen **Add network** to reload.
+
+**Factory Reset** clears saved networks, history, alerts, the pending queue, preferences and `presets_manual.yml`. It keeps downloads, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`.
+
+Edit [`/config/request-rules.yml`](request-rules.yml) to open a copy-and-paste helper for packs that require manual requests. Remove individual rules or set `rules: []` to disable all helpers. Click **Refresh** in Search or reload the page to apply changes.
 
 ## Documentation
 

@@ -80,14 +80,14 @@ describe("redactForStream", () => {
       "*** Found your hostname: [host hidden]",
     );
     expect(redactForStream("*** Found your hostname (cached)")).toBe("*** Found your hostname (cached)");
-    expect(redactForStream("*** Your host is masked (Rizon-D02F13F4.static.arcor-ip.net)")).toBe(
+    expect(redactForStream("*** Your host is masked (Sample-D02F13F4.static.arcor-ip.net)")).toBe(
       "*** Your host is masked ([host hidden])",
     );
     expect(redactForStream("Registered to pat@example.com from 176.95.233.179 or 2001:db8::1")).toBe(
       "Registered to [email hidden] from [IP hidden] or [IP hidden]",
     );
-    expect(redactForStream("see https://libera.chat/guides/sasl for help")).toBe(
-      "see https://libera.chat/guides/sasl for help",
+    expect(redactForStream("see https://example.org/guides/sasl for help")).toBe(
+      "see https://example.org/guides/sasl for help",
     );
   });
 });

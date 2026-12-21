@@ -8,10 +8,16 @@ Every file created by the container belongs strictly to the single `PUID:PGID` u
 
 | Volume | What's inside | Required for migration? |
 | --- | --- | --- |
-| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, pack index, transfer history), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `request-rules.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
+| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, pack index, transfer history), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
 | `/irc` (`downloads/`, `incomplete/`) | Completed downloads and in-progress/staging files | **Optional** — if empty on the new host, `downloads/` and `incomplete/` are recreated automatically on startup |
 
-Keep `/config/request-rules.yml` to preserve manual channel requests. If missing, the server copies the image template on startup. Verify the restored rules with `GET /api/request-rules`.
+Back up all three YAML files before upgrading. Startup copies missing files from the image.
+
+- `presets.yml` contains the editable network defaults. If the old file has `includeBuiltIn: true` and no `presets_manual.yml` exists, startup moves any listed servers into `presets_manual.yml` with `includeDefaults: true` and installs the 15 shipped defaults. An old file with `includeBuiltIn: false` remains the complete default list.
+- `presets_manual.yml` overrides defaults by host and port. Set `includeDefaults: false` here to hide defaults. Reopen **Add network** or check `GET /api/presets` after restoring.
+- `request-rules.yml` contains all active rules. Startup replaces the old empty template (`includeBuiltIn: true` and `rules: []`) with the three shipped rules. Other files keep only their listed rules. Copy any wanted defaults from the [shipped file](../request-rules.yml) into a customized file. Remove the legacy flag when disabling all helpers with `rules: []`. Refresh Search or check `GET /api/request-rules`.
+
+Factory Reset deletes `presets_manual.yml` along with saved networks, history, alerts, preferences and the pending queue. It preserves `presets.yml`, `request-rules.yml`, `extract-passwords.txt` and downloaded files.
 
 ## Step-by-step migration
 

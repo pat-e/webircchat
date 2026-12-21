@@ -16,7 +16,6 @@ import type {
 
 export interface RequestRulesResponse {
   rules: ChannelRequestRule[];
-  includeBuiltIn: boolean;
   configPath: string;
   warning?: string;
 }
@@ -193,7 +192,7 @@ export const api = {
     request("POST", "/alerts/purge", body),
   exportAlerts: () => downloadAttachment(apiUrl("/alerts/export"), "webircchat-alerts.txt"),
   requestRules: () => request<RequestRulesResponse>("GET", "/request-rules"),
-  presets: () => request<{ presets: NetworkPreset[]; includeBuiltIn: boolean; configPath: string; warning?: string }>("GET", "/presets"),
+  presets: () => request<{ presets: NetworkPreset[]; includeDefaults: boolean; manualPath: string; configPath: string; warning?: string }>("GET", "/presets"),
   config: () => request<ServerConfig>("GET", "/config"),
   state: () => request<State>("GET", "/state"),
   createNetwork: (n: NetworkInput) => request<PublicNetwork>("POST", "/networks", n),

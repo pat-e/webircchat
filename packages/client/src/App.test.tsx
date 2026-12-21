@@ -9,7 +9,7 @@ import type { Message, State } from "@webircchat/shared";
 const buf = (target: string, extra = {}) => ({ target, topic: "", users: [], unread: 0, mentions: 0, joined: true, ...extra });
 const state: State = {
   networks: [
-    { id: "n1", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, rejectUnauthorized: true, nick: "me", altNick: "", username: "u", realname: "r", saslUsername: "", autoJoin: [], autoConnect: true, createdAt: 1 },
+    { id: "n1", name: "Sample", host: "irc.example.net", port: 6697, tls: true, rejectUnauthorized: true, nick: "me", altNick: "", username: "u", realname: "r", saslUsername: "", autoJoin: [], autoConnect: true, createdAt: 1 },
   ],
   states: [
     {
@@ -108,7 +108,7 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
   await flush();
   const text = () => host.textContent ?? "";
   expect(text()).toContain("webircchat");
-  expect(text()).toContain("Rizon");
+  expect(text()).toContain("Sample");
   expect(text()).toContain("hello");
   expect(text()).toContain("Queue #12");
   expect(text()).toContain("carol joined");
@@ -203,7 +203,7 @@ it("opens the helper for a blocked join, uses saved credentials and shows replie
   expect(lastPayload("/send")).toEqual({ target: "*status", text: "/join #locked" });
   act(() => handleEvent({ type: "channel_update", data: { ...buf("#locked"), networkId: "n1" } }));
   expect(host.textContent).not.toContain("Open NickServ Helper");
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="NickServ Helper — Rizon"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="NickServ Helper — Sample"]')!.click());
   await click("Identify");
   await click("Send Identify");
   expect(lastPayload("/nickserv")).toEqual({ action: "identify", useDefaultPassword: true, savePerform: true });
@@ -276,7 +276,7 @@ it("updates the Alerts badge, current rows and history from live events", async 
   await act(async () => root.render(<App />));
   await flush();
   const issue = {
-    id: "a1", key: "chan:n1:#test", category: "channel", networkId: "n1", networkName: "Rizon",
+    id: "a1", key: "chan:n1:#test", category: "channel", networkId: "n1", networkName: "Sample",
     target: "#test", title: "Cannot join channel", message: "Bad key", status: "active",
     count: 1, createdAt: 1, updatedAt: 1, resolvedAt: null, resolutionNote: null,
   } as const;
@@ -400,7 +400,7 @@ it("confirms Mark all read with Cancel focused by default and skips protected bu
   await act(async () => readAllBtn.click());
   const dialog = host.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Mark all as read?");
-  expect(dialog.textContent).toContain("#chat (Rizon)");
+  expect(dialog.textContent).toContain("#chat (Sample)");
   const cancelBtn = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel")!;
   expect(document.activeElement).toBe(cancelBtn);
 
@@ -540,7 +540,7 @@ it("shows Username and Password inputs when server requires AUTH_USERNAME", asyn
   await click("Sign in");
   await flush();
   expect(host.querySelector('[role="dialog"]')).toBeNull();
-  expect(host.textContent).toContain("Rizon");
+  expect(host.textContent).toContain("Sample");
 });
 
 it("shows optional First-run identity setup on a fresh instance and allows saving or skipping", async () => {
@@ -650,7 +650,7 @@ it("marks banned channels in ChannelListModal and confirms before joining", asyn
         key: "chan:n1:#zw-chat",
         category: "channel",
         networkId: "n1",
-        networkName: "Rizon",
+        networkName: "Sample",
         target: "#ZW-CHAT",
         title: "Cannot join channel",
         message: "#ZW-CHAT: Cannot join channel (+b)",
@@ -762,7 +762,7 @@ it("uses custom request rules from state in Search and reloads them on Refresh",
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");
   const rule = {
-    id: "custom", host: "rizon.net", announceChannel: "#packs",
+    id: "custom", host: "example.net", announceChannel: "#packs",
     requestChannel: "#chat", commandPrefix: "!fetch", note: "Use the chat channel.",
   };
   let refreshed = false;
@@ -775,7 +775,7 @@ it("uses custom request rules from state in Search and reloads them on Refresh",
     if (url.includes("/state")) return Response.json({ ...state, requestRules: [rule] });
     if (url.includes("/messages")) return Response.json(history);
     if (url.includes("/xdcc/search")) return Response.json({
-      results: [{ source: "local", host: "irc.rizon.net", networkId: "n1", channel: "#packs",
+      results: [{ source: "local", host: "irc.example.net", networkId: "n1", channel: "#packs",
         bot: "Bot", packNumber: 8, filename: "example.mkv" }],
     });
     return Response.json({ basePath: "" });
@@ -795,13 +795,17 @@ it("uses custom request rules from state in Search and reloads them on Refresh",
   expect(calls.some((url) => url.includes("/xdcc/import") || url.includes("/xdcc/transfers"))).toBe(false);
 });
 
-it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without auto-sending", async () => {
+it("opens the manual !get helper modal for #releases packs in Search without auto-sending", async () => {
   const { App } = await import("./App");
   const { getState, setState } = await import("./lib/store");
-  const abjectsState: State = {
+  const plainState: State = {
     ...state,
+    requestRules: [{
+      id: "plain", host: "plain.example", announceChannel: "#releases",
+      requestChannel: "#requests", commandPrefix: "!get", note: "Request in #requests.",
+    }],
     networks: [
-      { ...state.networks[0], id: "abj", name: "Abjects", host: "irc.abjects.net" },
+      { ...state.networks[0], id: "abj", name: "Plain", host: "irc.plain.example" },
     ],
     states: [
       {
@@ -810,8 +814,8 @@ it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without a
         nick: "me",
         buffers: [
           buf("*status", { joined: false }),
-          buf("#beast-chat"),
-          buf("#BEAST-XDCC"),
+          buf("#requests"),
+          buf("#releases"),
         ],
       },
     ],
@@ -825,9 +829,9 @@ it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without a
             results: [
               {
                 source: "local",
-                host: "irc.abjects.net",
+                host: "irc.plain.example",
                 networkId: "abj",
-                channel: "#BEAST-XDCC",
+                channel: "#releases",
                 bot: "BEAST-X-DELTA",
                 packNumber: 1461,
                 size: "12G",
@@ -840,7 +844,7 @@ it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without a
         : url.includes("/messages")
           ? history
           : url.includes("/state")
-            ? abjectsState
+            ? plainState
             : { basePath: "" };
       return new Response(JSON.stringify(body), { status: 200 });
     }),
@@ -853,27 +857,31 @@ it("opens the manual !get helper modal for #BEAST-XDCC packs in Search without a
 
   await click("!get Helper");
   const dialog = host.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Manual request — #beast-chat");
+  expect(dialog.textContent).toContain("Manual request — #requests");
   const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
   expect(cmdInput.value).toBe("!get I.Robot.2004.German.DTS.DL.1080p.BluRay.x264-VECTOR.mkv");
   // Never sends an automatic XDCC request
   expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
 
-  // Switching to #beast-chat opens that channel cleanly without sending !get
-  await click("Go to #beast-chat");
+  // Switching to #requests opens that channel cleanly without sending !get
+  await click("Go to #requests");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(getState().view).toBe("chat");
-  expect(getState().active).toEqual({ networkId: "abj", target: "#beast-chat" });
+  expect(getState().active).toEqual({ networkId: "abj", target: "#requests" });
 });
 
-it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #THE.LOUNGE", async () => {
+it("opens the manual !get/!sget helper modal for Secure #packs packs in #lounge", async () => {
   const { App } = await import("./App");
   const { getState, setState } = await import("./lib/store");
   const sceneState: State = {
     ...state,
+    requestRules: [{
+      id: "secure", host: "secure.example", announceChannel: "#packs",
+      requestChannel: "#lounge", commandPrefix: "!get", sslCommandPrefix: "!sget", note: "Request in #lounge.",
+    }],
     settings: { ...state.settings, preferSslDcc: true },
     networks: [
-      { ...state.networks[0], id: "sp2p", name: "SceneP2P", host: "irc.scenep2p.net" },
+      { ...state.networks[0], id: "sp2p", name: "Secure", host: "irc.secure.example" },
     ],
     states: [
       {
@@ -882,8 +890,8 @@ it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #
         nick: "me",
         buffers: [
           buf("*status", { joined: false }),
-          buf("#THE.SOURCE"),
-          buf("#THE.LOUNGE"),
+          buf("#packs"),
+          buf("#lounge"),
         ],
       },
     ],
@@ -897,9 +905,9 @@ it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #
             results: [
               {
                 source: "local",
-                host: "irc.scenep2p.net",
+                host: "irc.secure.example",
                 networkId: "sp2p",
-                channel: "#THE.SOURCE",
+                channel: "#packs",
                 bot: "TS-BOT1",
                 packNumber: 42,
                 size: "2.4G",
@@ -925,7 +933,7 @@ it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #
 
   await click("!get Helper");
   const dialog = host.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Manual request — #THE.LOUNGE");
+  expect(dialog.textContent).toContain("Manual request — #lounge");
   const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
   // Defaults to !sget when Prefer encrypted transfers (XDCC SSEND) is enabled
   expect(cmdInput.value).toBe("!sget Example.Movie.2026.1080p.mkv");
@@ -934,8 +942,8 @@ it("opens the manual !get/!sget helper modal for SceneP2P #THE.SOURCE packs in #
   expect(cmdInput.value).toBe("!get Example.Movie.2026.1080p.mkv");
   expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
 
-  await click("Go to #THE.LOUNGE");
+  await click("Go to #lounge");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(getState().view).toBe("chat");
-  expect(getState().active).toEqual({ networkId: "sp2p", target: "#THE.LOUNGE" });
+  expect(getState().active).toEqual({ networkId: "sp2p", target: "#lounge" });
 });

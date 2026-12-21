@@ -11,7 +11,7 @@ import {
 import { atom, config, line } from "../config";
 import { redactSettings, type DB } from "../db";
 import { loadRequestRules } from "../requestRules";
-import { loadPresets } from "../presets";
+import { loadPresets, resetManualPresets } from "../presets";
 import { readExtractPasswordsFile, saveExtractPasswordsFile } from "../xdcc/extractor";
 import type { UiPrefsStore } from "../uiPrefs";
 import type { IrcManager } from "../irc/IrcManager";
@@ -299,6 +299,7 @@ export function api(
     },
   });
   app.post("/reset", async () => {
+    await resetManualPresets(paths.configDir ?? config.configDir);
     q.reset();
     irc.reset();
     alerts.purge({ includeActive: true });

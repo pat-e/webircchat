@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 import {
-  CHANNEL_REQUEST_RULES,
   DEFAULT_UI_PREFS,
   type Alert,
   type BufferState,
@@ -176,7 +175,7 @@ let state: AppState = {
   ws: "connecting",
   authRequired: false,
   authUsernameRequired: false,
-  requestRules: CHANNEL_REQUEST_RULES,
+  requestRules: [],
   networks: [],
   netStates: {},
   alerts: [],
@@ -676,7 +675,7 @@ function applyState(d: State) {
     }
     return {
       ready: true,
-      requestRules: d.requestRules ?? CHANNEL_REQUEST_RULES,
+      requestRules: d.requestRules ?? [],
       networks: d.networks,
       nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
       nickServPrompt: s.nickServPrompt && netStates[s.nickServPrompt.networkId] ? s.nickServPrompt : null,

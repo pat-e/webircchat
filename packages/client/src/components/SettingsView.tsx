@@ -523,7 +523,7 @@ export function SettingsView() {
                 in <code className="text-zinc-200">/config</code>, then launches the first-start setup guide.
               </p>
               <p className="text-xs text-zinc-400">
-                Your completed downloads on disk and custom <code>presets.yml</code> &amp; <code>extract-passwords.txt</code> are kept untouched.
+                Factory reset deletes <code>presets_manual.yml</code>. It keeps your downloads, <code>presets.yml</code>, <code>request-rules.yml</code> and <code>extract-passwords.txt</code>.
               </p>
             </div>
           </div>

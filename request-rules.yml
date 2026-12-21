@@ -2,16 +2,9 @@
 # Some channels announce packs but require you to request them elsewhere.
 # For matching packs in Search and chat, clicking the helper opens a command
 # you can copy and paste instead of automatically sending /msg <bot> xdcc send.
-# Edit /config/request-rules.yml, then click Refresh in Search or reload the
-# page. Changes apply live without restarting the container.
+# Edit, add or delete entries in /config/request-rules.yml,
+# then click Refresh in Search or reload the page. No Docker restart is needed.
 #
-# Built-in rules (already active when includeBuiltIn is true — no need to copy):
-#   Abjects (abjects.net): #BEAST-XDCC -> #beast-chat (!get)
-#   SceneP2P (scenep2p.net): #THE.SOURCE and #THE.SOURCE.NOSPAM
-#     -> #THE.LOUNGE (!get or !sget for TLS)
-# Set this to false to disable the built-in rules.
-includeBuiltIn: true
-
 # How to find rules for a new network/channel:
 #   Check the channel topic or join the companion chat/lounge channel (e.g.
 #   #beast-chat or #THE.LOUNGE) and type "!help" to see the bot's request
@@ -26,19 +19,24 @@ includeBuiltIn: true
 # sslCommandPrefix: optional alternative command for TLS requests.
 # note: optional single line of instructions shown in the helper. If omitted,
 #   the helper describes where and how to request the pack.
-# A rule with the same host and announceChannel overrides a built-in rule.
 #
-# To try these examples, change "rules: []" to "rules:" and remove the first
-# "# " from each line of the entries you want. Keep the remaining indentation.
-rules: []
-#   - host: "example.net"
-#     announceChannel: "#releases"
-#     requestChannel: "#requests"
-#     commandPrefix: "!get"
-#
-#   - host: "example.org"
-#     announceChannel: "#packs"
-#     requestChannel: "#lounge"
-#     commandPrefix: "!get"
-#     sslCommandPrefix: "!sget"
-#     note: "Join #lounge first, then paste the command there."
+# These three examples are active. Edit or remove them freely. Use rules: []
+# to disable all helpers. The old includeBuiltIn setting is no longer needed.
+rules:
+  - host: "abjects.net"
+    announceChannel: "#BEAST-XDCC"
+    requestChannel: "#beast-chat"
+    commandPrefix: "!get"
+    note: "Packs announced in #BEAST-XDCC are requested manually in #beast-chat using !get instead of /msg <bot> xdcc send."
+  - host: "scenep2p.net"
+    announceChannel: "#THE.SOURCE"
+    requestChannel: "#THE.LOUNGE"
+    commandPrefix: "!get"
+    sslCommandPrefix: "!sget"
+    note: "Packs announced in #THE.SOURCE are requested manually in #THE.LOUNGE using !get (or !sget for TLS). SceneP2P recommends joining #THE.SOURCE.NOSPAM instead of #THE.SOURCE to avoid list spam."
+  - host: "scenep2p.net"
+    announceChannel: "#THE.SOURCE.NOSPAM"
+    requestChannel: "#THE.LOUNGE"
+    commandPrefix: "!get"
+    sslCommandPrefix: "!sget"
+    note: "Packs announced in #THE.SOURCE.NOSPAM are requested manually in #THE.LOUNGE using !get (or !sget for TLS)."

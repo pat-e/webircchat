@@ -3,17 +3,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import {
-  CHANNEL_REQUEST_RULES,
-  type ChannelRequestRule,
-} from "@webircchat/shared";
+import type { ChannelRequestRule } from "@webircchat/shared";
 import { atom, line } from "./config";
 
 const imageFile = resolve(__dirname, "../../../request-rules.yml");
-const template = `# Set false to disable built-in manual request rules.
-includeBuiltIn: true
-rules: []
-`;
 const trimmedAtom = line.trim().pipe(atom);
 const requiredLine = line.trim().min(1);
 const entry = z.object({
@@ -31,14 +24,21 @@ export async function seedRequestRules(
 ) {
   const path = join(configDir, "request-rules.yml");
   try {
-    const source = await readFile(imagePath, "utf8").catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return template;
-    });
-    await writeFile(path, source, { flag: "wx" });
+    const source = await readFile(imagePath);
+    try {
+      await writeFile(path, source, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const legacy = parse(await readFile(path, "utf8"));
+      if (
+        legacy?.includeBuiltIn === true &&
+        Array.isArray(legacy.rules) &&
+        legacy.rules.length === 0
+      )
+        await writeFile(path, source);
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST")
-      console.warn(`Could not seed ${path}`, error);
+    console.warn(`Could not seed ${path}`, error);
   }
 }
 
@@ -47,33 +47,33 @@ const key = (rule: Pick<ChannelRequestRule, "host" | "announceChannel">) =>
 
 export function loadRequestRules(configDir: string, imagePath = imageFile) {
   const configPath = join(configDir, "request-rules.yml");
-  let includeBuiltIn = true;
   const rules = new Map<string, ChannelRequestRule>();
   const warnings: string[] = [];
-  for (const path of [imagePath, configPath]) {
-    let doc;
+  let path = configPath;
+  let doc;
+  try {
+    let source;
     try {
-      doc = parse(readFileSync(path, "utf8"));
+      source = readFileSync(path, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        warnings.push(
-          `Cannot read or parse ${path}. Check file permissions and YAML syntax.`,
-        );
-      continue;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      path = imagePath;
+      source = readFileSync(path, "utf8");
     }
-    if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-      warnings.push(`${path} must contain a YAML mapping.`);
-      continue;
-    }
-    if (typeof doc.includeBuiltIn === "boolean")
-      includeBuiltIn = doc.includeBuiltIn;
-    else if (doc.includeBuiltIn !== undefined)
-      warnings.push(`${path}: includeBuiltIn must be true or false.`);
-    if (doc.rules === undefined) continue;
-    if (!Array.isArray(doc.rules)) {
-      warnings.push(`${path}: rules must be a list.`);
-      continue;
-    }
+    doc = parse(source);
+  } catch {
+    warnings.push(
+      `Cannot read or parse ${path}. Check file permissions and YAML syntax.`,
+    );
+  }
+  if (
+    !warnings.length &&
+    (!doc || typeof doc !== "object" || Array.isArray(doc))
+  )
+    warnings.push(`${path} must contain a YAML mapping.`);
+  else if (doc?.rules !== undefined && !Array.isArray(doc.rules))
+    warnings.push(`${path}: rules must be a list.`);
+  else if (doc?.rules) {
     for (const [index, raw] of doc.rules.entries()) {
       const result = entry.safeParse(raw);
       if (!result.success) {
@@ -91,14 +91,10 @@ export function loadRequestRules(configDir: string, imagePath = imageFile) {
       rules.set(id, { ...result.data, id, note });
     }
   }
-  if (includeBuiltIn)
-    for (const p of CHANNEL_REQUEST_RULES)
-      if (!rules.has(key(p))) rules.set(key(p), p);
   const warning = warnings.join(" ") || undefined;
   if (warning) console.warn(warning);
   return {
     rules: [...rules.values()],
-    includeBuiltIn,
     configPath,
     warning,
   };

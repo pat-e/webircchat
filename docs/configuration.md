@@ -48,10 +48,9 @@ On a fresh install, an optional **Quick setup** modal helps you pick a custom de
 
 ## Manual channel requests
 
-On startup the server copies the [commented template](../request-rules.yml) to `/config/request-rules.yml` if missing. For matching packs, Search and chat open a copy-and-paste helper instead of sending an automatic XDCC request.
+On startup the server copies the [three active rules](../request-rules.yml) to `/config/request-rules.yml` if missing. For matching packs, Search and chat open a copy-and-paste helper instead of sending an automatic XDCC request.
 
 ```yaml
-includeBuiltIn: true
 rules:
   - host: "example.net"
     announceChannel: "#packs"
@@ -60,18 +59,18 @@ rules:
     sslCommandPrefix: "!sget"
 ```
 
-Quote channel names so YAML keeps the `#`. The optional `host` matches part of a server name. Omit it for all networks. Runtime entries override image and built-in entries with the same host and announcement channel, ignoring case. Set `includeBuiltIn: false` to disable the built-in Abjects and SceneP2P rules.
+Quote channel names so YAML keeps the `#`. The optional `host` matches part of a server name. Omit it for all networks. The file is the entire rule list. Edit or delete individual entries, or use `rules: []` to disable all helpers. Remove the obsolete `includeBuiltIn` flag to avoid triggering the [legacy template upgrade](migration.md). The image file is used only when the runtime file is missing. To discover commands, read the channel topic or type `!help` in its companion chat channel.
 
 Click **Refresh** in Search or reload the page after editing. No restart is needed. Check `GET /api/request-rules` for active rules and configuration warnings.
 
-## Custom server presets (`presets.yml`)
+## Network presets
 
-On first startup, `webircchat` copies the repo's [`presets.yml`](../presets.yml) into `${CONFIG_DIR}/presets.yml` (normally `/config/presets.yml`) if it doesn't already exist. Existing files are never overwritten, so you can pre-drop a custom `presets.yml` before first launch or edit it later without restarting the container (just reopen **Add network**).
+Startup copies missing [`presets.yml`](../presets.yml) and [`presets_manual.yml`](../presets_manual.yml) into `CONFIG_DIR` (normally `/config`). Edit `/config/presets.yml` to change or remove any of the 15 shipped networks. The image defaults apply only if this file is missing. Reopen **Add network** to reload both files live.
+
+Use `/config/presets_manual.yml` for custom servers. A matching host (case-insensitive) and port replaces the entire default entry. TLS defaults to true, with port 6697 for TLS and 6667 otherwise. Set `includeDefaults: false` to show only manual entries. The old name `includeBuiltIn` is accepted in this file.
 
 ```yaml
-# Set to false to hide all built-in presets and show only your own (or Custom…)
-includeBuiltIn: true
-
+includeDefaults: true
 presets:
   - name: My Private IRC
     host: irc.example.org
@@ -80,8 +79,7 @@ presets:
     autoJoin: ["#welcome", "#chat"] # quote channels so YAML keeps the #
 ```
 
-- **Custom Docker builds:** Edit `presets.yml` at the repository root before running `docker build` to bake your own defaults into the image.
-- **Runtime overrides:** Entries in `/config/presets.yml` merge with image/built-in presets (preferring runtime entries on matching `host` + `port`). Set `includeBuiltIn: false` to hide the shipped defaults completely.
+**Factory Reset** deletes `presets_manual.yml`, saved networks, history, alerts, pending queue and preferences. It keeps downloads, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`. Missing defaults are restored on reset. The manual template returns on the next server start.
 
 ## Session auto-rejoin (`session.yml`)
 

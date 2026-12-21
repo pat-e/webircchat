@@ -72,7 +72,7 @@ export function ChatView() {
     const normalized = /^ircs?:\/\//i.test(trimmed) ? trimmed : `irc://${trimmed}`;
     const { urls, requests } = parseSmartPaste(normalized);
     if (!urls.length) {
-      toast("error", "Paste a valid link like irc://irc.rizon.net/nibl");
+      toast("error", "Paste a valid link like irc://irc.example.org/chat");
       return;
     }
     const u = urls[0];
@@ -116,7 +116,7 @@ export function ChatView() {
             <MessageSquare size={32} />
           </span>
           <h1 className="text-xl font-semibold text-white">Welcome to webircchat</h1>
-          <p className="max-w-md text-sm text-zinc-400">Add an IRC network to start chatting and downloading XDCC packs. Rizon, Libera.Chat and CoreIRC are one click away.</p>
+          <p className="max-w-md text-sm text-zinc-400">Add an IRC network to start chatting and downloading XDCC packs.</p>
           <Btn kind="primary" onClick={() => setAdding(true)}>
             <Plus size={16} /> Add network
           </Btn>
@@ -137,7 +137,7 @@ export function ChatView() {
                 className={inputCls}
                 value={quickLink}
                 onChange={(e) => setQuickLink(e.target.value)}
-                placeholder="irc://irc.rizon.net/nibl"
+                placeholder="irc://irc.example.org/chat"
                 aria-label="Quick connect via irc:// link"
                 disabled={quickBusy}
               />

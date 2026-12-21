@@ -133,7 +133,7 @@ function SmartPaste() {
             rows={5}
             spellCheck={false}
             className={cx(inputCls, "min-h-28 resize-y font-mono text-[13px]")}
-            placeholder={"irc://irc.coreirc.net/ELITEWAREZ\n/msg ASource|Gerozaemon xdcc send #70\n/msg Bot xdcc batch #12-15"}
+            placeholder={"irc://irc.example.org/chat\n/msg ASource|Gerozaemon xdcc send #70\n/msg Bot xdcc batch #12-15"}
           />
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Target network" hint="Used when the paste has no irc:// link">

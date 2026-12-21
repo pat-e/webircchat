@@ -12,24 +12,6 @@ export interface NetworkPreset {
   builtIn?: boolean;
 }
 
-export const BUILTIN_NETWORK_PRESETS: NetworkPreset[] = [
-  { id: "abandoned", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true, language: "English", builtIn: true },
-  { id: "abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true, language: "English", builtIn: true },
-  { id: "arabaphenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6667, tls: false, language: "Italian", builtIn: true },
-  { id: "coreirc", name: "CoreIRC", host: "irc.coreirc.net", port: 6697, tls: true, language: "English", builtIn: true },
-  { id: "devilirc", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false, language: "Italian", builtIn: true },
-  { id: "ircfiles", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false, language: "Italian", builtIn: true },
-  { id: "irchighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true, rejectUnauthorized: false, language: "English", builtIn: true },
-  { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, language: "English / Intl", builtIn: true },
-  { id: "openjoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true, rejectUnauthorized: false, language: "Italian", builtIn: true },
-  { id: "pureirc", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true, rejectUnauthorized: false, language: "English", builtIn: true },
-  { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, language: "English", builtIn: true },
-  { id: "scenep2p", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true, language: "English", builtIn: true },
-  { id: "terrachat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true, rejectUnauthorized: false, language: "Spanish", builtIn: true },
-  { id: "undernet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false, language: "English / Intl", builtIn: true },
-  { id: "williamgattone", name: "WilliamGattone", host: "irc.williamgattone.it", port: 6697, tls: true, rejectUnauthorized: false, language: "Italian", builtIn: true },
-];
-
 export interface Network {
   id: string;
   name: string;
@@ -216,39 +198,10 @@ export interface ChannelRequestRule {
   note: string;
 }
 
-export const CHANNEL_REQUEST_RULES: ChannelRequestRule[] = [
-  {
-    id: "abjects-beast-xdcc",
-    host: "abjects.net",
-    announceChannel: "#beast-xdcc",
-    requestChannel: "#beast-chat",
-    commandPrefix: "!get",
-    note: "Packs announced in #BEAST-XDCC are requested manually in #beast-chat using !get instead of /msg <bot> xdcc send.",
-  },
-  {
-    id: "scenep2p-the-source",
-    host: "scenep2p.net",
-    announceChannel: "#the.source",
-    requestChannel: "#THE.LOUNGE",
-    commandPrefix: "!get",
-    sslCommandPrefix: "!sget",
-    note: "Packs announced in #THE.SOURCE are requested manually in #THE.LOUNGE using !get (or !sget for TLS). SceneP2P recommends joining #THE.SOURCE.NOSPAM instead of #THE.SOURCE to avoid list spam.",
-  },
-  {
-    id: "scenep2p-the-source-nospam",
-    host: "scenep2p.net",
-    announceChannel: "#the.source.nospam",
-    requestChannel: "#THE.LOUNGE",
-    commandPrefix: "!get",
-    sslCommandPrefix: "!sget",
-    note: "Packs announced in #THE.SOURCE.NOSPAM are requested manually in #THE.LOUNGE using !get (or !sget for TLS).",
-  },
-];
-
 export function findChannelRequestRule(
   host: string | undefined,
   channel: string | undefined,
-  rules: readonly ChannelRequestRule[] = CHANNEL_REQUEST_RULES,
+  rules: readonly ChannelRequestRule[] = [],
 ): ChannelRequestRule | undefined {
   if (!channel) return undefined;
   const ch = channel.trim().toLowerCase();

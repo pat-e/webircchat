@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BUILTIN_NETWORK_PRESETS, parseSmartPaste, type NetworkPreset, type PublicNetwork } from "@webircchat/shared";
+import { parseSmartPaste, type NetworkPreset, type PublicNetwork } from "@webircchat/shared";
 import { api, type NetworkInput } from "../lib/api";
 import { errText, getState, openBuffer, requestFocus, sendText, setView, STATUS, toast, useStore } from "../lib/store";
 import { Badge, Btn, Check, Field, inputCls, Modal } from "./ui";
@@ -22,10 +22,10 @@ export function NetworkModal(props: Props) {
     let active = true;
     api.presets().then((result) => {
       if (!active) return;
-      setPresets(Array.isArray(result.presets) ? result.presets : BUILTIN_NETWORK_PRESETS);
+      setPresets(Array.isArray(result.presets) ? result.presets : []);
       if (result.warning) toast("error", result.warning);
     }).catch(() => {
-      if (active) setPresets(BUILTIN_NETWORK_PRESETS);
+      if (active) setPresets([]);
     });
     return () => { active = false; };
   }, [props.network]);
@@ -353,12 +353,12 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
         >
           {!editing && (
             <>
-              <Field label="Paste irc:// link (optional)" hint="Auto-fills host, port, TLS, and channels from links like irc://irc.rizon.net/nibl" className="sm:col-span-2">
+              <Field label="Paste irc:// link (optional)" hint="Auto-fills host, port, TLS, and channels from links like irc://irc.example.org/chat" className="sm:col-span-2">
                 <input
                   className={inputCls}
                   value={ircLink}
                   onChange={(e) => applyIrcLink(e.target.value)}
-                  placeholder="irc://irc.rizon.net/nibl"
+                  placeholder="irc://irc.example.org/chat"
                   autoCapitalize="off"
                 />
               </Field>
@@ -426,7 +426,7 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
                 if (v && !saslUser.trim() && settings?.hasDefaultNickServPassword) setSaslUseNickServ(true);
               }}
               label="Enable SASL"
-              hint="Authenticate during login before joining channels (recommended on Libera.Chat and VPS/VM servers)."
+              hint="Authenticate during login before joining channels."
             />
             {saslEnabled && (
               <div className="space-y-3 border-t border-zinc-800/80 pt-3">

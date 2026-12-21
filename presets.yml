@@ -1,19 +1,85 @@
-# Edit this file before building to set image defaults. On first startup it
-# is copied to CONFIG_DIR/presets.yml (normally /config/presets.yml) if absent.
-# Reopen Add network to pick up runtime edits. Runtime entries override image
-# entries with the same host and port. Other image entries remain available.
-
-# Set false to hide all built-in networks.
-includeBuiltIn: true
-
-# Replace presets: [] with the example below to add a network.
-# TLS defaults to true. The default port is 6697 with TLS or 6667 without.
-# Quote channel names so YAML treats the # as part of the name.
-presets: []
-# presets:
-#   - name: Example
-#     host: irc.example.org
-#     port: 6697
-#     tls: true
-#     language: English                # optional primary language hint
-#     autoJoin: ["#welcome", "#chat"]  # optional
+# On first start the server copies this file to /config/presets.yml if absent.
+# Factory Reset keeps this file. Edit or remove servers here, then reopen
+# Add Network to reload changes live. Use presets_manual.yml for overrides.
+# Setting rejectUnauthorized to false disables TLS certificate verification.
+presets:
+  - name: Abandoned-IRC
+    host: irc.abandoned-irc.net
+    port: 6697
+    tls: true
+    language: English
+  - name: Abjects
+    host: irc.abjects.net
+    port: 6697
+    tls: true
+    language: English
+  - name: ArabaPhenix
+    host: irc.arabaphenix.it
+    port: 6667
+    tls: false
+    language: Italian
+  - name: CoreIRC
+    host: irc.coreirc.net
+    port: 6697
+    tls: true
+    language: English
+  - name: DevilIRC
+    host: irc.devilirc.net
+    port: 6667
+    tls: false
+    language: Italian
+  - name: IRC-Files
+    host: irc.irc-files.org
+    port: 6667
+    tls: false
+    language: Italian
+  - name: IRCHighway
+    host: irc.irchighway.net
+    port: 6697
+    tls: true
+    rejectUnauthorized: false
+    language: English
+  - name: Libera.Chat
+    host: irc.libera.chat
+    port: 6697
+    tls: true
+    language: English / Intl
+  - name: OpenJoke
+    host: irc.openjoke.org
+    port: 6697
+    tls: true
+    rejectUnauthorized: false
+    language: Italian
+  - name: PureIRC
+    host: irc.pureirc.com
+    port: 6697
+    tls: true
+    rejectUnauthorized: false
+    language: English
+  - name: Rizon
+    host: irc.rizon.net
+    port: 6697
+    tls: true
+    language: English
+  - name: SceneP2P
+    host: irc.scenep2p.net
+    port: 6697
+    tls: true
+    language: English
+  - name: TerraChat
+    host: irc.terrachat.cl
+    port: 6697
+    tls: true
+    rejectUnauthorized: false
+    language: Spanish
+  - name: UnderNet
+    host: irc.undernet.org
+    port: 6667
+    tls: false
+    language: English / Intl
+  - name: WilliamGattone
+    host: irc.williamgattone.it
+    port: 6697
+    tls: true
+    rejectUnauthorized: false
+    language: Italian
