@@ -259,7 +259,9 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
                     }}
                   />
                   <span className="min-w-0 flex-1 break-words">
-                    <span className="font-medium">{p.name}</span> {p.tls && <Badge>TLS</Badge>}
+                    <span className="font-medium">{p.name}</span>{" "}
+                    {p.language && <Badge tone="sky">{p.language}</Badge>}{" "}
+                    {p.tls && <Badge>TLS</Badge>}
                     <span className="block text-xs text-zinc-400">{p.host}:{p.port} {p.autoJoin?.join(", ")}</span>
                   </span>
                   {existing && (status === "connected" ? <Badge tone="emerald">Connected</Badge>
@@ -294,7 +296,7 @@ function NetworkForm({ network, onClose, presets: rawPresets }: Props & { preset
                     const existing = byHost.get(hostKey(p.host));
                     return (
                       <option key={p.id} value={p.id} disabled={!!existing}>
-                        {p.name} — {p.host}:{p.port}
+                        {p.name}{p.language ? ` [${p.language}]` : ""} — {p.host}:{p.port}
                         {existing && (netStates[existing.id]?.status === "connected" ? " — connected" : " — already added")}
                       </option>
                     );

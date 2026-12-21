@@ -15,4 +15,5 @@ presets: []
 #     host: irc.example.org
 #     port: 6697
 #     tls: true
+#     language: English                # optional primary language hint
 #     autoJoin: ["#welcome", "#chat"]  # optional

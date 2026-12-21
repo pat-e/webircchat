@@ -7,27 +7,28 @@ export interface NetworkPreset {
   port: number;
   tls: boolean;
   rejectUnauthorized?: boolean;
+  language?: string;
   autoJoin?: string[];
   builtIn?: boolean;
 }
 
 export const BUILTIN_NETWORK_PRESETS: NetworkPreset[] = [
-  { id: "abandoned", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true, builtIn: true },
-  { id: "abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true, builtIn: true },
-  { id: "arabaphenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6667, tls: false, builtIn: true },
-  { id: "coreirc", name: "CoreIRC", host: "irc.coreirc.net", port: 6697, tls: true, builtIn: true },
-  { id: "devilirc", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false, builtIn: true },
-  { id: "ircfiles", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false, builtIn: true },
-  { id: "irchighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
-  { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, builtIn: true },
-  { id: "openjoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
-  { id: "pureirc", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
-  { id: "relaxedirc", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true, builtIn: true },
-  { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, builtIn: true },
-  { id: "scenep2p", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true, builtIn: true },
-  { id: "terrachat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
-  { id: "undernet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false, builtIn: true },
-  { id: "williamgattone", name: "WilliamGattone", host: "irc.williamgattone.it", port: 6697, tls: true, rejectUnauthorized: false, builtIn: true },
+  { id: "abandoned", name: "Abandoned-IRC", host: "irc.abandoned-irc.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "abjects", name: "Abjects", host: "irc.abjects.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "arabaphenix", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6667, tls: false, language: "Italian", builtIn: true },
+  { id: "coreirc", name: "CoreIRC", host: "irc.coreirc.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "devilirc", name: "DevilIRC", host: "irc.devilirc.net", port: 6667, tls: false, language: "Italian", builtIn: true },
+  { id: "ircfiles", name: "IRC-Files", host: "irc.irc-files.org", port: 6667, tls: false, language: "Italian", builtIn: true },
+  { id: "irchighway", name: "IRCHighway", host: "irc.irchighway.net", port: 6697, tls: true, rejectUnauthorized: false, language: "English", builtIn: true },
+  { id: "libera", name: "Libera.Chat", host: "irc.libera.chat", port: 6697, tls: true, language: "English / Intl", builtIn: true },
+  { id: "openjoke", name: "OpenJoke", host: "irc.openjoke.org", port: 6697, tls: true, rejectUnauthorized: false, language: "Italian", builtIn: true },
+  { id: "pureirc", name: "PureIRC", host: "irc.pureirc.com", port: 6697, tls: true, rejectUnauthorized: false, language: "English", builtIn: true },
+  { id: "relaxedirc", name: "RelaxedIRC", host: "irc.relaxedirc.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "rizon", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "scenep2p", name: "SceneP2P", host: "irc.scenep2p.net", port: 6697, tls: true, language: "English", builtIn: true },
+  { id: "terrachat", name: "TerraChat", host: "irc.terrachat.cl", port: 6697, tls: true, rejectUnauthorized: false, language: "Spanish", builtIn: true },
+  { id: "undernet", name: "UnderNet", host: "irc.undernet.org", port: 6667, tls: false, language: "English / Intl", builtIn: true },
+  { id: "williamgattone", name: "WilliamGattone", host: "irc.williamgattone.it", port: 6697, tls: true, rejectUnauthorized: false, language: "Italian", builtIn: true },
 ];
 
 export interface Network {

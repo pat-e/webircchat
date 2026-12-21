@@ -20,6 +20,7 @@ const entry = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   tls: z.boolean().default(true),
   rejectUnauthorized: z.boolean().optional(),
+  language: line.trim().min(1).optional(),
   autoJoin: z.array(atom).optional(),
 });
 

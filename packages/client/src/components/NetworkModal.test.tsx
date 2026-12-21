@@ -112,3 +112,20 @@ it("continues after errors and skips hosts added during the batch", async () => 
   expect(getState().toasts.at(-1)?.text).toBe("Added 1 network, 1 failed");
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("shows primary language hints in the preset dropdown and Multi-connect list", async () => {
+  vi.mocked(api.presets).mockResolvedValueOnce({
+    presets: [
+      { id: "en", name: "Rizon", host: "irc.rizon.net", port: 6697, tls: true, language: "English" },
+      { id: "it", name: "ArabaPhenix", host: "irc.arabaphenix.it", port: 6667, tls: false, language: "Italian" },
+    ],
+    includeBuiltIn: true,
+    configPath: "",
+  });
+  await open();
+  const options = [...container.querySelectorAll("select option")].map((o) => o.textContent);
+  expect(options[0]).toContain("ArabaPhenix [Italian]");
+  await click("Multi-connect");
+  expect(container.textContent).toContain("Italian");
+  expect(container.textContent).toContain("English");
+});
