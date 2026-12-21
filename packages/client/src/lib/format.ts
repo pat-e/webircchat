@@ -90,6 +90,26 @@ export function stripFormat(input: string): string {
   return input.replace(/\x03(?:\d{1,2}(?:,\d{1,2})?)?|[\x02\x0f\x11\x16\x1d\x1e\x1f]/g, "");
 }
 
+const HOSTMASK_RE = /([^\s!@\x00-\x1f]+!~?[^\s@\x00-\x1f]+|~[^\s@\x00-\x1f]+)@([A-Za-z0-9:._-]+)/g;
+const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const HOST_CONTEXT_RE =
+  /(\b(?:found your hostname|your host is masked|host is now|connecting from|logged in from|last login from)[:\s(]+)([A-Za-z0-9._-]+\.[A-Za-z0-9.-]+|[0-9a-fA-F:]{4,})/gi;
+const RDNS_RE = /\b[A-Za-z0-9-]*(?:\d{1,3}[-.]){3}\d{1,3}[A-Za-z0-9.-]*\.[A-Za-z]{2,}\b/g;
+const IPV4_RE = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/g;
+const IPV6_RE =
+  /(?<![A-Fa-f0-9:])(?:(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4})(?![A-Fa-f0-9:])/g;
+
+/** Redact IP addresses, reverse-DNS hostnames, IRC hostmasks, and emails for screen-sharing. */
+export function redactForStream(input: string): string {
+  return input
+    .replace(HOSTMASK_RE, "$1@[host hidden]")
+    .replace(EMAIL_RE, "[email hidden]")
+    .replace(HOST_CONTEXT_RE, "$1[host hidden]")
+    .replace(RDNS_RE, "[host hidden]")
+    .replace(IPV4_RE, "[IP hidden]")
+    .replace(IPV6_RE, "[IP hidden]");
+}
+
 export interface TextPart {
   text: string;
   url?: string;

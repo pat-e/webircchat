@@ -13,6 +13,7 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
   const net = useStore((s) => s.networks.find((n) => n.id === networkId));
   const ns = useStore((s) => s.netStates[networkId]);
   const settings = useStore((s) => s.settings);
+  const streamerMode = useStore((s) => s.prefs.streamerMode);
   const [action, setAction] = useState<NickServRequest["action"]>("register");
   const [password, setPassword] = useState("");
   const [email, setEmail] = useState(settings?.defaultNickServEmail ?? "");
@@ -120,7 +121,7 @@ export function NickServModal({ networkId, channel, reason }: { networkId: strin
                 )}
                 {register && (
                   <Field label="Email (optional)" hint="Required by most networks, optional on some">
-                    <input className={inputCls} type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <input className={inputCls} type={streamerMode ? "password" : "email"} placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
                   </Field>
                 )}
                 <Check checked={savePerform} onChange={setSavePerform} label={register ? "Auto-identify on future reconnects (save to Perform commands)" : "Save to Perform commands"} />

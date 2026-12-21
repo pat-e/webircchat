@@ -1,12 +1,15 @@
 import { memo, useMemo, type CSSProperties } from "react";
-import { parseIrcFormat, readable, splitUrls } from "../lib/format";
+import { parseIrcFormat, readable, redactForStream, splitUrls } from "../lib/format";
+import { useStore } from "../lib/store";
 
 /** Render IRC text: mIRC colours/styles plus clickable URLs. */
 export const Formatted = memo(function Formatted({ text }: { text: string }) {
+  const streamerMode = useStore((s) => s.prefs.streamerMode);
   const nodes = useMemo(() => {
+    const source = streamerMode ? redactForStream(text) : text;
     // Fast path: no control codes.
-    const segs = /[\x02\x03\x0f\x11\x16\x1d\x1e\x1f]/.test(text) ? parseIrcFormat(text) : null;
-    if (!segs) return linkify(text, "t");
+    const segs = /[\x02\x03\x0f\x11\x16\x1d\x1e\x1f]/.test(source) ? parseIrcFormat(source) : null;
+    if (!segs) return linkify(source, "t");
     return segs.map((s, i) => {
       const style: CSSProperties = {};
       const fg = s.reverse ? (s.bg ?? "#18181b") : s.fg && !s.bg ? readable(s.fg) : s.fg;
@@ -19,7 +22,7 @@ export const Formatted = memo(function Formatted({ text }: { text: string }) {
       if (s.italic) style.fontStyle = "italic";
       if (s.mono) style.fontFamily = "var(--font-mono)";
       const styled = Object.keys(style).length > 0;
-      const inner = linkify(s.text, String(i));
+      const inner = linkify(streamerMode ? redactForStream(s.text) : s.text, String(i));
       return styled ? (
         <span key={i} style={style} className={bg ? "rounded-[2px] px-[1px]" : undefined}>
           {inner}
@@ -28,7 +31,7 @@ export const Formatted = memo(function Formatted({ text }: { text: string }) {
         <span key={i}>{inner}</span>
       );
     });
-  }, [text]);
+  }, [text, streamerMode]);
   return <>{nodes}</>;
 });
 

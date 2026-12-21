@@ -2,12 +2,13 @@ import { useState } from "react";
 import { Bell, CheckCircle2, Download, History } from "lucide-react";
 import type { Alert } from "@webircchat/shared";
 import { api } from "../lib/api";
+import { redactForStream } from "../lib/format";
 import { guard, useStore } from "../lib/store";
 import { Badge, Btn, Card, Empty, inputCls, PageHeader } from "./ui";
 
 const time = (ms: number) => new Date(ms).toLocaleString();
 
-function AlertRow({ alert: a }: { alert: Alert }) {
+function AlertRow({ alert: a, streamerMode }: { alert: Alert; streamerMode: boolean }) {
   const active = a.status === "active";
   const resolved = a.status === "resolved";
   return (
@@ -21,7 +22,7 @@ function AlertRow({ alert: a }: { alert: Alert }) {
           {a.count > 1 && <Badge>×{a.count}</Badge>}
           <span className="text-zinc-400">{[a.networkName, a.target].filter(Boolean).join(" / ")}</span>
         </div>
-        <p className="whitespace-pre-wrap text-zinc-300">{a.message}</p>
+        <p className="whitespace-pre-wrap text-zinc-300">{streamerMode ? redactForStream(a.message) : a.message}</p>
         {resolved && <p className="text-emerald-400">{a.resolutionNote}</p>}
         <p className="text-xs text-zinc-400">
           {time(a.createdAt)}
@@ -37,6 +38,7 @@ function AlertRow({ alert: a }: { alert: Alert }) {
 
 export function AlertsView() {
   const alerts = useStore((s) => s.alerts);
+  const streamerMode = useStore((s) => s.prefs.streamerMode);
   const [age, setAge] = useState("30");
   const current = alerts.filter((a) => a.status === "active");
   const history = alerts.filter((a) => a.status !== "active");
@@ -84,7 +86,7 @@ export function AlertsView() {
             {current.length ? (
               <ul className="divide-y divide-zinc-800">
                 {current.map((a) => (
-                  <AlertRow key={a.id} alert={a} />
+                  <AlertRow key={a.id} alert={a} streamerMode={streamerMode} />
                 ))}
               </ul>
             ) : (
@@ -95,7 +97,7 @@ export function AlertsView() {
             {history.length ? (
               <ul className="divide-y divide-zinc-800">
                 {history.map((a) => (
-                  <AlertRow key={a.id} alert={a} />
+                  <AlertRow key={a.id} alert={a} streamerMode={streamerMode} />
                 ))}
               </ul>
             ) : (

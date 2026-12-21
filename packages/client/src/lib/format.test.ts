@@ -6,6 +6,7 @@ import {
   nickColor,
   parseIrcFormat,
   parseSizeText,
+  redactForStream,
   splitUrls,
   stripFormat,
 } from "./format";
@@ -67,5 +68,26 @@ describe("number formatting", () => {
   });
   it("nick colour is deterministic", () => {
     expect(nickColor("Alice")).toBe(nickColor("alice"));
+  });
+});
+
+describe("redactForStream", () => {
+  it("masks hostmasks, reverse DNS, IPs, and emails while preserving timestamps and URLs", () => {
+    expect(
+      redactForStream("Last login from: ~wirc2781@business-176-095-233-179.static.arcor-ip.net on Dec 21 13:39:53 2026 +0000."),
+    ).toBe("Last login from: ~wirc2781@[host hidden] on Dec 21 13:39:53 2026 +0000.");
+    expect(redactForStream("*** Found your hostname: business-176-095-233-179.static.arcor-ip.net")).toBe(
+      "*** Found your hostname: [host hidden]",
+    );
+    expect(redactForStream("*** Found your hostname (cached)")).toBe("*** Found your hostname (cached)");
+    expect(redactForStream("*** Your host is masked (Rizon-D02F13F4.static.arcor-ip.net)")).toBe(
+      "*** Your host is masked ([host hidden])",
+    );
+    expect(redactForStream("Registered to pat@example.com from 176.95.233.179 or 2001:db8::1")).toBe(
+      "Registered to [email hidden] from [IP hidden] or [IP hidden]",
+    );
+    expect(redactForStream("see https://libera.chat/guides/sasl for help")).toBe(
+      "see https://libera.chat/guides/sasl for help",
+    );
   });
 });

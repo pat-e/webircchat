@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Settings as SettingsIcon,
+  Shield,
   Terminal,
   Trash2,
   User as UserIcon,
@@ -156,8 +157,27 @@ export function Sidebar() {
             <MessageSquare size={16} strokeWidth={2.5} />
           </span>
           <span className="text-base font-semibold tracking-tight text-white">webircchat</span>
+          <button
+            type="button"
+            onClick={() => setPrefs({ streamerMode: !prefs.streamerMode })}
+            className={cx(
+              "ml-auto rounded p-1 transition-colors",
+              prefs.streamerMode
+                ? "bg-purple-500/20 text-purple-300 ring-1 ring-purple-500/40 hover:bg-purple-500/30"
+                : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+            )}
+            title={
+              prefs.streamerMode
+                ? "Streamer Mode ON — IPs, hostnames & emails are hidden (click to turn off)"
+                : "Enable Streamer Mode — hides IPs, hostnames & emails"
+            }
+            aria-label={prefs.streamerMode ? "Disable Streamer Mode" : "Enable Streamer Mode"}
+            aria-pressed={prefs.streamerMode}
+          >
+            <Shield size={14} />
+          </button>
           <span
-            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500"
+            className="flex items-center gap-1.5 text-xs text-zinc-500"
             title={ws === "open" ? "Live connection to the server" : ws === "connecting" ? "Connecting to the server…" : "Disconnected — retrying"}
           >
             <span className={cx("h-2 w-2 rounded-full", ws === "open" ? "bg-emerald-400" : ws === "connecting" ? "bg-amber-400 animate-pulse" : "bg-red-500")} />

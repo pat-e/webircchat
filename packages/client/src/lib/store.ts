@@ -34,6 +34,7 @@ export interface Prefs {
   monospace: boolean;
   showEvents: boolean;
   hideAnnounces: boolean;
+  streamerMode: boolean;
   userListOpen: boolean;
   networkSort: "alpha" | "manual";
   networkOrder: string[];
@@ -177,6 +178,7 @@ let state: AppState = {
     monospace: DEFAULT_UI_PREFS.monospace,
     showEvents: DEFAULT_UI_PREFS.showEvents,
     hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+    streamerMode: DEFAULT_UI_PREFS.streamerMode,
     userListOpen: DEFAULT_UI_PREFS.userListOpen,
     networkSort: DEFAULT_UI_PREFS.networkSort,
     networkOrder: [],
@@ -268,6 +270,7 @@ function applyUiPrefs(u: UiPrefs) {
     monospace: u.monospace,
     showEvents: u.showEvents,
     hideAnnounces: u.hideAnnounces,
+    streamerMode: !!u.streamerMode,
     userListOpen: u.userListOpen,
     networkSort: u.networkSort,
     networkOrder: u.networkOrder,

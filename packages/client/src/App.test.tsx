@@ -423,3 +423,32 @@ it("toggles XDCC announce and join/part/quit filters from both the chat header m
   )!;
   expect(subHideEvents.getAttribute("aria-checked")).toBe("true");
 });
+
+it("redacts hostnames, IPs, and emails when Streamer Mode is toggled on", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, openBuffer, setPrefs, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {} });
+  setPrefs({ streamerMode: false });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await act(async () => openBuffer("n1", "SaslServ"));
+  act(() => {
+    handleEvent({
+      type: "message",
+      data: msg(50, {
+        target: "SaslServ",
+        type: "notice",
+        fromNick: "SaslServ",
+        text: "Last login from: \x02~wirc2781@business-176-095-233-179.static.arcor-ip.net\x02 on Dec 21 13:39:53 2026 +0000.",
+      }),
+    });
+  });
+  expect(host.textContent).toContain("business-176-095-233-179.static.arcor-ip.net");
+
+  const toggle = host.querySelector<HTMLButtonElement>('aside button[aria-label="Enable Streamer Mode"]')!;
+  await act(async () => toggle.click());
+  expect(host.textContent).not.toContain("business-176-095-233-179.static.arcor-ip.net");
+  expect(host.textContent).toContain("~wirc2781@[host hidden]");
+  expect(host.textContent).toContain("13:39:53");
+});

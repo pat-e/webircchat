@@ -146,7 +146,13 @@ export function SettingsView() {
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <Field label="Default NickServ email" hint="Optional">
-                <input className={inputCls} type="email" placeholder="you@example.com" value={draft.defaultNickServEmail} onChange={(e) => set("defaultNickServEmail", e.target.value)} />
+                <input
+                  className={inputCls}
+                  type={prefs.streamerMode ? "password" : "email"}
+                  placeholder="you@example.com"
+                  value={draft.defaultNickServEmail}
+                  onChange={(e) => set("defaultNickServEmail", e.target.value)}
+                />
               </Field>
               <div className="flex items-start gap-2">
                 <Field label="Default NickServ password" className="min-w-0 flex-1" hint={draft.defaultNickServPassword === "" ? "Save to clear the default. Network Perform commands are unchanged." : undefined}>
@@ -199,7 +205,13 @@ export function SettingsView() {
                 {numField("Port range — min", "passivePortMin", undefined, 1)}
                 {numField("Port range — max", "passivePortMax", undefined, 1)}
                 <Field label="Public IP override" hint="Blank = auto-detect" className="sm:col-span-2">
-                  <input className={inputCls} value={draft.publicIp} onChange={(e) => set("publicIp", e.target.value)} placeholder="auto-detect" />
+                  <input
+                    className={inputCls}
+                    type={prefs.streamerMode ? "password" : "text"}
+                    value={draft.publicIp}
+                    onChange={(e) => set("publicIp", e.target.value)}
+                    placeholder="auto-detect"
+                  />
                 </Field>
               </div>
             </div>
@@ -210,6 +222,12 @@ export function SettingsView() {
               <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Synced via /config/ui.yml." />
               <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
               <Check checked={prefs.hideAnnounces} onChange={(v) => setPrefs({ hideAnnounces: v })} label="Hide XDCC bot announce spam in channels" hint="Packs are still indexed for Search." />
+              <Check
+                checked={prefs.streamerMode}
+                onChange={(v) => setPrefs({ streamerMode: v })}
+                label="Streamer mode (hide IPs, hostnames & emails)"
+                hint="Masks IP addresses, reverse DNS hostnames, hostmasks, and email addresses across chat, NickServ, alerts, and settings."
+              />
               <Check checked={prefs.userListOpen} onChange={(v) => setPrefs({ userListOpen: v })} label="Show user list in channels" />
               <div className="border-t border-zinc-800 pt-3">
                 <Check
