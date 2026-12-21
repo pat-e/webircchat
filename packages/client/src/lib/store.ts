@@ -56,6 +56,7 @@ export interface AppState {
   view: View;
   active: ActiveBuffer | null;
   hidden: Record<string, true>;
+  muted: Record<string, true>;
   toasts: Toast[];
   sidebarOpen: boolean;
   prefs: Prefs;
@@ -67,6 +68,7 @@ export const bufKey = (networkId: string, target: string) => `${networkId}\n${ta
 const MAX_MESSAGES = 1500;
 const PREFS_KEY = "webircchat.prefs";
 const HIDDEN_KEY = "webircchat.hidden";
+const MUTED_KEY = "webircchat.muted";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -101,6 +103,7 @@ let state: AppState = {
   view: "chat",
   active: null,
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
+  muted: load<Record<string, true>>(MUTED_KEY, {}),
   toasts: [],
   sidebarOpen: false,
   prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true, networkSort: "alpha", networkOrder: [] }),
@@ -172,6 +175,17 @@ export function closeQuery(networkId: string, target: string) {
     const was = a && a.networkId === networkId && a.target.toLowerCase() === target.toLowerCase();
     return { hidden, active: was ? { networkId, target: STATUS } : a };
   });
+}
+export function toggleMute(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  setState((s) => {
+    const muted = { ...s.muted };
+    if (muted[key]) delete muted[key];
+    else muted[key] = true;
+    save(MUTED_KEY, muted);
+    return { muted };
+  });
+  markRead(networkId, target);
 }
 
 // ---------------------------------------------------------------- server events

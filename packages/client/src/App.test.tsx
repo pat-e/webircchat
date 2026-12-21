@@ -72,6 +72,7 @@ let host: HTMLElement;
 const calls: string[] = [];
 beforeEach(() => {
   calls.length = 0;
+  localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
   vi.stubGlobal("WebSocket", FakeWS);
@@ -269,4 +270,40 @@ it("updates the Alerts badge, current rows and history from live events", async 
   expect(host.textContent).toContain("History (1)");
   act(() => handleEvent({ type: "alerts_sync", data: [] }));
   expect(host.textContent).toContain("No past alerts.");
+});
+
+it("mutes individual buffers into the Muted sub-section and suppresses their unread badges", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {} });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  // #chat has 2 unread + 1 mention in the fixture -> title reflects it
+  expect(document.title).toBe("(1!) webircchat");
+  expect(host.querySelector('aside [title="1 mention(s)"]')).not.toBeNull();
+
+  // Mute #chat via its sidebar mute button
+  const muteBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Mute chat"]')!;
+  expect(muteBtn).not.toBeNull();
+  await act(async () => muteBtn.click());
+
+  // #chat moves into the collapsed Muted sub-section and badges/title clear
+  expect(document.title).toBe("webircchat");
+  expect(host.querySelector('aside [title="1 mention(s)"]')).toBeNull();
+  const mutedToggle = [...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))!;
+  expect(mutedToggle.textContent).toContain("1");
+  expect(host.querySelector('aside button[aria-label="Unmute chat"]')).toBeNull();
+
+  // Expand Muted sub-section: row appears without mention/unread badge, with quick Unmute button
+  await act(async () => mutedToggle.click());
+  expect(host.querySelector('aside [title="1 mention(s)"]')).toBeNull();
+  const unmuteBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Unmute chat"]')!;
+  expect(unmuteBtn).not.toBeNull();
+
+  // Unmute brings #chat back out and removes the empty Muted sub-section
+  await act(async () => unmuteBtn.click());
+  expect([...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))).toBeUndefined();
+  expect(host.querySelector('aside button[aria-label="Mute chat"]')).not.toBeNull();
 });

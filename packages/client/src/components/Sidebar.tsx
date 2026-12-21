@@ -23,6 +23,8 @@ import {
   Terminal,
   Trash2,
   User as UserIcon,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import type { BufferState, NetworkState, PublicNetwork } from "@webircchat/shared";
@@ -42,6 +44,7 @@ import {
   setSidebarOpen,
   setView,
   STATUS,
+  toggleMute,
   useStore,
   type View,
 } from "../lib/store";
@@ -201,31 +204,74 @@ export function Sidebar() {
   );
 }
 
-function BufferRow({ networkId, b, active, dim, isBot, onClose }: { networkId: string; b: BufferState; active: boolean; dim?: boolean; isBot?: boolean; onClose?: () => void }) {
+function BufferRow({
+  networkId,
+  b,
+  active,
+  dim,
+  isBot,
+  muted,
+  onToggleMute,
+  onClose,
+}: {
+  networkId: string;
+  b: BufferState;
+  active: boolean;
+  dim?: boolean;
+  isBot?: boolean;
+  muted?: boolean;
+  onToggleMute: () => void;
+  onClose?: () => void;
+}) {
   const isStatus = b.target === STATUS;
-  const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : isBot ? <Bot size={14} className="text-emerald-400" /> : <UserIcon size={14} />;
+  const label = isStatus ? "*status" : isChannel(b.target) ? b.target.replace(/^#/, "") : b.target;
+  const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : isBot ? <Bot size={14} className={muted ? "text-zinc-500" : "text-emerald-400"} /> : <UserIcon size={14} />;
   return (
     <div
       className={cx(
-        "group flex cursor-pointer items-center gap-2 rounded-md py-1 pl-6 pr-1.5 text-sm",
+        "group flex cursor-pointer items-center gap-1.5 rounded-md py-1 pl-6 pr-1.5 text-sm",
         active ? "bg-zinc-800 text-white" : "hover:bg-zinc-900",
-        !active && (b.mentions ? "font-semibold text-red-300" : b.unread ? "font-medium text-amber-200" : dim ? "text-zinc-600" : "text-zinc-400"),
+        !active &&
+          (muted
+            ? "text-zinc-500"
+            : b.mentions
+              ? "font-semibold text-red-300"
+              : b.unread
+                ? "font-medium text-amber-200"
+                : dim
+                  ? "text-zinc-600"
+                  : "text-zinc-400"),
       )}
       onClick={() => openBuffer(networkId, b.target)}
       role="button"
     >
       <span className="shrink-0 opacity-70">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{isStatus ? "*status" : isChannel(b.target) ? b.target.replace(/^#/, "") : b.target}</span>
-      {b.mentions > 0 ? (
-        <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-bold leading-4 text-white" title={`${b.mentions} mention(s)`}>
-          {b.mentions}
-        </span>
-      ) : b.unread > 0 ? (
-        <span className="rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{b.unread}</span>
-      ) : null}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {!muted &&
+        (b.mentions > 0 ? (
+          <span className="shrink-0 rounded-full bg-red-500 px-1.5 text-[11px] font-bold leading-4 text-white" title={`${b.mentions} mention(s)`}>
+            {b.mentions}
+          </span>
+        ) : b.unread > 0 ? (
+          <span className="shrink-0 rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{b.unread}</span>
+        ) : null)}
+      <button
+        className={cx(
+          "shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-white focus:opacity-100",
+          muted ? "opacity-70 group-hover:opacity-100" : "opacity-0 group-hover:opacity-100 max-lg:opacity-70",
+        )}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleMute();
+        }}
+        title={muted ? `Unmute ${label}` : `Mute ${label} (move to Muted section)`}
+        aria-label={muted ? `Unmute ${label}` : `Mute ${label}`}
+      >
+        {muted ? <Volume2 size={12} /> : <VolumeX size={12} />}
+      </button>
       {onClose && (
         <button
-          className="rounded p-0.5 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100"
+          className="shrink-0 rounded p-0.5 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100 max-lg:opacity-70"
           onClick={(e) => {
             e.stopPropagation();
             onClose();
@@ -258,10 +304,12 @@ function NetworkTree({
   const active = useStore((s) => s.active);
   const view = useStore((s) => s.view);
   const hidden = useStore((s) => s.hidden);
+  const muted = useStore((s) => s.muted);
   const transfers = useStore((s) => s.transfers);
   const offers = useStore((s) => s.offers);
   const [collapsed, setCollapsed] = useState(false);
   const [botsCollapsed, setBotsCollapsed] = useState(false);
+  const [mutedCollapsed, setMutedCollapsed] = useState(true);
   const [joining, setJoining] = useState(false);
   const [chan, setChan] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
@@ -276,19 +324,35 @@ function NetworkTree({
     return s;
   }, [transfers, offers, n.id]);
 
-  const { statusBuf, channels, queries, botQueries } = useMemo(() => {
+  const { statusBuf, statusMuted, channels, queries, botQueries, mutedBuffers } = useMemo(() => {
     const bufs = ns?.buffers ?? [];
     const sorted = bufs.slice().sort((a, b) => a.target.localeCompare(b.target, undefined, { sensitivity: "base" }));
+    const isMuted = (target: string) => !!muted[bufKey(n.id, target)];
+    const sBuf = bufs.find((b) => b.target === STATUS) ?? { target: STATUS, topic: "", users: [], unread: 0, mentions: 0, joined: false };
+    const sMuted = isMuted(STATUS);
+    const allChannels = sorted.filter((b) => isChannel(b.target) && (b.joined || !connected));
     const visibleQueries = sorted.filter((b) => b.target !== STATUS && !isChannel(b.target) && !hidden[bufKey(n.id, b.target)]);
+    const normalQueries = visibleQueries.filter((b) => !botNicks.has(b.target.toLowerCase()));
+    const bots = visibleQueries.filter((b) => botNicks.has(b.target.toLowerCase()));
     return {
-      statusBuf: bufs.find((b) => b.target === STATUS) ?? { target: STATUS, topic: "", users: [], unread: 0, mentions: 0, joined: false },
-      channels: sorted.filter((b) => isChannel(b.target) && (b.joined || !connected)),
-      queries: visibleQueries.filter((b) => !botNicks.has(b.target.toLowerCase())),
-      botQueries: visibleQueries.filter((b) => botNicks.has(b.target.toLowerCase())),
+      statusBuf: sBuf,
+      statusMuted: sMuted,
+      channels: allChannels.filter((b) => !isMuted(b.target)),
+      queries: normalQueries.filter((b) => !isMuted(b.target)),
+      botQueries: bots.filter((b) => !isMuted(b.target)),
+      mutedBuffers: [
+        ...(sMuted ? [sBuf] : []),
+        ...allChannels.filter((b) => isMuted(b.target)),
+        ...normalQueries.filter((b) => isMuted(b.target)),
+        ...bots.filter((b) => isMuted(b.target)),
+      ],
     };
-  }, [ns, connected, hidden, n.id, botNicks]);
+  }, [ns, connected, hidden, muted, n.id, botNicks]);
 
-  const totals = useMemo(() => (ns?.buffers ?? []).reduce((a, b) => ({ u: a.u + b.unread, m: a.m + b.mentions }), { u: 0, m: 0 }), [ns]);
+  const totals = useMemo(
+    () => (ns?.buffers ?? []).reduce((a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + b.unread, m: a.m + b.mentions }), { u: 0, m: 0 }),
+    [ns, muted, n.id],
+  );
 
   const join = async () => {
     const raw = chan.trim().replace(/\s+/g, "");
@@ -361,12 +425,12 @@ function NetworkTree({
 
       {!collapsed && (
         <div>
-          <BufferRow networkId={n.id} b={statusBuf} active={isActive(STATUS)} />
+          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
           {channels.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} dim={!b.joined} />
+            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
           ))}
           {queries.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} onClose={() => closeQuery(n.id, b.target)} />
+            <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
           ))}
           {botQueries.length > 0 && (
             <div className="mt-1">
@@ -382,7 +446,36 @@ function NetworkTree({
               </button>
               {!botsCollapsed &&
                 botQueries.map((b) => (
-                  <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} isBot onClose={() => closeQuery(n.id, b.target)} />
+                  <BufferRow key={b.target} networkId={n.id} b={b} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+                ))}
+            </div>
+          )}
+          {mutedBuffers.length > 0 && (
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => setMutedCollapsed((c) => !c)}
+                className="flex w-full items-center gap-1.5 rounded-md py-1 pl-5 pr-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300"
+                aria-expanded={!mutedCollapsed}
+              >
+                {mutedCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                <VolumeX size={12} className="text-zinc-500" />
+                <span>Muted</span>
+                <span className="ml-auto text-[10px] font-normal text-zinc-600">{mutedBuffers.length}</span>
+              </button>
+              {!mutedCollapsed &&
+                mutedBuffers.map((b) => (
+                  <BufferRow
+                    key={b.target}
+                    networkId={n.id}
+                    b={b}
+                    active={isActive(b.target)}
+                    dim={isChannel(b.target) ? !b.joined : true}
+                    isBot={botNicks.has(b.target.toLowerCase())}
+                    muted
+                    onToggleMute={() => toggleMute(n.id, b.target)}
+                    onClose={b.target !== STATUS && !isChannel(b.target) ? () => closeQuery(n.id, b.target) : undefined}
+                  />
                 ))}
             </div>
           )}

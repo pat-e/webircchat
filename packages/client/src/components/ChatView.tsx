@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, useStore } from "../lib/store";
+import { bufKey, closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleMute, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
 import { MessageLog } from "./MessageLog";
@@ -19,6 +19,7 @@ export function ChatView() {
   const net = networks.find((n) => n.id === active?.networkId);
   const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
   const prefs = useStore((s) => s.prefs);
+  const muted = useStore((s) => (active ? !!s.muted[bufKey(active.networkId, active.target)] : false));
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -155,6 +156,18 @@ export function ChatView() {
               </button>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              <button
+                className={cx(
+                  "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",
+                  muted ? "bg-zinc-800/80 text-amber-300" : "text-zinc-400",
+                )}
+                onClick={() => toggleMute(active.networkId, active.target)}
+                title={muted ? `Unmute ${title}` : `Mute ${title} — move to Muted section and hide unread badges`}
+                aria-label={muted ? `Unmute ${title}` : `Mute ${title}`}
+              >
+                {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                {muted && <span className="hidden sm:inline">Muted</span>}
+              </button>
               {chan && (
                 <button
                   className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.hideAnnounces ? "text-amber-400" : "text-zinc-400")}

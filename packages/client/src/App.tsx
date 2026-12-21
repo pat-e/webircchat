@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
-import { bootstrap, useStore } from "./lib/store";
+import { bootstrap, bufKey, useStore } from "./lib/store";
 import { ChannelListModal } from "./components/ChannelListModal";
 import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
@@ -19,18 +19,24 @@ export function App() {
   const authRequired = useStore((s) => s.authRequired);
   const nickServModal = useStore((s) => s.nickServModal);
   const netStates = useStore((s) => s.netStates);
+  const muted = useStore((s) => s.muted);
 
   useEffect(() => {
     void bootstrap();
   }, []);
 
-  // Window title shows unread / mention counts.
+  // Window title shows unread / mention counts (excluding muted buffers).
   useEffect(() => {
     let unread = 0,
       mentions = 0;
-    for (const ns of Object.values(netStates)) for (const b of ns.buffers) (unread += b.unread), (mentions += b.mentions);
+    for (const ns of Object.values(netStates))
+      for (const b of ns.buffers) {
+        if (muted[bufKey(ns.networkId, b.target)]) continue;
+        unread += b.unread;
+        mentions += b.mentions;
+      }
     document.title = mentions ? `(${mentions}!) webircchat` : unread ? `(${unread}) webircchat` : "webircchat";
-  }, [netStates]);
+  }, [netStates, muted]);
 
   if (authRequired)
     return (
