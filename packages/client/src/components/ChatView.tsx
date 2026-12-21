@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu,
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { bufKey, closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleKeepUnread, toggleMute, useStore } from "../lib/store";
+import { bufKey, closeQuery, errText, formatMuteRemaining, isMutedEntry, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleKeepUnread, toggleMute, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
 import { MessageLog } from "./MessageLog";
@@ -19,7 +19,9 @@ export function ChatView() {
   const net = networks.find((n) => n.id === active?.networkId);
   const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
   const prefs = useStore((s) => s.prefs);
-  const muted = useStore((s) => (active ? !!s.muted[bufKey(active.networkId, active.target)] : false));
+  const muteEntry = useStore((s) => (active ? s.muted[bufKey(active.networkId, active.target)] : undefined));
+  const muted = isMutedEntry(muteEntry);
+  const muteRemaining = formatMuteRemaining(muteEntry);
   const keepUnread = useStore((s) => (active ? !!s.keepUnread[bufKey(active.networkId, active.target)] : false));
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
@@ -180,11 +182,15 @@ export function ChatView() {
                   muted ? "bg-zinc-800/80 text-amber-300" : "text-zinc-400",
                 )}
                 onClick={() => toggleMute(active.networkId, active.target)}
-                title={muted ? `Unmute ${title}` : `Mute ${title} — move to Muted section and hide unread badges`}
+                title={
+                  muted
+                    ? `Unmute ${title}${muteRemaining ? ` (${muteRemaining} left)` : ""}`
+                    : `Mute ${title} — move to Muted section and hide unread badges (right-click in sidebar for timed mute)`
+                }
                 aria-label={muted ? `Unmute ${title}` : `Mute ${title}`}
               >
                 {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                {muted && <span className="hidden sm:inline">Muted</span>}
+                {muted && <span className="hidden sm:inline">{muteRemaining ? `Muted (${muteRemaining})` : "Muted"}</span>}
               </button>
               {chan && (
                 <button

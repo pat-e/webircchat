@@ -205,6 +205,34 @@ export interface Alert {
   resolvedAt: number | null;
 }
 
+export type MutePreset = "15m" | "1h" | "3h" | "8h" | "24h" | "forever";
+export interface MuteEntry {
+  until: number | null;
+  preset: MutePreset;
+}
+export interface UiPrefs {
+  monospace: boolean;
+  showEvents: boolean;
+  hideAnnounces: boolean;
+  userListOpen: boolean;
+  networkSort: "alpha" | "manual";
+  networkOrder: string[];
+  muted: Record<string, MuteEntry>;
+  keepUnread: string[];
+  hidden: string[];
+}
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  monospace: false,
+  showEvents: true,
+  hideAnnounces: false,
+  userListOpen: true,
+  networkSort: "alpha",
+  networkOrder: [],
+  muted: {},
+  keepUnread: [],
+  hidden: [],
+};
+
 export interface State {
   alerts: Alert[];
   networks: PublicNetwork[];
@@ -212,6 +240,8 @@ export interface State {
   transfers: Transfer[];
   offers: PendingDccOffer[];
   settings: PublicSettings;
+  uiPrefs?: UiPrefs;
+  uiPrefsInitialized?: boolean;
 }
 export interface ChannelListItem {
   channel: string;
@@ -234,6 +264,7 @@ export interface Events {
   transfer_removed: string;
   alert_update: Alert;
   alerts_sync: Alert[];
+  ui_prefs_update: UiPrefs;
   error: string;
   cleared: { networkId: string; target: string };
 }

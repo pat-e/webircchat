@@ -1,17 +1,21 @@
 import { useSyncExternalStore } from "react";
-import type {
-  Alert,
-  BufferState,
-  ChannelListItem,
-  Message,
-  NetworkState,
-  PendingDccOffer,
-  PublicNetwork,
-  ServerEvent,
-  PublicSettings,
-  Events,
-  State,
-  Transfer,
+import {
+  DEFAULT_UI_PREFS,
+  type Alert,
+  type BufferState,
+  type ChannelListItem,
+  type Message,
+  type MuteEntry,
+  type MutePreset,
+  type NetworkState,
+  type PendingDccOffer,
+  type PublicNetwork,
+  type ServerEvent,
+  type PublicSettings,
+  type Events,
+  type State,
+  type Transfer,
+  type UiPrefs,
 } from "@webircchat/shared";
 import { api, ApiError, getToken, setToken, setUnauthorizedHandler, wsUrl } from "./api";
 
@@ -56,7 +60,7 @@ export interface AppState {
   view: View;
   active: ActiveBuffer | null;
   hidden: Record<string, true>;
-  muted: Record<string, true>;
+  muted: Record<string, MuteEntry>;
   keepUnread: Record<string, true>;
   toasts: Toast[];
   sidebarOpen: boolean;
@@ -66,6 +70,35 @@ export interface AppState {
 }
 
 export const bufKey = (networkId: string, target: string) => `${networkId}\n${target.toLowerCase()}`;
+const toServerKey = (k: string) => {
+  const i = k.indexOf("\n");
+  return i >= 0 ? `${k.slice(0, i)}/${k.slice(i + 1)}` : k;
+};
+const fromServerKey = (k: string) => {
+  const i = k.indexOf("/");
+  return i >= 0 ? `${k.slice(0, i)}\n${k.slice(i + 1).toLowerCase()}` : k;
+};
+export const MUTE_OPTIONS: { preset: MutePreset; label: string; ms: number | null }[] = [
+  { preset: "15m", label: "For 15 Minutes", ms: 15 * 60_000 },
+  { preset: "1h", label: "For 1 Hour", ms: 60 * 60_000 },
+  { preset: "3h", label: "For 3 Hours", ms: 3 * 60 * 60_000 },
+  { preset: "8h", label: "For 8 Hours", ms: 8 * 60 * 60_000 },
+  { preset: "24h", label: "For 24 Hours", ms: 24 * 60 * 60_000 },
+  { preset: "forever", label: "Until I turn it back on", ms: null },
+];
+export function isMutedEntry(entry: MuteEntry | undefined, now = Date.now()): boolean {
+  return !!entry && (entry.until === null || entry.until > now);
+}
+export function formatMuteRemaining(entry: MuteEntry | undefined, now = Date.now()): string | null {
+  if (!entry || entry.until === null) return null;
+  const diff = entry.until - now;
+  if (diff <= 0) return null;
+  const mins = Math.ceil(diff / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
 const MAX_MESSAGES = 1500;
 const PREFS_KEY = "webircchat.prefs";
 const HIDDEN_KEY = "webircchat.hidden";
@@ -78,6 +111,37 @@ function load<T>(key: string, fallback: T): T {
     return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
   } catch {
     return fallback;
+  }
+}
+function loadMuted(): Record<string, MuteEntry> {
+  try {
+    const raw = localStorage.getItem(MUTED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, MuteEntry> = {};
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === true) out[k] = { until: null, preset: "forever" };
+      else if (v && typeof v === "object" && "preset" in v) {
+        const entry = v as MuteEntry;
+        if (entry.until === null || entry.until > now) out[k] = entry;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function hasLocalUiData(): boolean {
+  try {
+    return !!(
+      localStorage.getItem(PREFS_KEY) ||
+      localStorage.getItem(MUTED_KEY) ||
+      localStorage.getItem(KEEP_UNREAD_KEY) ||
+      localStorage.getItem(HIDDEN_KEY)
+    );
+  } catch {
+    return false;
   }
 }
 function save(key: string, value: unknown) {
@@ -105,11 +169,18 @@ let state: AppState = {
   view: "chat",
   active: null,
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
-  muted: load<Record<string, true>>(MUTED_KEY, {}),
+  muted: loadMuted(),
   keepUnread: load<Record<string, true>>(KEEP_UNREAD_KEY, {}),
   toasts: [],
   sidebarOpen: false,
-  prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true, networkSort: "alpha", networkOrder: [] }),
+  prefs: load<Prefs>(PREFS_KEY, {
+    monospace: DEFAULT_UI_PREFS.monospace,
+    showEvents: DEFAULT_UI_PREFS.showEvents,
+    hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+    userListOpen: DEFAULT_UI_PREFS.userListOpen,
+    networkSort: DEFAULT_UI_PREFS.networkSort,
+    networkOrder: [],
+  }),
   focusRequest: null,
   channelList: null,
 };
@@ -152,12 +223,79 @@ export function guard<T>(p: Promise<T>, okText?: string): Promise<T | undefined>
 }
 
 // ---------------------------------------------------------------- prefs & nav
+let muteExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleMuteExpiry(muted: Record<string, MuteEntry>) {
+  clearTimeout(muteExpiryTimer);
+  let soonest = Infinity;
+  const now = Date.now();
+  for (const e of Object.values(muted)) {
+    if (e.until !== null && e.until > now && e.until < soonest) soonest = e.until;
+  }
+  if (!Number.isFinite(soonest)) return;
+  const delay = Math.min(Math.max(1000, soonest - now + 250), 2_147_000_000);
+  muteExpiryTimer = setTimeout(() => {
+    const current = state.muted;
+    const pruned: Record<string, MuteEntry> = {};
+    let changed = false;
+    const t = Date.now();
+    for (const [k, e] of Object.entries(current)) {
+      if (isMutedEntry(e, t)) pruned[k] = e;
+      else changed = true;
+    }
+    if (changed) {
+      save(MUTED_KEY, pruned);
+      setState({ muted: pruned });
+      syncUiPrefs({ muted: serializeMuted(pruned) });
+    }
+    scheduleMuteExpiry(pruned);
+  }, delay);
+}
+function serializeMuted(muted: Record<string, MuteEntry>): Record<string, MuteEntry> {
+  const out: Record<string, MuteEntry> = {};
+  const now = Date.now();
+  for (const [k, e] of Object.entries(muted)) if (isMutedEntry(e, now)) out[toServerKey(k)] = e;
+  return out;
+}
+function serializeKeys(rec: Record<string, true>): string[] {
+  return Object.keys(rec).map(toServerKey);
+}
+function syncUiPrefs(patch: Partial<UiPrefs>) {
+  if (!state.ready) return;
+  void api.saveUiPrefs(patch).catch(() => {});
+}
+function applyUiPrefs(u: UiPrefs) {
+  const prefs: Prefs = {
+    monospace: u.monospace,
+    showEvents: u.showEvents,
+    hideAnnounces: u.hideAnnounces,
+    userListOpen: u.userListOpen,
+    networkSort: u.networkSort,
+    networkOrder: u.networkOrder,
+  };
+  const muted: Record<string, MuteEntry> = {};
+  const now = Date.now();
+  for (const [k, e] of Object.entries(u.muted ?? {})) {
+    if (isMutedEntry(e, now)) muted[fromServerKey(k)] = e;
+  }
+  const keepUnread: Record<string, true> = {};
+  for (const k of u.keepUnread ?? []) keepUnread[fromServerKey(k)] = true;
+  const hidden: Record<string, true> = {};
+  for (const k of u.hidden ?? []) hidden[fromServerKey(k)] = true;
+  save(PREFS_KEY, prefs);
+  save(MUTED_KEY, muted);
+  save(KEEP_UNREAD_KEY, keepUnread);
+  save(HIDDEN_KEY, hidden);
+  scheduleMuteExpiry(muted);
+  return { prefs, muted, keepUnread, hidden };
+}
 export function setPrefs(p: Partial<Prefs>) {
+  let next!: Prefs;
   setState((s) => {
-    const prefs = { ...s.prefs, ...p };
-    save(PREFS_KEY, prefs);
-    return { prefs };
+    next = { ...s.prefs, ...p };
+    save(PREFS_KEY, next);
+    return { prefs: next };
   });
+  syncUiPrefs(p);
 }
 export function visibleUnread(
   hideAnnounces: boolean,
@@ -195,10 +333,14 @@ export function openBuffer(networkId: string, target: string) {
   flushPendingMarkReads();
   const key = bufKey(networkId, target);
   let shouldMark = false;
+  let unhid: Record<string, true> | null = null;
   setState((s) => {
     const hidden = { ...s.hidden };
-    delete hidden[key];
-    save(HIDDEN_KEY, hidden);
+    if (hidden[key]) {
+      delete hidden[key];
+      save(HIDDEN_KEY, hidden);
+      unhid = hidden;
+    }
     const ns = s.netStates[networkId];
     const existing = ns?.buffers.find((b) => b.target.toLowerCase() === target.toLowerCase());
     let netStates = s.netStates;
@@ -211,37 +353,62 @@ export function openBuffer(networkId: string, target: string) {
     }
     return { view: "chat", active: { networkId, target }, sidebarOpen: false, hidden, netStates };
   });
+  if (unhid) syncUiPrefs({ hidden: serializeKeys(unhid) });
   if (shouldMark) markRead(networkId, target);
 }
 export function closeQuery(networkId: string, target: string) {
+  let nextHidden!: Record<string, true>;
   setState((s) => {
-    const hidden = { ...s.hidden, [bufKey(networkId, target)]: true as const };
-    save(HIDDEN_KEY, hidden);
+    nextHidden = { ...s.hidden, [bufKey(networkId, target)]: true as const };
+    save(HIDDEN_KEY, nextHidden);
     const a = s.active;
     const was = a && a.networkId === networkId && a.target.toLowerCase() === target.toLowerCase();
-    return { hidden, active: was ? { networkId, target: STATUS } : a };
+    return { hidden: nextHidden, active: was ? { networkId, target: STATUS } : a };
   });
+  syncUiPrefs({ hidden: serializeKeys(nextHidden) });
+}
+export function muteBuffer(networkId: string, target: string, preset: MutePreset = "forever") {
+  const key = bufKey(networkId, target);
+  const opt = MUTE_OPTIONS.find((o) => o.preset === preset) ?? MUTE_OPTIONS[MUTE_OPTIONS.length - 1];
+  const entry: MuteEntry = { until: opt.ms ? Date.now() + opt.ms : null, preset: opt.preset };
+  let nextMuted!: Record<string, MuteEntry>;
+  setState((s) => {
+    nextMuted = { ...s.muted, [key]: entry };
+    save(MUTED_KEY, nextMuted);
+    return { muted: nextMuted };
+  });
+  scheduleMuteExpiry(nextMuted);
+  syncUiPrefs({ muted: serializeMuted(nextMuted) });
+  markRead(networkId, target);
+}
+export function unmuteBuffer(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  let nextMuted!: Record<string, MuteEntry>;
+  setState((s) => {
+    nextMuted = { ...s.muted };
+    delete nextMuted[key];
+    save(MUTED_KEY, nextMuted);
+    return { muted: nextMuted };
+  });
+  scheduleMuteExpiry(nextMuted);
+  syncUiPrefs({ muted: serializeMuted(nextMuted) });
+  markRead(networkId, target);
 }
 export function toggleMute(networkId: string, target: string) {
-  const key = bufKey(networkId, target);
-  setState((s) => {
-    const muted = { ...s.muted };
-    if (muted[key]) delete muted[key];
-    else muted[key] = true;
-    save(MUTED_KEY, muted);
-    return { muted };
-  });
-  markRead(networkId, target);
+  if (isMutedEntry(state.muted[bufKey(networkId, target)])) unmuteBuffer(networkId, target);
+  else muteBuffer(networkId, target, "forever");
 }
 export function toggleKeepUnread(networkId: string, target: string) {
   const key = bufKey(networkId, target);
+  let nextKeep!: Record<string, true>;
   setState((s) => {
-    const keepUnread = { ...s.keepUnread };
-    if (keepUnread[key]) delete keepUnread[key];
-    else keepUnread[key] = true;
-    save(KEEP_UNREAD_KEY, keepUnread);
-    return { keepUnread };
+    nextKeep = { ...s.keepUnread };
+    if (nextKeep[key]) delete nextKeep[key];
+    else nextKeep[key] = true;
+    save(KEEP_UNREAD_KEY, nextKeep);
+    return { keepUnread: nextKeep };
   });
+  syncUiPrefs({ keepUnread: serializeKeys(nextKeep) });
 }
 export function markAllRead(): number {
   const toClear: { networkId: string; target: string }[] = [];
@@ -352,6 +519,7 @@ export function handleEvent(ev: ServerEvent) {
     case "message": {
       const m = ev.data;
       const key = bufKey(m.networkId, m.target);
+      let unhid: Record<string, true> | null = null;
       setState((s) => {
         const list = s.messages[key] || [];
         if (list.length && list[list.length - 1].id >= m.id) return {};
@@ -362,9 +530,11 @@ export function handleEvent(ev: ServerEvent) {
           delete hidden[key];
           save(HIDDEN_KEY, hidden);
           patch.hidden = hidden;
+          unhid = hidden;
         }
         return patch;
       });
+      if (unhid) syncUiPrefs({ hidden: serializeKeys(unhid) });
       break;
     }
     case "cleared": {
@@ -408,6 +578,9 @@ export function handleEvent(ev: ServerEvent) {
     case "settings_update":
       setState({ settings: ev.data });
       break;
+    case "ui_prefs_update":
+      setState(applyUiPrefs(ev.data));
+      break;
     case "messages_masked":
       setState((s) => {
         const next = { ...s.messages };
@@ -430,12 +603,26 @@ export function handleEvent(ev: ServerEvent) {
 }
 
 function applyState(d: State) {
+  let migrateLocal: Partial<UiPrefs> | null = null;
   setState((s) => {
     const netStates: Record<string, NetworkState> = {};
     for (const n of d.states) netStates[n.networkId] = n;
     let active = s.active;
     if (active && !d.networks.some((n) => n.id === active!.networkId)) active = null;
     if (!active && d.networks.length) active = { networkId: d.networks[0].id, target: STATUS };
+    let uiPatch: Partial<AppState> = {};
+    if (d.uiPrefs) {
+      if (d.uiPrefsInitialized === false && hasLocalUiData()) {
+        migrateLocal = {
+          ...s.prefs,
+          muted: serializeMuted(s.muted),
+          keepUnread: serializeKeys(s.keepUnread),
+          hidden: serializeKeys(s.hidden),
+        };
+      } else {
+        uiPatch = applyUiPrefs(d.uiPrefs);
+      }
+    }
     return {
       ready: true,
       networks: d.networks,
@@ -447,11 +634,13 @@ function applyState(d: State) {
       offers: d.offers,
       settings: d.settings,
       active,
+      ...uiPatch,
       // re-sync history on (re)connect so nothing is missed while offline
       history: initialised ? Object.fromEntries(Object.entries(s.history).map(([k, h]) => [k, { ...h, loaded: false }])) : s.history,
     };
   });
   initialised = true;
+  if (migrateLocal) void api.saveUiPrefs(migrateLocal).catch(() => {});
 }
 
 // ---------------------------------------------------------------- history

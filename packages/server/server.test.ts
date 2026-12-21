@@ -1254,3 +1254,60 @@ it("tracks announceUnread separately from human chat unread and resets both on r
   await app.inject({ method: "POST", url: `/api/networks/${network.id}/read`, payload: { target: "#warez" } });
   expect(await chanBuf()).toMatchObject({ unread: 0, announceUnread: 0, mentions: 0 });
 });
+
+it("routes Global notices to *status, avoids red mentions on NOTICEs, and persists UI prefs in /config/ui.yml", async () => {
+  const { file, start, register } = await sessionFixture(true);
+  const { peer, app } = await register();
+  peer.write(
+    ":irc.local NOTICE Me :*** Found your hostname\r\n" +
+    ":Global!services@irc NOTICE Me :[Logon News] Welcome to the network\r\n" +
+    ":NickServ!services@irc NOTICE Me :Password accepted\r\n" +
+    ":Friend!f@host PRIVMSG Me :hey are you around?\r\n",
+  );
+  const buffers = async () => (await app.inject("/api/state")).json().states[0].buffers;
+  await vi.waitFor(async () =>
+    expect(await buffers()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ target: "Friend", unread: 1, mentions: 1 })]),
+    ),
+  );
+  const list = await buffers();
+  expect(list.find((b: { target: string }) => b.target === "Global")).toBeUndefined();
+  expect(list.find((b: { target: string }) => b.target === "*status")).toMatchObject({ unread: 0, mentions: 0 });
+  expect(list.find((b: { target: string }) => b.target === "NickServ")).toMatchObject({ unread: 1, mentions: 0 });
+
+  // Persist UI preferences (including timed mute and protected chat) to /config/ui.yml
+  const future = Date.now() + 3_600_000;
+  const expired = Date.now() - 10_000;
+  const patched = await app.inject({
+    method: "PATCH",
+    url: "/api/ui-prefs",
+    payload: {
+      hideAnnounces: true,
+      muted: {
+        "n1/#spam": { until: future, preset: "1h" },
+        "n1/#old": { until: expired, preset: "15m" },
+      },
+      keepUnread: ["n1/friend"],
+    },
+  });
+  expect(patched.statusCode).toBe(200);
+  expect(patched.json()).toMatchObject({
+    hideAnnounces: true,
+    muted: { "n1/#spam": { until: future, preset: "1h" } },
+    keepUnread: ["n1/friend"],
+  });
+  expect(patched.json().muted["n1/#old"]).toBeUndefined();
+
+  // Verify persistence across server restart via /config/ui.yml
+  const uiFile = path.join(path.dirname(file), "ui.yml");
+  expect(parse(await fs.readFile(uiFile, "utf8"))).toMatchObject({ hideAnnounces: true, keepUnread: ["n1/friend"] });
+  await app.close();
+  const restarted = await start();
+  const nextState = (await restarted.inject("/api/state")).json();
+  expect(nextState.uiPrefsInitialized).toBe(true);
+  expect(nextState.uiPrefs).toMatchObject({
+    hideAnnounces: true,
+    muted: { "n1/#spam": { until: future, preset: "1h" } },
+    keepUnread: ["n1/friend"],
+  });
+});

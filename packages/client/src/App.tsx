@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
-import { bootstrap, bufKey, useStore, visibleUnread } from "./lib/store";
+import { bootstrap, bufKey, isMutedEntry, useStore, visibleUnread } from "./lib/store";
 import { ChannelListModal } from "./components/ChannelListModal";
 import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
@@ -32,7 +32,7 @@ export function App() {
       mentions = 0;
     for (const ns of Object.values(netStates))
       for (const b of ns.buffers) {
-        if (muted[bufKey(ns.networkId, b.target)]) continue;
+        if (isMutedEntry(muted[bufKey(ns.networkId, b.target)])) continue;
         unread += visibleUnread(hideAnnounces, b);
         mentions += b.mentions;
       }

@@ -11,6 +11,7 @@ import { config, atom, line } from "./config";
 import { DB, redactSettings } from "./db";
 import { loadSession } from "./session";
 import { seedPresets } from "./presets";
+import { UiPrefsStore } from "./uiPrefs";
 import { IrcManager } from "./irc/IrcManager";
 import { XdccQueueManager } from "./xdcc/XdccQueueManager";
 import { DccManager } from "./xdcc/DccManager";
@@ -31,6 +32,7 @@ export async function buildServer(
   };
   const networks = db.networks();
   const session = await loadSession(opts.configDir, networks);
+  const uiPrefs = new UiPrefsStore(opts.configDir);
   const alerts = new AlertManager(db, push);
   const irc = new IrcManager(db, push, opts.configDir, session ?? new Map(), alerts);
   const q = (irc.queue = new XdccQueueManager(
@@ -49,6 +51,8 @@ export async function buildServer(
     transfers: q.items,
     settings: redactSettings(db.settings),
     offers: [...q.offers.values()],
+    uiPrefs: uiPrefs.get(),
+    uiPrefsInitialized: uiPrefs.isInitialized(),
   });
   app.addHook("onClose", async () => {
     q.close();
@@ -88,7 +92,7 @@ export async function buildServer(
         .code(401)
         .send({ error: "Unauthorized" });
   });
-  app.register(async (a) => api(a, db, irc, q, alerts, push, state, base, opts), {
+  app.register(async (a) => api(a, db, irc, q, alerts, uiPrefs, push, state, base, opts), {
     prefix: base + "/api",
   });
   app.get(base + "/ws", { websocket: true }, (ws) => {

@@ -15,6 +15,7 @@ import {
   List,
   LogOut,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Pin,
   Plug,
@@ -29,14 +30,15 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { BufferState, NetworkState, PublicNetwork } from "@webircchat/shared";
+import type { BufferState, MuteEntry, NetworkState, PublicNetwork } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
 import {
   bufKey,
-  closeQuery,
+  formatMuteRemaining,
   guard,
   hasToken,
+  isMutedEntry,
   logout,
   markAllRead,
   openBuffer,
@@ -48,13 +50,13 @@ import {
   setView,
   STATUS,
   toast,
-  toggleKeepUnread,
-  toggleMute,
+  unmuteBuffer,
   useStore,
   visibleUnread,
   type View,
 } from "../lib/store";
 import { Badge, Btn, cx, Modal } from "./ui";
+import { BufferContextMenu, type BufferMenuState } from "./BufferContextMenu";
 import { NetworkModal } from "./NetworkModal";
 
 const dot: Record<NetworkState["status"], string> = {
@@ -80,6 +82,7 @@ export function Sidebar() {
   const busy = useMemo(() => transfers.filter((t) => (ACTIVE_STATUSES as readonly string[]).includes(t.status)).length, [transfers]);
   const [editing, setEditing] = useState<PublicNetwork | "new" | null>(null);
   const [confirmReadAll, setConfirmReadAll] = useState(false);
+  const [menu, setMenu] = useState<BufferMenuState | null>(null);
 
   const readAllStats = useMemo(() => {
     const netNames = new Map(networks.map((n) => [n.id, n.name]));
@@ -89,7 +92,7 @@ export function Sidebar() {
     for (const [networkId, ns] of Object.entries(netStates)) {
       for (const b of ns.buffers) {
         const key = bufKey(networkId, b.target);
-        const hasVisible = !muted[key] && (visibleUnread(prefs.hideAnnounces, b) > 0 || b.mentions > 0);
+        const hasVisible = !isMutedEntry(muted[key]) && (visibleUnread(prefs.hideAnnounces, b) > 0 || b.mentions > 0);
         if (keepUnread[key]) {
           if (hasVisible) protectedUnread.push({ networkName: netNames.get(networkId) ?? networkId, target: b.target });
           continue;
@@ -228,6 +231,7 @@ export function Sidebar() {
               key={n.id}
               network={n}
               onEdit={() => setEditing(n)}
+              onOpenMenu={setMenu}
               canMoveUp={prefs.networkSort === "manual" && idx > 0}
               canMoveDown={prefs.networkSort === "manual" && idx < orderedNetworks.length - 1}
               onMoveUp={() => moveNetwork(n.id, -1)}
@@ -248,6 +252,7 @@ export function Sidebar() {
         </div>
       </aside>
       {editing && <NetworkModal network={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
+      {menu && <BufferContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {confirmReadAll && (
         <Modal
           title="Mark all as read?"
@@ -291,7 +296,7 @@ export function Sidebar() {
             </div>
           ) : (
             <p className="mt-2 text-xs text-zinc-500">
-              Tip: Click the pin icon on any channel, bot, or direct message to protect it from Mark all read.
+              Tip: Right-click any channel, bot, or direct message to protect it from Mark all read.
             </p>
           )}
         </Modal>
@@ -307,11 +312,9 @@ function BufferRow({
   active,
   dim,
   isBot,
-  muted,
+  muteEntry,
   keepUnread,
-  onToggleKeepUnread,
-  onToggleMute,
-  onClose,
+  onOpenMenu,
 }: {
   networkId: string;
   b: BufferState;
@@ -319,15 +322,31 @@ function BufferRow({
   active: boolean;
   dim?: boolean;
   isBot?: boolean;
-  muted?: boolean;
+  muteEntry?: MuteEntry;
   keepUnread?: boolean;
-  onToggleKeepUnread: () => void;
-  onToggleMute: () => void;
-  onClose?: () => void;
+  onOpenMenu: (m: BufferMenuState) => void;
 }) {
   const isStatus = b.target === STATUS;
+  const muted = isMutedEntry(muteEntry);
+  const remaining = formatMuteRemaining(muteEntry);
   const label = isStatus ? "*status" : isChannel(b.target) ? b.target.replace(/^#/, "") : b.target;
   const icon = isStatus ? <Terminal size={14} /> : isChannel(b.target) ? <Hash size={14} /> : isBot ? <Bot size={14} className={muted ? "text-zinc-500" : "text-emerald-400"} /> : <UserIcon size={14} />;
+
+  const openMenuAt = (x: number, y: number) => {
+    const selectedText = typeof window !== "undefined" ? window.getSelection()?.toString().trim() ?? "" : "";
+    onOpenMenu({
+      networkId,
+      target: b.target,
+      joined: b.joined,
+      hasUnread: b.unread > 0 || b.mentions > 0,
+      muteEntry,
+      keepUnread: !!keepUnread,
+      selectedText,
+      x,
+      y,
+    });
+  };
+
   return (
     <div
       className={cx(
@@ -345,10 +364,25 @@ function BufferRow({
                   : "text-zinc-400"),
       )}
       onClick={() => openBuffer(networkId, b.target)}
+      onContextMenu={(e) => {
+        if (e.shiftKey) return;
+        e.preventDefault();
+        openMenuAt(e.clientX, e.clientY);
+      }}
       role="button"
     >
       <span className="shrink-0 opacity-70">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {keepUnread && (
+        <span className="shrink-0 text-sky-400/90" title="Protected from Mark all read">
+          <Pin size={11} />
+        </span>
+      )}
+      {muted && remaining && (
+        <span className="shrink-0 text-[10px] tabular-nums text-zinc-600" title={`Muted (${remaining} remaining)`}>
+          {remaining}
+        </span>
+      )}
       {!muted &&
         !active &&
         (b.mentions > 0 ? (
@@ -358,53 +392,31 @@ function BufferRow({
         ) : unread > 0 ? (
           <span className="shrink-0 rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{unread}</span>
         ) : null)}
-      <button
-        className={cx(
-          "shrink-0 rounded p-0.5 hover:bg-zinc-700 focus:opacity-100",
-          keepUnread
-            ? "text-sky-400 opacity-90 hover:text-sky-200"
-            : "text-zinc-500 opacity-0 hover:text-white group-hover:opacity-100 max-lg:opacity-70",
-        )}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleKeepUnread();
-        }}
-        title={
-          keepUnread
-            ? `Protected from Mark all read — click to allow bulk read-marking for ${label}`
-            : `Protect ${label} from Mark all read (keep unread)`
-        }
-        aria-label={keepUnread ? `Unprotect ${label} from Mark all read` : `Protect ${label} from Mark all read`}
-        aria-pressed={!!keepUnread}
-      >
-        <Pin size={12} />
-      </button>
-      <button
-        className={cx(
-          "shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-white focus:opacity-100",
-          muted ? "opacity-70 group-hover:opacity-100" : "opacity-0 group-hover:opacity-100 max-lg:opacity-70",
-        )}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleMute();
-        }}
-        title={muted ? `Unmute ${label}` : `Mute ${label} (move to Muted section)`}
-        aria-label={muted ? `Unmute ${label}` : `Mute ${label}`}
-      >
-        {muted ? <Volume2 size={12} /> : <VolumeX size={12} />}
-      </button>
-      {onClose && (
+      {muted && (
         <button
-          className="shrink-0 rounded p-0.5 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100 max-lg:opacity-70"
+          className="shrink-0 rounded p-0.5 text-zinc-500 opacity-70 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100"
           onClick={(e) => {
             e.stopPropagation();
-            onClose();
+            unmuteBuffer(networkId, b.target);
           }}
-          aria-label="Close"
+          title={`Unmute ${label}`}
+          aria-label={`Unmute ${label}`}
         >
-          <X size={12} />
+          <Volume2 size={12} />
         </button>
       )}
+      <button
+        className="shrink-0 rounded p-0.5 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-white group-hover:opacity-100 focus:opacity-100 max-lg:opacity-60"
+        onClick={(e) => {
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          openMenuAt(rect.right, rect.bottom + 4);
+        }}
+        title={`Options for ${label} (or right-click)`}
+        aria-label={`Options for ${label}`}
+      >
+        <MoreHorizontal size={13} />
+      </button>
     </div>
   );
 }
@@ -412,6 +424,7 @@ function BufferRow({
 function NetworkTree({
   network: n,
   onEdit,
+  onOpenMenu,
   canMoveUp,
   canMoveDown,
   onMoveUp,
@@ -419,6 +432,7 @@ function NetworkTree({
 }: {
   network: PublicNetwork;
   onEdit: () => void;
+  onOpenMenu: (m: BufferMenuState) => void;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   onMoveUp?: () => void;
@@ -453,7 +467,7 @@ function NetworkTree({
   const { statusBuf, statusMuted, channels, queries, botQueries, mutedBuffers } = useMemo(() => {
     const bufs = ns?.buffers ?? [];
     const sorted = bufs.slice().sort((a, b) => a.target.localeCompare(b.target, undefined, { sensitivity: "base" }));
-    const isMuted = (target: string) => !!muted[bufKey(n.id, target)];
+    const isMuted = (target: string) => isMutedEntry(muted[bufKey(n.id, target)]);
     const sBuf = bufs.find((b) => b.target === STATUS) ?? { target: STATUS, topic: "", users: [], unread: 0, mentions: 0, joined: false };
     const sMuted = isMuted(STATUS);
     const allChannels = sorted.filter((b) => isChannel(b.target) && (b.joined || !connected));
@@ -480,7 +494,7 @@ function NetworkTree({
   const totals = useMemo(
     () =>
       (ns?.buffers ?? []).reduce(
-        (a, b) => (muted[bufKey(n.id, b.target)] ? a : { u: a.u + visibleUnread(hideAnnounces, b), m: a.m + b.mentions }),
+        (a, b) => (isMutedEntry(muted[bufKey(n.id, b.target)]) ? a : { u: a.u + visibleUnread(hideAnnounces, b), m: a.m + b.mentions }),
         { u: 0, m: 0 },
       ),
     [ns, muted, hideAnnounces, n.id],
@@ -580,11 +594,9 @@ function NetworkTree({
                     active={isActive(b.target)}
                     dim={isChannel(b.target) ? !b.joined : true}
                     isBot={botNicks.has(b.target.toLowerCase())}
-                    muted
+                    muteEntry={muted[bufKey(n.id, b.target)]}
                     keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
-                    onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
-                    onToggleMute={() => toggleMute(n.id, b.target)}
-                    onClose={b.target !== STATUS && !isChannel(b.target) ? () => closeQuery(n.id, b.target) : undefined}
+                    onOpenMenu={onOpenMenu}
                   />
                 ))}
             </div>
@@ -596,8 +608,7 @@ function NetworkTree({
               unread={unreadOf(statusBuf)}
               active={isActive(STATUS)}
               keepUnread={!!keepUnread[bufKey(n.id, STATUS)]}
-              onToggleKeepUnread={() => toggleKeepUnread(n.id, STATUS)}
-              onToggleMute={() => toggleMute(n.id, STATUS)}
+              onOpenMenu={onOpenMenu}
             />
           )}
           {channels.map((b) => (
@@ -609,8 +620,7 @@ function NetworkTree({
               active={isActive(b.target)}
               dim={!b.joined}
               keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
-              onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
-              onToggleMute={() => toggleMute(n.id, b.target)}
+              onOpenMenu={onOpenMenu}
             />
           ))}
           {queries.map((b) => (
@@ -621,9 +631,7 @@ function NetworkTree({
               unread={unreadOf(b)}
               active={isActive(b.target)}
               keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
-              onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
-              onToggleMute={() => toggleMute(n.id, b.target)}
-              onClose={() => closeQuery(n.id, b.target)}
+              onOpenMenu={onOpenMenu}
             />
           ))}
           {botQueries.length > 0 && (
@@ -648,9 +656,7 @@ function NetworkTree({
                     active={isActive(b.target)}
                     isBot
                     keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
-                    onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
-                    onToggleMute={() => toggleMute(n.id, b.target)}
-                    onClose={() => closeQuery(n.id, b.target)}
+                    onOpenMenu={onOpenMenu}
                   />
                 ))}
             </div>

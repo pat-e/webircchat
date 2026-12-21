@@ -272,7 +272,7 @@ it("updates the Alerts badge, current rows and history from live events", async 
   expect(host.textContent).toContain("No past alerts.");
 });
 
-it("mutes individual buffers into the Muted sub-section and suppresses their unread badges", async () => {
+it("mutes individual buffers via the right-click context menu with timed options, checkmark, and server sync", async () => {
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");
   setState({ view: "chat", muted: {} });
@@ -284,28 +284,33 @@ it("mutes individual buffers into the Muted sub-section and suppresses their unr
   expect(document.title).toBe("(1!) webircchat");
   expect(host.querySelector('aside [title="1 mention(s)"]')).not.toBeNull();
 
-  // Mute #chat via its sidebar mute button
-  const muteBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Mute chat"]')!;
-  expect(muteBtn).not.toBeNull();
-  await act(async () => muteBtn.click());
+  // Open #chat's right-click / options menu and pick "For 1 Hour"
+  const optionsBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!;
+  await act(async () => optionsBtn.click());
+  const muteItem = [...host.querySelectorAll('[role="menu"] button')].find((b) => b.textContent?.includes("Mute"))!;
+  await act(async () => muteItem.click());
+  const oneHour = [...host.querySelectorAll('[role="menuitemradio"]')].find((b) => b.textContent?.includes("For 1 Hour"))!;
+  await act(async () => oneHour.click());
 
-  // #chat moves into the collapsed Muted sub-section and badges/title clear
+  // #chat moves into the collapsed Muted sub-section, badges/title clear, and PATCH /api/ui-prefs syncs to server
   expect(document.title).toBe("webircchat");
   expect(host.querySelector('aside [title="1 mention(s)"]')).toBeNull();
+  expect(calls).toContain("PATCH /api/ui-prefs");
   const mutedToggle = [...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))!;
   expect(mutedToggle.textContent).toContain("1");
-  expect(host.querySelector('aside button[aria-label="Unmute chat"]')).toBeNull();
 
-  // Expand Muted sub-section: row appears without mention/unread badge, with quick Unmute button
+  // Expand Muted sub-section and reopen context menu -> "For 1 Hour" shows as checked
   await act(async () => mutedToggle.click());
-  expect(host.querySelector('aside [title="1 mention(s)"]')).toBeNull();
-  const unmuteBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Unmute chat"]')!;
-  expect(unmuteBtn).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!.click());
+  const muteDur = [...host.querySelectorAll('[role="menu"] button')].find((b) => b.textContent?.includes("Mute duration"))!;
+  await act(async () => muteDur.click());
+  const checkedOpt = [...host.querySelectorAll('[role="menuitemradio"]')].find((b) => b.getAttribute("aria-checked") === "true")!;
+  expect(checkedOpt.textContent).toContain("For 1 Hour");
 
-  // Unmute brings #chat back out and removes the empty Muted sub-section
-  await act(async () => unmuteBtn.click());
+  // Click Unmute inside the menu -> #chat returns out of Muted
+  const unmuteMenuBtn = [...host.querySelectorAll('[role="menu"] button')].find((b) => b.textContent?.startsWith("Unmute"))!;
+  await act(async () => unmuteMenuBtn.click());
   expect([...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))).toBeUndefined();
-  expect(host.querySelector('aside button[aria-label="Mute chat"]')).not.toBeNull();
 });
 
 it("avoids unread flicker on the active channel and excludes server-tracked announceUnread when hideAnnounces is enabled", async () => {
@@ -353,15 +358,16 @@ it("confirms Mark all read with Cancel focused by default and skips protected bu
   await act(async () => root.render(<App />));
   await flush();
 
-  // Add an unread query (Global) alongside unread #chat (2 unread, 1 mention)
+  // Add an unread query (Alice) alongside unread #chat (2 unread, 1 mention)
   act(() => {
-    handleEvent({ type: "channel_update", data: { ...buf("Global", { unread: 3, mentions: 3 }), networkId: "n1" } });
+    handleEvent({ type: "channel_update", data: { ...buf("Alice", { unread: 3, mentions: 3 }), networkId: "n1" } });
   });
   expect(document.title).toBe("(4!) webircchat");
 
-  // Protect #chat from Mark all read
-  const pinChat = host.querySelector<HTMLButtonElement>('aside button[aria-label="Protect chat from Mark all read"]')!;
-  await act(async () => pinChat.click());
+  // Protect #chat from Mark all read via the context menu
+  await act(async () => host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!.click());
+  const protectItem = [...host.querySelectorAll('[role="menuitemcheckbox"]')].find((b) => b.textContent?.includes("Protect from Mark all read"))!;
+  await act(async () => protectItem.click());
 
   // Click Mark all read -> confirmation dialog opens with Cancel focused by default
   const readAllBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Mark all read"]')!;
@@ -377,7 +383,7 @@ it("confirms Mark all read with Cancel focused by default and skips protected bu
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(document.title).toBe("(4!) webircchat");
 
-  // Re-open and confirm -> Global is cleared, protected #chat keeps its 1 mention
+  // Re-open and confirm -> Alice is cleared, protected #chat keeps its 1 mention
   await act(async () => readAllBtn.click());
   await click("Mark all read");
   expect(host.querySelector('[role="dialog"]')).toBeNull();

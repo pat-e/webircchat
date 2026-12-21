@@ -107,6 +107,7 @@ export class IrcManager {
       !eq(fromNick, s.nick) && ["privmsg", "notice", "action"].includes(type);
     const isMention =
       incoming &&
+      type !== "notice" &&
       ((target !== STATUS && !channel(target)) ||
         text.toLowerCase().includes(s.nick.toLowerCase()));
     const detectedPacks =
@@ -116,7 +117,7 @@ export class IrcManager {
       incoming &&
       !isMention &&
       isXdccAnnounce({ type, text, detectedPacks });
-    if (incoming) b.unread++;
+    if (incoming && !(target === STATUS && type === "notice")) b.unread++;
     if (announce) b.announceUnread = (b.announceUnread ?? 0) + 1;
     if (isMention) b.mentions++;
     const saved = this.db.message({
@@ -584,7 +585,11 @@ export class IrcManager {
       on(type, (e) => {
         // Our outgoing NickServ messages were already logged locally.
         if (e.nick && eq(e.nick, s.nick) && eq(e.target, "NickServ")) return;
-        const target = channel(e.target) ? e.target : e.nick || STATUS;
+        const target = channel(e.target)
+          ? e.target
+          : type === "notice" && eq(e.nick || "", "Global")
+            ? STATUS
+            : e.nick || STATUS;
         this.log(
           id,
           target,

@@ -10,6 +10,7 @@ import type {
   Settings,
   State,
   Transfer,
+  UiPrefs,
 } from "@webircchat/shared";
 
 declare global {
@@ -227,4 +228,5 @@ export const api = {
     request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
   settings: () => request<PublicSettings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
+  saveUiPrefs: (p: Partial<UiPrefs>) => request<UiPrefs>("PATCH", "/ui-prefs", p),
 };

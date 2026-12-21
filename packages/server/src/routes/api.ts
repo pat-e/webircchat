@@ -13,6 +13,7 @@ import {
 import { atom, config, line } from "../config";
 import { redactSettings, type DB } from "../db";
 import { loadPresets } from "../presets";
+import type { UiPrefsStore } from "../uiPrefs";
 import type { IrcManager } from "../irc/IrcManager";
 import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
 import { XdccSearchService } from "../xdcc/XdccSearchService";
@@ -30,6 +31,7 @@ export function api(
   irc: IrcManager,
   q: XdccQueueManager,
   alerts: AlertManager,
+  uiPrefs: UiPrefsStore,
   push: Push,
   state: () => State,
   basePath: string,
@@ -254,6 +256,16 @@ export function api(
       push("settings_update", s);
       q.tick();
       return s;
+    },
+  });
+  app.get("/ui-prefs", async () => uiPrefs.get());
+  app.route({
+    method: ["PUT", "PATCH"],
+    url: "/ui-prefs",
+    handler: async (r) => {
+      const next = uiPrefs.update(r.body);
+      push("ui_prefs_update", next);
+      return next;
     },
   });
   app.get("/downloads/:id/file", async (r, reply) => {

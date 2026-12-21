@@ -71,6 +71,10 @@ Downloads pause after a restart by default to limit disk activity at boot. In **
 
 The queue is saved separately from the IRC session in `${CONFIG_DIR}/downloads-queue.yml`. Stop the container before editing the file. Set `autoResume` to `true` or `false`, remove a pack to cancel it, or delete the file to cancel all pending downloads on next startup. Completed and failed history stays in SQLite. On the first upgrade from a version without a queue file, existing unfinished transfers are imported paused.
 
+## Synced UI preferences (`ui.yml`)
+
+Your muted channels/bots (including timed mutes), protected chats (`keepUnread`), hidden queries, announce filter, and network sort order are stored server-side in `${CONFIG_DIR}/ui.yml` (normally `/config/ui.yml`) and synced live across browsers and devices. Stop the container and delete `/config/ui.yml` to reset UI preferences to defaults, or edit it directly.
+
 ## Passive / Reverse DCC
 
 Standard DCC `SEND` uses outbound TCP connections from your server to the bot and requires **no inbound ports**.
