@@ -344,3 +344,42 @@ it("avoids unread flicker on the active channel and excludes server-tracked anno
   act(() => setPrefs({ hideAnnounces: false }));
   expect(document.title).toBe("(206) webircchat");
 });
+
+it("confirms Mark all read with Cancel focused by default and skips protected buffers", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {}, keepUnread: {} });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+
+  // Add an unread query (Global) alongside unread #chat (2 unread, 1 mention)
+  act(() => {
+    handleEvent({ type: "channel_update", data: { ...buf("Global", { unread: 3, mentions: 3 }), networkId: "n1" } });
+  });
+  expect(document.title).toBe("(4!) webircchat");
+
+  // Protect #chat from Mark all read
+  const pinChat = host.querySelector<HTMLButtonElement>('aside button[aria-label="Protect chat from Mark all read"]')!;
+  await act(async () => pinChat.click());
+
+  // Click Mark all read -> confirmation dialog opens with Cancel focused by default
+  const readAllBtn = host.querySelector<HTMLButtonElement>('aside button[aria-label="Mark all read"]')!;
+  await act(async () => readAllBtn.click());
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Mark all as read?");
+  expect(dialog.textContent).toContain("#chat (Rizon)");
+  const cancelBtn = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel")!;
+  expect(document.activeElement).toBe(cancelBtn);
+
+  // Clicking Cancel changes nothing
+  await act(async () => cancelBtn.click());
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.title).toBe("(4!) webircchat");
+
+  // Re-open and confirm -> Global is cleared, protected #chat keeps its 1 mention
+  await act(async () => readAllBtn.click());
+  await click("Mark all read");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.title).toBe("(1!) webircchat");
+});

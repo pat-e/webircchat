@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Pin, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { bufKey, closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleMute, useStore } from "../lib/store";
+import { bufKey, closeQuery, errText, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleKeepUnread, toggleMute, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
 import { MessageLog } from "./MessageLog";
@@ -20,6 +20,7 @@ export function ChatView() {
   const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
   const prefs = useStore((s) => s.prefs);
   const muted = useStore((s) => (active ? !!s.muted[bufKey(active.networkId, active.target)] : false));
+  const keepUnread = useStore((s) => (active ? !!s.keepUnread[bufKey(active.networkId, active.target)] : false));
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -156,6 +157,23 @@ export function ChatView() {
               </button>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              <button
+                className={cx(
+                  "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",
+                  keepUnread ? "bg-sky-500/15 text-sky-300" : "text-zinc-400",
+                )}
+                onClick={() => toggleKeepUnread(active.networkId, active.target)}
+                title={
+                  keepUnread
+                    ? `Protected from Mark all read — click to allow bulk read-marking for ${title}`
+                    : `Protect ${title} from Mark all read (keep unread)`
+                }
+                aria-label={keepUnread ? `Unprotect ${title} from Mark all read` : `Protect ${title} from Mark all read`}
+                aria-pressed={keepUnread}
+              >
+                <Pin size={16} />
+                {keepUnread && <span className="hidden sm:inline">Protected</span>}
+              </button>
               <button
                 className={cx(
                   "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",

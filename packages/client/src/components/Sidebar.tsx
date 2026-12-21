@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Bell,
   Bot,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Download,
@@ -15,6 +16,7 @@ import {
   LogOut,
   MessageSquare,
   Pencil,
+  Pin,
   Plug,
   PlugZap,
   Plus,
@@ -36,6 +38,7 @@ import {
   guard,
   hasToken,
   logout,
+  markAllRead,
   openBuffer,
   openNickServ,
   requestFocus,
@@ -44,6 +47,8 @@ import {
   setSidebarOpen,
   setView,
   STATUS,
+  toast,
+  toggleKeepUnread,
   toggleMute,
   useStore,
   visibleUnread,
@@ -66,11 +71,35 @@ export function Sidebar() {
   const ws = useStore((s) => s.ws);
   const transfers = useStore((s) => s.transfers);
   const networks = useStore((s) => s.networks);
+  const netStates = useStore((s) => s.netStates);
+  const muted = useStore((s) => s.muted);
+  const keepUnread = useStore((s) => s.keepUnread);
   const prefs = useStore((s) => s.prefs);
   const open = useStore((s) => s.sidebarOpen);
   const activeAlerts = useStore((s) => s.alerts.filter((a) => a.status === "active").length);
   const busy = useMemo(() => transfers.filter((t) => (ACTIVE_STATUSES as readonly string[]).includes(t.status)).length, [transfers]);
   const [editing, setEditing] = useState<PublicNetwork | "new" | null>(null);
+  const [confirmReadAll, setConfirmReadAll] = useState(false);
+
+  const readAllStats = useMemo(() => {
+    const netNames = new Map(networks.map((n) => [n.id, n.name]));
+    let clearableVisible = 0;
+    let clearableTotal = 0;
+    const protectedUnread: { networkName: string; target: string }[] = [];
+    for (const [networkId, ns] of Object.entries(netStates)) {
+      for (const b of ns.buffers) {
+        const key = bufKey(networkId, b.target);
+        const hasVisible = !muted[key] && (visibleUnread(prefs.hideAnnounces, b) > 0 || b.mentions > 0);
+        if (keepUnread[key]) {
+          if (hasVisible) protectedUnread.push({ networkName: netNames.get(networkId) ?? networkId, target: b.target });
+          continue;
+        }
+        if (b.unread > 0 || b.mentions > 0) clearableTotal++;
+        if (hasVisible) clearableVisible++;
+      }
+    }
+    return { clearableVisible, clearableTotal, protectedUnread };
+  }, [networks, netStates, muted, keepUnread, prefs.hideAnnounces]);
 
   const orderedNetworks = useMemo(() => {
     const list = networks.slice();
@@ -158,6 +187,24 @@ export function Sidebar() {
         <div className="flex items-center justify-between border-t border-zinc-800 px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
           Networks
           <div className="flex items-center gap-1">
+            {networks.length > 0 && (
+              <button
+                onClick={() => setConfirmReadAll(true)}
+                disabled={readAllStats.clearableTotal === 0}
+                className={cx(
+                  "rounded p-0.5 hover:bg-zinc-800 hover:text-white disabled:pointer-events-none disabled:opacity-35",
+                  readAllStats.clearableVisible > 0 && "text-amber-300 hover:text-amber-200",
+                )}
+                title={
+                  readAllStats.clearableVisible > 0
+                    ? `Mark all read (${readAllStats.clearableVisible} with unread)`
+                    : "Mark all read"
+                }
+                aria-label="Mark all read"
+              >
+                <CheckCheck size={14} />
+              </button>
+            )}
             {networks.length > 1 && (
               <button
                 onClick={toggleNetworkSort}
@@ -201,6 +248,54 @@ export function Sidebar() {
         </div>
       </aside>
       {editing && <NetworkModal network={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
+      {confirmReadAll && (
+        <Modal
+          title="Mark all as read?"
+          onClose={() => setConfirmReadAll(false)}
+          footer={
+            <>
+              <Btn kind="outline" autoFocus onClick={() => setConfirmReadAll(false)}>
+                Cancel
+              </Btn>
+              <Btn
+                kind="danger"
+                onClick={() => {
+                  const count = markAllRead();
+                  setConfirmReadAll(false);
+                  if (count > 0) toast("success", `Marked ${count} ${count === 1 ? "buffer" : "buffers"} as read`);
+                }}
+              >
+                Mark all read
+              </Btn>
+            </>
+          }
+        >
+          <p className="text-sm text-zinc-300">
+            Clear unread badges on{" "}
+            <strong>
+              {readAllStats.clearableVisible || readAllStats.clearableTotal}{" "}
+              {(readAllStats.clearableVisible || readAllStats.clearableTotal) === 1 ? "channel or chat" : "channels & chats"}
+            </strong>{" "}
+            across your networks?
+          </p>
+          {readAllStats.protectedUnread.length > 0 ? (
+            <div className="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+              <div className="font-medium">Protected — will stay unread ({readAllStats.protectedUnread.length}):</div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {readAllStats.protectedUnread.map((p) => (
+                  <Badge key={`${p.networkName}:${p.target}`} tone="sky">
+                    {p.target} ({p.networkName})
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-zinc-500">
+              Tip: Click the pin icon on any channel, bot, or direct message to protect it from Mark all read.
+            </p>
+          )}
+        </Modal>
+      )}
     </>
   );
 }
@@ -213,6 +308,8 @@ function BufferRow({
   dim,
   isBot,
   muted,
+  keepUnread,
+  onToggleKeepUnread,
   onToggleMute,
   onClose,
 }: {
@@ -223,6 +320,8 @@ function BufferRow({
   dim?: boolean;
   isBot?: boolean;
   muted?: boolean;
+  keepUnread?: boolean;
+  onToggleKeepUnread: () => void;
   onToggleMute: () => void;
   onClose?: () => void;
 }) {
@@ -259,6 +358,27 @@ function BufferRow({
         ) : unread > 0 ? (
           <span className="shrink-0 rounded-full bg-amber-500/80 px-1.5 text-[11px] font-bold leading-4 text-amber-950">{unread}</span>
         ) : null)}
+      <button
+        className={cx(
+          "shrink-0 rounded p-0.5 hover:bg-zinc-700 focus:opacity-100",
+          keepUnread
+            ? "text-sky-400 opacity-90 hover:text-sky-200"
+            : "text-zinc-500 opacity-0 hover:text-white group-hover:opacity-100 max-lg:opacity-70",
+        )}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleKeepUnread();
+        }}
+        title={
+          keepUnread
+            ? `Protected from Mark all read — click to allow bulk read-marking for ${label}`
+            : `Protect ${label} from Mark all read (keep unread)`
+        }
+        aria-label={keepUnread ? `Unprotect ${label} from Mark all read` : `Protect ${label} from Mark all read`}
+        aria-pressed={!!keepUnread}
+      >
+        <Pin size={12} />
+      </button>
       <button
         className={cx(
           "shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-white focus:opacity-100",
@@ -309,6 +429,7 @@ function NetworkTree({
   const view = useStore((s) => s.view);
   const hidden = useStore((s) => s.hidden);
   const muted = useStore((s) => s.muted);
+  const keepUnread = useStore((s) => s.keepUnread);
   const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
   const transfers = useStore((s) => s.transfers);
   const offers = useStore((s) => s.offers);
@@ -460,18 +581,50 @@ function NetworkTree({
                     dim={isChannel(b.target) ? !b.joined : true}
                     isBot={botNicks.has(b.target.toLowerCase())}
                     muted
+                    keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
+                    onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
                     onToggleMute={() => toggleMute(n.id, b.target)}
                     onClose={b.target !== STATUS && !isChannel(b.target) ? () => closeQuery(n.id, b.target) : undefined}
                   />
                 ))}
             </div>
           )}
-          {!statusMuted && <BufferRow networkId={n.id} b={statusBuf} unread={unreadOf(statusBuf)} active={isActive(STATUS)} onToggleMute={() => toggleMute(n.id, STATUS)} />}
+          {!statusMuted && (
+            <BufferRow
+              networkId={n.id}
+              b={statusBuf}
+              unread={unreadOf(statusBuf)}
+              active={isActive(STATUS)}
+              keepUnread={!!keepUnread[bufKey(n.id, STATUS)]}
+              onToggleKeepUnread={() => toggleKeepUnread(n.id, STATUS)}
+              onToggleMute={() => toggleMute(n.id, STATUS)}
+            />
+          )}
           {channels.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} dim={!b.joined} onToggleMute={() => toggleMute(n.id, b.target)} />
+            <BufferRow
+              key={b.target}
+              networkId={n.id}
+              b={b}
+              unread={unreadOf(b)}
+              active={isActive(b.target)}
+              dim={!b.joined}
+              keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
+              onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
+              onToggleMute={() => toggleMute(n.id, b.target)}
+            />
           ))}
           {queries.map((b) => (
-            <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+            <BufferRow
+              key={b.target}
+              networkId={n.id}
+              b={b}
+              unread={unreadOf(b)}
+              active={isActive(b.target)}
+              keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
+              onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
+              onToggleMute={() => toggleMute(n.id, b.target)}
+              onClose={() => closeQuery(n.id, b.target)}
+            />
           ))}
           {botQueries.length > 0 && (
             <div className="mt-1">
@@ -487,7 +640,18 @@ function NetworkTree({
               </button>
               {!botsCollapsed &&
                 botQueries.map((b) => (
-                  <BufferRow key={b.target} networkId={n.id} b={b} unread={unreadOf(b)} active={isActive(b.target)} isBot onToggleMute={() => toggleMute(n.id, b.target)} onClose={() => closeQuery(n.id, b.target)} />
+                  <BufferRow
+                    key={b.target}
+                    networkId={n.id}
+                    b={b}
+                    unread={unreadOf(b)}
+                    active={isActive(b.target)}
+                    isBot
+                    keepUnread={!!keepUnread[bufKey(n.id, b.target)]}
+                    onToggleKeepUnread={() => toggleKeepUnread(n.id, b.target)}
+                    onToggleMute={() => toggleMute(n.id, b.target)}
+                    onClose={() => closeQuery(n.id, b.target)}
+                  />
                 ))}
             </div>
           )}

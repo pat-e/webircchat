@@ -57,6 +57,7 @@ export interface AppState {
   active: ActiveBuffer | null;
   hidden: Record<string, true>;
   muted: Record<string, true>;
+  keepUnread: Record<string, true>;
   toasts: Toast[];
   sidebarOpen: boolean;
   prefs: Prefs;
@@ -69,6 +70,7 @@ const MAX_MESSAGES = 1500;
 const PREFS_KEY = "webircchat.prefs";
 const HIDDEN_KEY = "webircchat.hidden";
 const MUTED_KEY = "webircchat.muted";
+const KEEP_UNREAD_KEY = "webircchat.keepUnread";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -104,6 +106,7 @@ let state: AppState = {
   active: null,
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
   muted: load<Record<string, true>>(MUTED_KEY, {}),
+  keepUnread: load<Record<string, true>>(KEEP_UNREAD_KEY, {}),
   toasts: [],
   sidebarOpen: false,
   prefs: load<Prefs>(PREFS_KEY, { monospace: false, showEvents: true, hideAnnounces: false, userListOpen: true, networkSort: "alpha", networkOrder: [] }),
@@ -229,6 +232,41 @@ export function toggleMute(networkId: string, target: string) {
     return { muted };
   });
   markRead(networkId, target);
+}
+export function toggleKeepUnread(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  setState((s) => {
+    const keepUnread = { ...s.keepUnread };
+    if (keepUnread[key]) delete keepUnread[key];
+    else keepUnread[key] = true;
+    save(KEEP_UNREAD_KEY, keepUnread);
+    return { keepUnread };
+  });
+}
+export function markAllRead(): number {
+  const toClear: { networkId: string; target: string }[] = [];
+  setState((s) => {
+    let changed = false;
+    const netStates: Record<string, NetworkState> = { ...s.netStates };
+    for (const [networkId, ns] of Object.entries(s.netStates)) {
+      let netChanged = false;
+      const buffers = ns.buffers.map((b) => {
+        if ((b.unread > 0 || b.mentions > 0) && !s.keepUnread[bufKey(networkId, b.target)]) {
+          toClear.push({ networkId, target: b.target });
+          netChanged = true;
+          return { ...b, unread: 0, announceUnread: 0, mentions: 0 };
+        }
+        return b;
+      });
+      if (netChanged) {
+        netStates[networkId] = { ...ns, buffers };
+        changed = true;
+      }
+    }
+    return changed ? { netStates } : {};
+  });
+  for (const item of toClear) markRead(item.networkId, item.target);
+  return toClear.length;
 }
 
 // ---------------------------------------------------------------- server events
