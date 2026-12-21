@@ -1402,3 +1402,68 @@ it("authenticates via SASL using Default NickServ credentials and skips redundan
     saslUseNickServ: true,
   });
 });
+
+it("pauses auto-reconnect on flood/Q-Line server disconnects and falls back to altNick on 432", async () => {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const { server, port } = await listen();
+  const db = new DB(opts.configDir);
+  const network = db.saveNetwork({
+    host: "127.0.0.1",
+    port,
+    nick: "wirc5189",
+    altNick: "SafeNick",
+    autoConnect: true,
+  });
+  db.sql.close();
+
+  let connections = 0;
+  const firstConn = once(server, "connection");
+  server.on("connection", () => connections++);
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+  const [peer] = await firstConn;
+  cleanup.push(() => peer.destroy());
+
+  let raw = "";
+  let sent432 = false;
+  let welcomed = false;
+  peer.on("data", (chunk: Buffer) => {
+    raw += chunk.toString();
+    if (!sent432 && raw.includes("NICK wirc5189")) {
+      sent432 = true;
+      peer.write(":irc.local 432 * wirc5189 :Nickname is unavailable: [gypsy] flood\r\n");
+    }
+    if (!welcomed && raw.includes("NICK SafeNick")) {
+      welcomed = true;
+      peer.write(":irc.local 001 SafeNick :Welcome\r\n");
+    }
+  });
+
+  // 432 falls back to altNick (SafeNick) and registers cleanly
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0]).toMatchObject({ status: "connected", nick: "SafeNick" }),
+  );
+
+  // Channel ban (474) must NOT disconnect the server
+  peer.write(":irc.local 474 SafeNick #banned :Cannot join channel (+b)\r\n");
+  await new Promise((r) => setTimeout(r, 80));
+  expect((await app.inject("/api/state")).json().states[0].status).toBe("connected");
+
+  // Server Q-Line / flood Closing Link pauses auto-reconnect cleanly as disconnected (no hammering)
+  peer.write("ERROR :Closing Link: SafeNick[host] (services.relaxedirc.net (Q-Lined: [gypsy] flood))\r\n");
+  peer.end();
+  await vi.waitFor(async () =>
+    expect((await app.inject("/api/state")).json().states[0].status).toBe("disconnected"),
+  );
+  const alerts = (await app.inject("/api/alerts")).json();
+  expect(alerts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        networkId: network.id,
+        title: "Auto-reconnect paused (flood / ban)",
+        status: "active",
+      }),
+    ]),
+  );
+  expect(connections).toBe(1);
+});

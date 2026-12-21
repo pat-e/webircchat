@@ -17,11 +17,14 @@ import type { XdccQueueManager } from "../xdcc/XdccQueueManager";
 const { Client } = require("irc-framework");
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const channel = (name: string) => /^[#&]/.test(name);
+const BAN_OR_FLOOD_RE =
+  /\b(?:[kgqz]-?lined?|akill(?:ed)?|gline|kline|zline|qline|banned|throttl(?:ed|ing)|reconnecting too fast|connecting too fast|too many connections|excess flood|flood(?:ing)?|blacklisted|session limit exceeded|kill(?:ed)? by)\b/i;
 export class IrcManager {
   queue!: XdccQueueManager;
   states = new Map<string, NetworkState>();
   private clients = new Map<string, any>();
   private reconnects = new Map<string, NodeJS.Timeout>();
+  private recentDisconnects = new Map<string, number[]>();
   private pruneTimers = new Map<string, NodeJS.Timeout>();
   private pendingAutoJoins = new Map<
     string,
@@ -281,6 +284,7 @@ export class IrcManager {
     this.clearAutoJoins(id);
     clearTimeout(this.reconnects.get(id));
     this.reconnects.delete(id);
+    this.recentDisconnects.delete(id);
     const c = this.clients.get(id);
     this.clients.delete(id);
     c?.quit("Disconnect");
@@ -314,6 +318,8 @@ export class IrcManager {
     };
     s.identified = false;
     let awaitingVerification = false;
+    let haltReconnect = false;
+    let nickFallbacks = 0;
     const markIdentified = (force = false) => {
       if (awaitingVerification && !force) return;
       awaitingVerification = false;
@@ -338,10 +344,51 @@ export class IrcManager {
     status("connecting");
     on("reconnecting", () => status("reconnecting"));
     const network = { networkId: id, networkName: n.name };
+    const stopAutoReconnect = (reason: string) => {
+      if (haltReconnect) return;
+      haltReconnect = true;
+      clearTimeout(this.reconnects.get(id));
+      this.reconnects.delete(id);
+      if (c.connection) {
+        c.connection.auto_reconnect = false;
+        c.connection.requested_disconnect = true;
+      }
+      this.clients.delete(id);
+      this.clearNetworkPrunes(id);
+      this.clearAutoJoins(id);
+      s.identified = false;
+      awaitingVerification = false;
+      for (const b of s.buffers) {
+        b.joined = false;
+        b.users = [];
+      }
+      status("disconnected");
+      log(
+        `Auto-reconnect paused to avoid triggering a ban (${reason}). Reconnect manually when ready.`,
+        "error",
+      );
+      this.alerts.raise({
+        ...network,
+        key: `conn:${id}`,
+        category: "connection",
+        title: "Auto-reconnect paused (flood / ban)",
+        message: `${reason} — Auto-reconnect paused to avoid hammering the server. Click Connect when ready.`,
+      });
+      try {
+        c.connection?.end();
+      } catch {
+        /* ignore */
+      }
+    };
     const connectionError = (event: any) => {
+      if (haltReconnect) return;
       const err = event?.error ?? event;
       const code = err?.code || event?.code || "";
       const detail = err?.message || event?.message || code || String(err);
+      if (BAN_OR_FLOOD_RE.test(detail)) {
+        stopAutoReconnect(detail);
+        return;
+      }
       const cert = /SELF_SIGNED|CERT_|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|certificate/i.test(
         code + " " + detail,
       );
@@ -359,7 +406,18 @@ export class IrcManager {
       });
     };
     on("socket close", (err) => {
+      if (haltReconnect) return;
       if (err) connectionError(err);
+      if (haltReconnect) return;
+      const now = Date.now();
+      const recent = (this.recentDisconnects.get(id) ?? []).filter((t) => now - t < 120_000);
+      recent.push(now);
+      this.recentDisconnects.set(id, recent);
+      if (recent.length >= 4) {
+        this.recentDisconnects.delete(id);
+        stopAutoReconnect("Repeated disconnect/reconnect loop detected (4 disconnects in 2 minutes)");
+        return;
+      }
       this.clearNetworkPrunes(id);
       this.clearAutoJoins(id);
       s.identified = false;
@@ -372,6 +430,7 @@ export class IrcManager {
     });
     // The framework retries established connections only. Retry failed initial connections too.
     on("close", () => {
+      if (haltReconnect) return;
       this.clients.delete(id);
       status("reconnecting");
       this.reconnects.set(
@@ -403,6 +462,10 @@ export class IrcManager {
       }
       const join = ["471", "473", "474", "475", "477"].includes(cmd);
       const nick = ["432", "433", "436"].includes(cmd);
+      if (!join && !nick && !channel(target) && (cmd === "465" || BAN_OR_FLOOD_RE.test(message))) {
+        stopAutoReconnect(message);
+        return;
+      }
       const title =
         cmd === "464"
           ? "Wrong server password"
@@ -442,17 +505,37 @@ export class IrcManager {
       const target = parts.length > 1 || channel(parts[0]) ? parts.shift() : "";
       ircError(cmd, target, parts.join(": "));
     });
-    on("nick invalid", (e) => ircError("432", e.nick, e.reason));
+    on("nick invalid", (e) => {
+      const reason = String(e.reason || "Invalid nickname");
+      ircError("432", e.nick, reason);
+      if (s.status !== "connected") {
+        const hasAlt = Boolean(n.altNick && !eq(e.nick || "", n.altNick));
+        if (nickFallbacks < 2 && (!BAN_OR_FLOOD_RE.test(reason) || hasAlt)) {
+          nickFallbacks++;
+          const base = (e.nick || n.nick || "user").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || "user";
+          const nextNick =
+            hasAlt && nickFallbacks === 1
+              ? n.altNick
+              : `${base}${Math.floor(10 + Math.random() * 90)}`;
+          c.changeNick(nextNick);
+          return;
+        }
+        if (BAN_OR_FLOOD_RE.test(reason)) {
+          stopAutoReconnect([e.nick, reason].filter(Boolean).join(": "));
+        }
+      }
+    });
     on("nick in use", (e) => {
       ircError("433", e.nick, e.reason);
       c.changeNick(n.altNick && e.nick !== n.altNick ? n.altNick : e.nick + "_");
     });
-    on("registered", () => {
+    on("registered", (e) => {
+      nickFallbacks = 0;
       this.alerts.resolveMatching(
         (a) => a.networkId === id && a.category === "connection",
         "Connected",
       );
-      s.nick = c.user.nick;
+      s.nick = e?.nick || c.user.nick;
       status("connected");
       this.updateSession(id, true);
       const current = this.db.network(id);
