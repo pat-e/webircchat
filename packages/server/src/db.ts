@@ -267,6 +267,19 @@ export class DB {
       .get() as { n: number };
     return row?.n ?? 0;
   }
+  packInfo(
+    networkId: string,
+    bot: string,
+    packNumber: number,
+  ): { filename: string; sizeBytes: number | null } | undefined {
+    return this.sql
+      .prepare(
+        "SELECT filename, sizeBytes FROM channel_packs WHERE networkId=? AND bot=? AND packNumber=?",
+      )
+      .get(networkId, bot, packNumber) as
+      | { filename: string; sizeBytes: number | null }
+      | undefined;
+  }
   channelBots(networkId: string, channel: string): string[] {
     return (
       this.sql

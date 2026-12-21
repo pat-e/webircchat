@@ -52,6 +52,7 @@ export function api(
     networkId: z.string().optional(),
     channel: atom.optional(),
     bot: atom.optional(),
+    filename: line.optional(),
   });
   app.get("/config", async (r) => {
     const headerAuth =
@@ -200,12 +201,13 @@ export function api(
         channel: atom.or(z.literal("")).default(""),
         bot: atom,
         packNumber: z.number().int().positive(),
+        filename: line.optional(),
       })
       .parse(r.body);
     irc.connect(p.networkId);
     if (p.channel && irc.ready(p.networkId, ""))
       irc.join(p.networkId, p.channel);
-    return q.enqueue(p.networkId, p.channel, p.bot, p.packNumber);
+    return q.enqueue(p.networkId, p.channel, p.bot, p.packNumber, undefined, false, p.filename);
   });
   app.delete("/xdcc/transfers/:id", async (r) => {
     q.remove(id(r));
@@ -247,7 +249,7 @@ export function api(
   });
   app.post("/xdcc/import", async (r) => {
     const p = paste.parse(r.body);
-    const items = q.importSmartPaste(p.text, p.networkId, p.channel, p.bot);
+    const items = q.importSmartPaste(p.text, p.networkId, p.channel, p.bot, p.filename);
     push("init_state", state());
     return items;
   });

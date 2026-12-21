@@ -248,21 +248,25 @@ export class XdccQueueManager {
     packNumber: number,
     offer?: Offer,
     ssl = false,
+    filename = "",
   ) {
     this.db.network(networkId);
     atom.parse(bot);
     if (channel) atom.parse(channel);
     if (!Number.isSafeInteger(packNumber) || packNumber < (offer ? 0 : 1))
       throw Error("Invalid pack");
+    const indexed =
+      packNumber > 0 ? this.db.packInfo(networkId, bot, packNumber) : undefined;
     const t = this.newTransfer({
       id: randomUUID(),
       networkId,
       channel,
       bot,
       packNumber,
-      filename: "",
+      filename: filename.trim() || offer?.filename || indexed?.filename || "",
       autoResume: false,
     });
+    if (indexed?.sizeBytes && !offer) t.totalBytes = indexed.sizeBytes;
     this.items.push(t);
     this.irc.onTransferStarted?.(networkId, bot);
     if (ssl) this.forceSsl.add(t.id);
@@ -272,7 +276,13 @@ export class XdccQueueManager {
     this.tick();
     return t;
   }
-  importSmartPaste(text: string, networkId?: string, channel = "", bot = "") {
+  importSmartPaste(
+    text: string,
+    networkId?: string,
+    channel = "",
+    bot = "",
+    filename = "",
+  ) {
     const { urls, requests } = parseSmartPaste(text, bot);
     for (const r of requests) atom.parse(r.bot);
     for (const url of urls) {
@@ -307,7 +317,15 @@ export class XdccQueueManager {
         this.irc.join(networkId, atom.parse(channel));
     }
     return requests.map((r) =>
-      this.enqueue(networkId!, channel, r.bot, r.packNumber, undefined, !!r.ssl),
+      this.enqueue(
+        networkId!,
+        channel,
+        r.bot,
+        r.packNumber,
+        undefined,
+        !!r.ssl,
+        requests.length === 1 ? filename : "",
+      ),
     );
   }
   tick() {

@@ -143,7 +143,7 @@ function PackChips({ m }: { m: Message }) {
     setBusy(packs.length === 1 ? key(packs[0]) : "all");
     let ok = 0;
     for (const p of packs) {
-      const t = await guard(api.enqueue(m.networkId, channel, p.bot, p.packNumber));
+      const t = await guard(api.enqueue(m.networkId, channel, p.bot, p.packNumber, p.filename));
       if (t) {
         ok++;
         setDone((d) => ({ ...d, [key(p)]: true }));

@@ -74,10 +74,10 @@ export function SearchView() {
       const net = (r.networkId && nets.find((n) => n.id === r.networkId)) || nets.find((n) => n.host.toLowerCase() === r.host.toLowerCase());
       const cmd = `xdcc send #${r.packNumber}`;
       const out = net
-        ? await api.importPaste({ text: cmd, networkId: net.id, channel: r.channel || undefined, bot: r.bot })
-        : await api.importPaste({ text: `${r.channel ? `ircs://${r.host}/${encodeURIComponent(r.channel)}` : `ircs://${r.host}`}\n${cmd}`, bot: r.bot });
+        ? await api.importPaste({ text: cmd, networkId: net.id, channel: r.channel || undefined, bot: r.bot, filename: r.filename || undefined })
+        : await api.importPaste({ text: `${r.channel ? `ircs://${r.host}/${encodeURIComponent(r.channel)}` : `ircs://${r.host}`}\n${cmd}`, bot: r.bot, filename: r.filename || undefined });
       setQueued((m) => ({ ...m, [k]: true }));
-      toast("success", out.length ? `Queued ${r.bot} #${r.packNumber}${net ? "" : ` — added network ${r.host}`}` : "Request sent");
+      toast("success", out.length ? `Queued ${r.filename || `${r.bot} #${r.packNumber}`}${net ? "" : ` — added network ${r.host}`}` : "Request sent");
     } catch (e) {
       toast("error", errText(e));
     } finally {

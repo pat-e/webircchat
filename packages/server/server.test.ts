@@ -1863,3 +1863,56 @@ it("auto-closes the XDCC bot PM after transfer completion and ignores trailing c
     (await app.inject("/api/state")).json().states[0].buffers.some((b: { target: string }) => b.target === "SakuraServ"),
   ).toBe(false);
 });
+
+it("populates queued transfer filename and estimated size immediately from Search or indexed packs", async () => {
+  const opts = { ...(await temp()), basePath: "", password: "" };
+  const app = await buildServer(opts);
+  cleanup.push(() => app.close());
+
+  const net = (
+    await app.inject({
+      method: "POST",
+      url: "/api/networks",
+      payload: { host: "irc.abjects.net", port: 6697, tls: true, autoConnect: false },
+    })
+  ).json();
+
+  // Explicit filename passed from Search / Chat
+  const t1 = (
+    await app.inject({
+      method: "POST",
+      url: "/api/xdcc/import",
+      payload: {
+        text: "xdcc send #1461",
+        networkId: net.id,
+        channel: "#BEAST-XDCC",
+        bot: "BEAST-X-DELTA",
+        filename: "I.Robot.2004.German.1080p.mkv",
+      },
+    })
+  ).json()[0];
+  expect(t1.filename).toBe("I.Robot.2004.German.1080p.mkv");
+
+  // Automatic fallback to SQLite channel_packs index (even for Smart Paste without filename)
+  const db = new DB(opts.configDir);
+  cleanup.push(() => db.sql.close());
+  db.message({
+    networkId: net.id,
+    target: "#BEAST-XDCC",
+    type: "privmsg",
+    fromNick: "BEAST-X-STYLES",
+    text: "#236  1x [696M] Special.2026.mkv",
+    isMention: false,
+    detectedPacks: [{ bot: "BEAST-X-STYLES", packNumber: 236, size: "696M", filename: "Special.2026.mkv" }],
+    timestamp: Date.now(),
+  });
+  const t2 = (
+    await app.inject({
+      method: "POST",
+      url: "/api/xdcc/transfers",
+      payload: { networkId: net.id, channel: "#BEAST-XDCC", bot: "BEAST-X-STYLES", packNumber: 236 },
+    })
+  ).json();
+  expect(t2.filename).toBe("Special.2026.mkv");
+  expect(t2.totalBytes).toBe(Math.round(696 * 1024 * 1024));
+});

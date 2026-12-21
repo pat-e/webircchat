@@ -200,8 +200,8 @@ export const api = {
   send: (id: string, target: string, text: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/send`, { target, text }),
   nickServ: (id: string, input: NickServRequest) => request<{ ok: true }>("POST", `/networks/${enc(id)}/nickserv`, input),
   read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
-  enqueue: (networkId: string, channel: string, bot: string, packNumber: number) =>
-    request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber }),
+  enqueue: (networkId: string, channel: string, bot: string, packNumber: number, filename?: string) =>
+    request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber, ...(filename ? { filename } : {}) }),
   pause: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/pause`),
   resume: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/resume`),
   resumeAll: () => request<{ ok: true }>("POST", "/xdcc/transfers/resume-all"),
@@ -215,11 +215,12 @@ export const api = {
   rejectOffer: (id: string) => request<{ ok: true }>("POST", `/xdcc/offers/${enc(id)}/reject`),
   offers: () => request<PendingDccOffer[]>("GET", "/xdcc/offers"),
   parse: (text: string, bot?: string) => request<ParsedPaste>("POST", "/xdcc/parse", { text, ...(bot ? { bot } : {}) }),
-  importPaste: (p: { text: string; networkId?: string; channel?: string; bot?: string }) => {
+  importPaste: (p: { text: string; networkId?: string; channel?: string; bot?: string; filename?: string }) => {
     const body: Record<string, string> = { text: p.text };
     if (p.networkId) body.networkId = p.networkId;
     if (p.channel) body.channel = p.channel;
     if (p.bot) body.bot = p.bot;
+    if (p.filename) body.filename = p.filename;
     return request<Transfer[]>("POST", "/xdcc/import", body);
   },
   search: (q: string, source: string, signal?: AbortSignal) =>
