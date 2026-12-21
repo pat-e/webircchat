@@ -25,6 +25,7 @@ import { Badge, Btn, Card, cx, Empty, Field, inputCls, PageHeader, ProgressBar }
 
 const statusMeta: Record<Transfer["status"], { label: string; tone: "emerald" | "amber" | "sky" | "zinc" | "red" | "indigo" }> = {
   downloading: { label: "Downloading", tone: "emerald" },
+  extracting: { label: "Extracting", tone: "indigo" },
   waiting_bot: { label: "Waiting for bot", tone: "amber" },
   requesting: { label: "Requesting", tone: "sky" },
   queued: { label: "Queued", tone: "zinc" },
@@ -34,7 +35,7 @@ const statusMeta: Record<Transfer["status"], { label: string; tone: "emerald" | 
   cancelled: { label: "Cancelled", tone: "zinc" },
 };
 const isActive = (t: Transfer) => (ACTIVE_STATUSES as readonly string[]).includes(t.status);
-const order: Record<string, number> = { downloading: 0, waiting_bot: 1, requesting: 2, queued: 3, paused: 4 };
+const order: Record<string, number> = { extracting: 0, downloading: 1, waiting_bot: 2, requesting: 3, queued: 4, paused: 5 };
 
 export function DownloadsView() {
   const transfers = useStore((s) => s.transfers);
@@ -293,16 +294,20 @@ function ActiveList({ active }: { active: Transfer[] }) {
 function ActiveRow({ t }: { t: Transfer }) {
   const net = useStore((s) => s.networks.find((n) => n.id === t.networkId)?.name);
   const meta = statusMeta[t.status];
-  const pct = t.totalBytes ? (t.receivedBytes / t.totalBytes) * 100 : 0;
+  const pct = t.status === "extracting" ? 100 : t.totalBytes ? (t.receivedBytes / t.totalBytes) * 100 : 0;
   const dl = t.status === "downloading";
+  const ext = t.status === "extracting";
   return (
     <li className="space-y-1.5 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 basis-36 truncate text-sm font-medium text-white" title={t.filename || undefined}>
           {t.filename || `${t.bot} #${t.packNumber}`}
         </span>
-        <Badge tone={meta.tone}>{meta.label}</Badge>
-        {t.mode && (
+        <Badge tone={meta.tone}>
+          {ext && <Loader2 size={11} className="animate-spin" />}
+          {meta.label}
+        </Badge>
+        {t.mode && !ext && (
           <Badge
             tone={
               t.mode === "active_ssl" || t.mode === "passive_ssl"
@@ -324,6 +329,7 @@ function ActiveRow({ t }: { t: Transfer }) {
                   : "Active DCC"}
           </Badge>
         )}
+        {!ext && (
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300" title="Auto-resume on restart">
             <input
@@ -347,8 +353,9 @@ function ActiveRow({ t }: { t: Transfer }) {
             <Ban size={14} /> Cancel
           </Btn>
         </div>
+        )}
       </div>
-      <ProgressBar value={pct} active={dl} tone={dl ? "emerald" : "amber"} />
+      <ProgressBar value={pct} active={dl || ext} tone={dl ? "emerald" : ext ? "indigo" : "amber"} />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-zinc-400">
         <span className="tabular-nums">
           {formatBytes(t.receivedBytes)} / {formatBytes(t.totalBytes)}
@@ -434,6 +441,11 @@ function HistoryRow({ t }: { t: Transfer }) {
         {t.localPath && t.status === "completed" && (
           <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-600" title={t.localPath}>
             {t.localPath}
+          </div>
+        )}
+        {t.status === "completed" && t.statusMessage && t.statusMessage !== "Completed" && (
+          <div className={cx("mt-0.5 text-xs", t.statusMessage.includes("failed") ? "text-amber-400" : "text-emerald-400/80")}>
+            {t.statusMessage}
           </div>
         )}
         {t.error && <div className="mt-0.5 text-xs text-red-400">{t.error}</div>}

@@ -31,14 +31,15 @@ export function Field({ label, hint, children, className }: { label: string; hin
   );
 }
 
-export function Check({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+export function Check({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
   return (
-    <label className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200">
+    <label className={cx("flex items-start gap-2.5 text-sm text-zinc-200", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer")}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-600 bg-zinc-900 accent-emerald-500"
+        className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-600 bg-zinc-900 accent-emerald-500 disabled:cursor-not-allowed"
       />
       <span>
         {label}

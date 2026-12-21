@@ -37,6 +37,8 @@ export const settingsSchema = z
       .enum(["requested_only", "prompt", "all"])
       .default("requested_only"),
     speedLimitKBps: z.number().nonnegative().default(0),
+    autoExtract: z.boolean().default(false),
+    deleteArchiveAfterExtract: z.boolean().default(false),
     preferSslDcc: z.boolean().default(false),
     passiveDccEnabled: z
       .boolean()

@@ -1,3 +1,5 @@
+FROM ghcr.io/linuxserver/unrar:latest AS unrar
+
 FROM node:20-alpine AS builder
 WORKDIR /app
 RUN apk add --no-cache python3 make g++
@@ -11,7 +13,8 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:20-alpine AS runtime
 WORKDIR /app
-RUN apk add --no-cache su-exec tini tzdata ca-certificates
+RUN apk add --no-cache su-exec tini tzdata ca-certificates tar unzip 7zip xz bzip2 gzip
+COPY --from=unrar /usr/bin/unrar-alpine /usr/bin/unrar
 COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
 COPY presets.yml ./

@@ -17,6 +17,8 @@ interface Draft {
   retryCount: string;
   requestTimeoutSec: string;
   autoAcceptPolicy: Settings["autoAcceptPolicy"];
+  autoExtract: boolean;
+  deleteArchiveAfterExtract: boolean;
   preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: string;
@@ -38,6 +40,8 @@ const toDraft = (s: PublicSettings): Draft => ({
   retryCount: String(s.retryCount),
   requestTimeoutSec: String(s.requestTimeoutSec),
   autoAcceptPolicy: s.autoAcceptPolicy,
+  autoExtract: !!s.autoExtract,
+  deleteArchiveAfterExtract: !!s.deleteArchiveAfterExtract,
   preferSslDcc: !!s.preferSslDcc,
   passiveDccEnabled: s.passiveDccEnabled,
   passivePortMin: String(s.passivePortMin),
@@ -99,6 +103,8 @@ export function SettingsView() {
       retryCount: num(draft.retryCount),
       requestTimeoutSec: num(draft.requestTimeoutSec),
       autoAcceptPolicy: draft.autoAcceptPolicy,
+      autoExtract: draft.autoExtract,
+      deleteArchiveAfterExtract: draft.deleteArchiveAfterExtract,
       preferSslDcc: draft.preferSslDcc,
       passiveDccEnabled: draft.passiveDccEnabled,
       passivePortMin: num(draft.passivePortMin),
@@ -244,6 +250,23 @@ export function SettingsView() {
               {numField("Speed limit (KB/s)", "speedLimitKBps", "0 = unlimited, applied per transfer")}
               {numField("Retry count", "retryCount", "Automatic retries after a failure")}
               {numField("Request timeout (sec)", "requestTimeoutSec", "Wait for the bot to answer", 1)}
+            </div>
+            <div className="mt-4 space-y-2.5 border-t border-zinc-800 pt-3">
+              <Check
+                checked={draft.autoExtract}
+                onChange={(v) => set("autoExtract", v)}
+                label="Auto-extract archives on download complete"
+                hint="Extracts .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz, .rar (including multi-part & RAR-inside-TAR), .zip, and .7z into the downloads folder using 7zip / tar / unrar."
+              />
+              <div className="pl-6">
+                <Check
+                  checked={draft.deleteArchiveAfterExtract}
+                  onChange={(v) => set("deleteArchiveAfterExtract", v)}
+                  disabled={!draft.autoExtract}
+                  label="Delete source archive after successful extraction"
+                  hint="Removes the downloaded .tar/.rar/.zip/.7z (and nested RAR parts) only after extraction finishes cleanly with zero errors."
+                />
+              </div>
             </div>
           </Card>
 

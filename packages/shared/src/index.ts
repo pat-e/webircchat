@@ -121,6 +121,7 @@ export interface Transfer {
     | "requesting"
     | "waiting_bot"
     | "downloading"
+    | "extracting"
     | "completed"
     | "failed"
     | "cancelled";
@@ -152,6 +153,8 @@ export interface Settings {
   maxPerBot: number;
   autoAcceptPolicy: "requested_only" | "prompt" | "all";
   speedLimitKBps: number;
+  autoExtract: boolean;
+  deleteArchiveAfterExtract: boolean;
   preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: number;

@@ -4,6 +4,7 @@ import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
 import { parse, stringify } from "yaml";
 import { loadSession } from "./src/session";
+import { execFileSync } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +16,7 @@ import {
   sanitizeFilename,
   parseDcc,
 } from "./src/xdcc/DccManager";
+import { extractArchive, isSupportedArchive, validateEntries } from "./src/xdcc/extractor";
 import { DB } from "./src/db";
 import { XdccQueueManager } from "./src/xdcc/XdccQueueManager";
 import { buildServer } from "./src/index";
@@ -1580,4 +1582,81 @@ it("factory resets networks, alerts, ui.yml, and session.yml via POST /api/reset
   expect(after.uiPrefsInitialized).toBe(false);
   await expect(fs.stat(path.join(dir, "ui.yml"))).rejects.toThrow();
   await expect(fs.stat(path.join(dir, "session.yml"))).rejects.toThrow();
+});
+
+it("auto-extracts archives safely, rejects path traversal, and optionally deletes source archive", async () => {
+  expect(isSupportedArchive("release.tar")).toBe(true);
+  expect(isSupportedArchive("release.tar.gz")).toBe(true);
+  expect(isSupportedArchive("release.7z")).toBe(true);
+  expect(isSupportedArchive("release.part01.rar")).toBe(true);
+  expect(isSupportedArchive("release.part02.rar")).toBe(false);
+  expect(isSupportedArchive("movie.mkv")).toBe(false);
+  expect(() => validateEntries(["../evil.txt"])).toThrow(/Unsafe archive path/);
+  expect(() => validateEntries(["/etc/passwd"])).toThrow(/Unsafe archive path/);
+
+  const dirs = await temp();
+  await fs.mkdir(dirs.downloadDir, { recursive: true });
+  const srcDir = path.join(dirs.configDir, "src");
+  await fs.mkdir(srcDir, { recursive: true });
+  await fs.writeFile(path.join(srcDir, "hello.txt"), "hello world");
+  await fs.writeFile(path.join(srcDir, "readme.nfo"), "info");
+  const tarPath = path.join(dirs.downloadDir, "My.Pack.tar");
+  execFileSync("tar", ["-cf", tarPath, "-C", srcDir, "hello.txt", "readme.nfo"]);
+
+  // Extract keeping source archive
+  const kept = await extractArchive(tarPath, dirs.downloadDir, { deleteSource: false });
+  expect(kept.isDirectory).toBe(true);
+  expect(kept.sourceDeleted).toBe(false);
+  expect(await fs.readFile(path.join(kept.outputPath, "hello.txt"), "utf8")).toBe("hello world");
+  expect(await fs.stat(tarPath)).toBeTruthy();
+
+  // End-to-end auto-extract + delete source on DCC transfer completion
+  const tarBytes = await fs.readFile(tarPath);
+  await fs.rm(tarPath, { force: true });
+  await fs.rm(kept.outputPath, { recursive: true, force: true });
+
+  const db = new DB(dirs.configDir);
+  cleanup.push(() => db.sql.close());
+  db.updateSettings({ autoExtract: true, deleteArchiveAfterExtract: true });
+  const { id } = db.saveNetwork({ host: "localhost" });
+  const dcc = new DccManager(dirs);
+  const irc = {
+    ready: () => true,
+    say: vi.fn(),
+    connect: vi.fn(),
+    join: vi.fn(),
+    ctcp: vi.fn(),
+  };
+  const q = new XdccQueueManager(db, irc, () => {}, dcc, undefined, 0);
+  cleanup.push(() => q.close());
+
+  const { server, port } = await listen();
+  const conn = once(server, "connection");
+  const transfer = q.enqueue(id, "#chan", "Bot", 1);
+  q.handleDcc(id, "Bot", `DCC SEND Show.S01E01.tar 2130706433 ${port} ${tarBytes.length}`);
+  const [sock] = await conn;
+  sock.end(tarBytes);
+
+  await vi.waitFor(() => {
+    expect(transfer.status).toBe("completed");
+    expect(transfer.statusMessage).toContain("source deleted");
+  });
+  // Source .tar was deleted and extracted folder exists
+  await expect(fs.stat(path.join(dirs.downloadDir, "Show.S01E01.tar"))).rejects.toThrow();
+  expect(await fs.readFile(path.join(dirs.downloadDir, "Show.S01E01", "hello.txt"), "utf8")).toBe("hello world");
+
+  // Corrupt archive: keeps source archive intact, finishes transfer as completed, raises alert
+  const badBytes = Buffer.from("not a real tar archive");
+  const conn2 = once(server, "connection");
+  const badTransfer = q.enqueue(id, "#chan", "Bot", 2);
+  q.handleDcc(id, "Bot", `DCC SEND Broken.tar 2130706433 ${port} ${badBytes.length}`);
+  const [sock2] = await conn2;
+  sock2.end(badBytes);
+
+  await vi.waitFor(() => {
+    expect(badTransfer.status).toBe("completed");
+    expect(badTransfer.statusMessage).toContain("extraction failed");
+  });
+  expect(await fs.stat(path.join(dirs.downloadDir, "Broken.tar"))).toBeTruthy();
+  expect(db.alerts().some((a) => a.title === "Archive extraction failed")).toBe(true);
 });

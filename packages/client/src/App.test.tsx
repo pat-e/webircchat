@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.0", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.0", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -585,9 +585,23 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
     versionSelect.value = "HexChat 2.16.1";
     versionSelect.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  const extractCb = [...host.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("Auto-extract archives on download complete"))!
+    .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const deleteCb = [...host.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("Delete source archive after successful extraction"))!
+    .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(deleteCb.disabled).toBe(true);
+  await act(async () => extractCb.click());
+  expect(deleteCb.disabled).toBe(false);
+  await act(async () => deleteCb.click());
   await click("Save");
   await flush();
-  expect(lastPayload("/settings")).toMatchObject({ ctcpVersion: "HexChat 2.16.1" });
+  expect(lastPayload("/settings")).toMatchObject({
+    ctcpVersion: "HexChat 2.16.1",
+    autoExtract: true,
+    deleteArchiveAfterExtract: true,
+  });
 });
 
 it("marks banned channels in ChannelListModal and confirms before joining", async () => {

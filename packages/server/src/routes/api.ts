@@ -1,6 +1,6 @@
 import type { AlertManager } from "../alerts";
 import type { FastifyInstance } from "fastify";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { z } from "zod";
 import {
@@ -293,8 +293,12 @@ export function api(
   });
   app.get("/downloads/:id/file", async (r, reply) => {
     const t = q.get(id(r));
-    if (t.status !== "completed" || !t.localPath)
+    if (t.status !== "completed" || !t.localPath || !existsSync(t.localPath))
       return reply.code(404).send({ error: "Unavailable" });
+    if (statSync(t.localPath).isDirectory())
+      return reply
+        .code(400)
+        .send({ error: "Extracted into a folder on disk — browse your downloads directory on the server." });
     return reply
       .header(
         "Content-Disposition",

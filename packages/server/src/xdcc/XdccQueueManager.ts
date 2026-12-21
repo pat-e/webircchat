@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AlertManager } from "../alerts";
 import { randomUUID } from "node:crypto";
 import {
@@ -11,6 +11,7 @@ import {
 import { atom } from "../config";
 import { DB } from "../db";
 import { DccManager, parseDcc, type Offer } from "./DccManager";
+import { extractArchive, isSupportedArchive } from "./extractor";
 import { loadQueue, saveQueue, type QueueEntry } from "./queueFile";
 interface IRC {
   ready: (id: string, channel: string) => boolean;
@@ -30,6 +31,8 @@ export class XdccQueueManager {
   offers = new Map<string, PendingDccOffer>();
   private accepted = new Map<string, Offer>();
   private running = new Map<string, AbortController>();
+  private extracting = new Map<string, AbortController>();
+  private extractChain: Promise<void> = Promise.resolve();
   private retryAt = new Map<string, number>();
   private forceSsl = new Set<string>();
   private sslFallback = new Set<string>();
@@ -50,6 +53,17 @@ export class XdccQueueManager {
     else
       for (const t of this.items)
         if (busy(t)) this.update(t, { status: "queued", speedBps: 0 });
+    for (const t of this.items) {
+      if (t.status === "extracting") {
+        this.update(t, {
+          status: "completed",
+          completedAt: t.completedAt ?? Date.now(),
+          statusMessage: "Completed (extraction interrupted on restart)",
+          speedBps: 0,
+          etaSeconds: null,
+        });
+      }
+    }
     this.timer = setInterval(() => this.tick(), 1000);
   }
   reset() {
@@ -59,6 +73,8 @@ export class XdccQueueManager {
     }
     for (const ac of this.running.values()) ac.abort();
     this.running.clear();
+    for (const ac of this.extracting.values()) ac.abort();
+    this.extracting.clear();
     this.offers.clear();
     this.accepted.clear();
     this.retryAt.clear();
@@ -160,6 +176,7 @@ export class XdccQueueManager {
     this.flushQueue();
     clearInterval(this.timer);
     for (const c of this.running.values()) c.abort();
+    for (const c of this.extracting.values()) c.abort();
   }
   private update(t: Transfer, p: Partial<Transfer>) {
     if (this.closing) return;
@@ -446,22 +463,97 @@ export class XdccQueueManager {
         },
         c.signal,
       );
-      if (!c.signal.aborted)
-        this.update(t, {
-          ...result,
-          status: "completed",
-          completedAt: Date.now(),
-          speedBps: 0,
-          etaSeconds: 0,
-          statusMessage: "Completed",
-          queuePosition: null,
-        });
+      if (!c.signal.aborted) {
+        if (
+          this.db.settings.autoExtract &&
+          result.localPath &&
+          isSupportedArchive(result.localPath)
+        ) {
+          this.update(t, {
+            ...result,
+            status: "extracting",
+            speedBps: 0,
+            etaSeconds: null,
+            statusMessage: "Queued for extraction…",
+            queuePosition: null,
+          });
+          this.enqueueExtract(t, result.localPath);
+        } else {
+          this.update(t, {
+            ...result,
+            status: "completed",
+            completedAt: Date.now(),
+            speedBps: 0,
+            etaSeconds: 0,
+            statusMessage: "Completed",
+            queuePosition: null,
+          });
+        }
+      }
     } catch (e) {
       if (!c.signal.aborted) this.fail(t, String(e));
     } finally {
       this.running.delete(t.id);
       this.tick();
     }
+  }
+  private enqueueExtract(t: Transfer, archivePath: string) {
+    const ac = new AbortController();
+    this.extracting.set(t.id, ac);
+    this.extractChain = this.extractChain
+      .then(async () => {
+        if (this.closing || ac.signal.aborted || !this.items.includes(t)) return;
+        const deleteSource = this.db.settings.deleteArchiveAfterExtract;
+        try {
+          const res = await extractArchive(archivePath, dirname(archivePath), {
+            deleteSource,
+            signal: ac.signal,
+            onProgress: (msg) => {
+              if (!this.closing && !ac.signal.aborted) {
+                this.update(t, { statusMessage: msg });
+              }
+            },
+          });
+          if (this.closing || ac.signal.aborted) return;
+          const nextPath = res.sourceDeleted ? res.outputPath : archivePath;
+          this.update(t, {
+            status: "completed",
+            completedAt: Date.now(),
+            localPath: nextPath,
+            speedBps: 0,
+            etaSeconds: 0,
+            error: null,
+            statusMessage: res.sourceDeleted
+              ? `Completed · Extracted to ${basename(res.outputPath)} (source deleted)`
+              : `Completed · Extracted to ${basename(res.outputPath)}`,
+          });
+        } catch (err) {
+          if (this.closing || ac.signal.aborted) return;
+          const reason = err instanceof Error ? err.message : String(err);
+          this.alerts.raise({
+            category: "download",
+            key: `extract:${t.id}`,
+            title: "Archive extraction failed",
+            networkId: t.networkId,
+            networkName: this.db.network(t.networkId).name,
+            target: t.bot,
+            message: `${t.filename || basename(archivePath)}: ${reason}`,
+          });
+          this.update(t, {
+            status: "completed",
+            completedAt: Date.now(),
+            localPath: archivePath,
+            speedBps: 0,
+            etaSeconds: 0,
+            statusMessage: `Completed (extraction failed: ${reason})`,
+          });
+        } finally {
+          this.extracting.delete(t.id);
+        }
+      })
+      .catch(() => {
+        this.extracting.delete(t.id);
+      });
   }
   private stop(t: Transfer, status: "paused" | "cancelled") {
     const { id } = t;
@@ -546,6 +638,8 @@ export class XdccQueueManager {
   }
   remove(id: string) {
     this.stop(this.get(id), "cancelled");
+    this.extracting.get(id)?.abort();
+    this.extracting.delete(id);
     this.alerts.resolveByKey(`xdcc:${id}`, "Removed");
     this.forceSsl.delete(id);
     this.sslFallback.delete(id);
