@@ -54,6 +54,7 @@ export function Modal({
   children,
   footer,
   wide,
+  extraWide,
   dismissable = true,
 }: {
   title: string;
@@ -61,6 +62,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  extraWide?: boolean;
   dismissable?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -83,7 +85,7 @@ export function Modal({
         aria-label={title}
         className={cx(
           "flex max-h-[92vh] w-full flex-col rounded-t-xl border border-zinc-800 bg-zinc-900 shadow-2xl sm:rounded-xl",
-          wide ? "sm:max-w-3xl" : "sm:max-w-md",
+          extraWide ? "sm:max-w-5xl" : wide ? "sm:max-w-3xl" : "sm:max-w-md",
         )}
       >
         <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
