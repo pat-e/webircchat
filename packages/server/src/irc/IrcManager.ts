@@ -21,12 +21,17 @@ export class IrcManager {
   private clients = new Map<string, any>();
   private reconnects = new Map<string, NodeJS.Timeout>();
   private pruneTimers = new Map<string, NodeJS.Timeout>();
+  private pendingAutoJoins = new Map<
+    string,
+    { channels: Set<string>; timer?: NodeJS.Timeout }
+  >();
   private userlists = new Set<string>();
   private debugOverlay = new Map<
     number,
     { networkId: string; target: string; rawText: string; maskedText: string }
   >();
   pruneGraceMs = 10_000;
+  identifyJoinWaitMs = 4_000;
   private closing = false;
   private saveTimer?: NodeJS.Timeout;
   constructor(
@@ -184,6 +189,31 @@ export class IrcManager {
       }
     }
   }
+  private clearAutoJoins(id: string) {
+    const entry = this.pendingAutoJoins.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.pendingAutoJoins.delete(id);
+  }
+  private deferAutoJoins(id: string, channels: string[]) {
+    this.clearAutoJoins(id);
+    if (!channels.length) return;
+    const entry = {
+      channels: new Set(channels),
+      timer: setTimeout(() => this.flushAutoJoins(id), this.identifyJoinWaitMs),
+    };
+    this.pendingAutoJoins.set(id, entry);
+  }
+  private flushAutoJoins(id: string) {
+    const entry = this.pendingAutoJoins.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.pendingAutoJoins.delete(id);
+    const c = this.clients.get(id);
+    if (!c || this.state(id).status !== "connected") return;
+    for (const target of entry.channels)
+      if (channel(target) && !this.buffer(id, target).joined) c.join(target);
+  }
   private clearNetworkPrunes(networkId: string) {
     const prefix = networkId + "\n";
     for (const [k, t] of this.pruneTimers) {
@@ -236,6 +266,7 @@ export class IrcManager {
   }
   disconnect(id: string) {
     this.clearNetworkPrunes(id);
+    this.clearAutoJoins(id);
     clearTimeout(this.reconnects.get(id));
     this.reconnects.delete(id);
     const c = this.clients.get(id);
@@ -269,6 +300,14 @@ export class IrcManager {
       s.status = state;
       this.push("network_state", s);
     };
+    s.identified = false;
+    const markIdentified = () => {
+      if (!s.identified) {
+        s.identified = true;
+        status(s.status);
+      }
+      this.flushAutoJoins(id);
+    };
     const log = (msg: string, type: Message["type"] = "system") =>
       this.log(id, STATUS, type, "", msg);
     const on = (name: string, fn: (event: any) => void) =>
@@ -295,6 +334,7 @@ export class IrcManager {
         );
       }
       this.clearNetworkPrunes(id);
+      this.clearAutoJoins(id);
       s.identified = false;
       for (const b of s.buffers) {
         b.joined = false;
@@ -329,6 +369,13 @@ export class IrcManager {
       const parts = Array.isArray(e?.params) ? e.params.slice(1).filter(Boolean) : [];
       const msg = parts.length ? parts.join(": ") : `IRC error ${cmd}`;
       log(`[${cmd}] ${msg}`, "error");
+      // Ignore harmless pre-registration 451 responses (e.g. older IRCds rejecting CAP LS before 001).
+      if (cmd === "451" && s.status !== "connected") return;
+      if (cmd === "477" && this.pendingAutoJoins.has(id)) {
+        if (parts[0] && channel(parts[0]))
+          this.pendingAutoJoins.get(id)!.channels.add(parts[0]);
+        return;
+      }
       this.push("error", `${n.name}: ${msg}`);
       if (cmd === "477")
         this.push("nickserv_prompt", {
@@ -344,20 +391,28 @@ export class IrcManager {
     );
     on("registered", () => {
       s.nick = c.user.nick;
-      s.identified = false;
       status("connected");
       this.updateSession(id, true);
       const current = this.db.network(id);
       for (const cmd of current.performCommands)
         cmd.startsWith("/") ? this.send(id, STATUS, cmd) : c.raw(cmd);
-      for (const target of uniqueChannels([
+      const joinTargets = uniqueChannels([
         ...current.autoJoin,
         ...(this.session.get(id)?.channels ?? []),
         ...this.queue.items
           .filter((t) => t.networkId === id && t.status === "queued")
           .map((t) => t.channel),
-      ]))
-        if (channel(target)) c.join(target);
+      ]).filter(channel);
+      const waitsForIdentify =
+        !s.identified &&
+        current.performCommands.some((cmd) =>
+          /\b(?:nickserv|ns)\b.*\bidentify\b/i.test(cmd),
+        );
+      if (waitsForIdentify && joinTargets.length) {
+        this.deferAutoJoins(id, joinTargets);
+      } else {
+        for (const target of joinTargets) c.join(target);
+      }
       this.queue.tick();
     });
     on("whois", (e) => log(JSON.stringify(e)));
@@ -392,10 +447,7 @@ export class IrcManager {
       }
       users(b);
     });
-    on("loggedin", () => {
-      s.identified = true;
-      status(s.status);
-    });
+    on("loggedin", () => markIdentified());
     on("loggedout", () => {
       s.identified = false;
       status(s.status);
@@ -406,8 +458,7 @@ export class IrcManager {
       } else if (e.target && eq(e.target, s.nick) && Array.isArray(e.modes)) {
         for (const m of e.modes) {
           if (m?.mode === "+r") {
-            s.identified = true;
-            status(s.status);
+            markIdentified();
           } else if (m?.mode === "-r") {
             s.identified = false;
             status(s.status);
@@ -490,10 +541,7 @@ export class IrcManager {
               /\b(?:you are now identified|you are already identified|password accepted|you are now logged in|now recognized|is now registered|nickname .* registered)\b/i.test(plain) &&
               !/\b(?:verify|confirm|activation|check your email|code)\b/i.test(plain)
             ) {
-              if (!s.identified) {
-                s.identified = true;
-                status(s.status);
-              }
+              markIdentified();
             } else if (/\b(?:no longer logged in|please choose a different nickname|this nickname is registered)\b/i.test(plain)) {
               if (s.identified) {
                 s.identified = false;

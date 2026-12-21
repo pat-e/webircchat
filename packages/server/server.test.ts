@@ -1102,3 +1102,44 @@ it("supports DCC SSEND parsing, Smart Paste ssend, fallback to plain send, and r
   expect(t.statusMessage).toContain("retrying in 5s");
   expect(irc.say).not.toHaveBeenCalled();
 });
+
+it("waits for NickServ identification before auto-joining channels and suppresses pre-registration 451 toasts", async () => {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const app = await buildServer({ ...opts, basePath: "", password: "" });
+  cleanup.push(() => app.close());
+  const events: ServerEvent[] = [];
+  const ws = await app.injectWS("/ws", {}, {
+    onInit: (socket) => socket.on("message", (m) => events.push(JSON.parse(m.toString()))),
+  });
+  cleanup.push(() => ws.close());
+  const conn = once(server, "connection");
+  await app.inject({
+    method: "POST",
+    url: "/api/networks",
+    payload: {
+      host: "127.0.0.1",
+      port,
+      nick: "Me",
+      autoConnect: true,
+      autoJoin: ["#THE.SOURCE"],
+      performCommands: ["/msg NickServ IDENTIFY topsecret"],
+    },
+  });
+  const [peer] = await conn;
+  cleanup.push(() => peer.destroy());
+  let raw = "";
+  peer.on("data", (d: Buffer) => (raw += d.toString()));
+  await vi.waitFor(() => expect(raw).toContain("NICK Me"));
+  // Pre-registration 451 should not trigger an error toast
+  peer.write(":irc.local 451 * :You have not registered\r\n");
+  peer.write(":irc.local 001 Me :Welcome\r\n");
+  await vi.waitFor(() => expect(raw).toContain("PRIVMSG NickServ :IDENTIFY topsecret"));
+  // Must NOT have sent JOIN before NickServ confirms identification
+  await new Promise((r) => setTimeout(r, 80));
+  expect(raw).not.toContain("JOIN #THE.SOURCE");
+  expect(events.some((e) => e.type === "error" && e.data.includes("You have not registered"))).toBe(false);
+  // Once NickServ accepts the password, JOIN is flushed immediately
+  peer.write(":NickServ!s@irc.local NOTICE Me :Password accepted - you are now recognized.\r\n");
+  await vi.waitFor(() => expect(raw).toContain("JOIN #THE.SOURCE"));
+});

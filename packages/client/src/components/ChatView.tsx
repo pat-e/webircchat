@@ -205,7 +205,18 @@ export function ChatView() {
               <Btn kind="icon" aria-label="Dismiss NickServ prompt" onClick={() => setState({ nickServPrompt: null })}><X size={15} /></Btn>
             </div>
           )}
-          {notJoined && <div className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">You are not in this channel. Use /join {active.target}</div>}
+          {notJoined && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">
+              <span className="min-w-0 flex-1">You are not in this channel. Use /join {active.target}</span>
+              <Btn
+                kind="primary"
+                className="!px-2.5 !py-0.5 text-xs"
+                onClick={() => void sendText(active.networkId, STATUS, `/join ${active.target}`)}
+              >
+                Join {active.target}
+              </Btn>
+            </div>
+          )}
           {ns && ns.status !== "connected" && (
             <div className="border-t border-zinc-800 bg-zinc-900 px-4 py-1.5 text-xs text-zinc-400">
               {ns.status === "disconnected" ? "Disconnected." : "Connecting…"} Use the plug button in the sidebar to {ns.status === "disconnected" ? "connect" : "disconnect"}.
