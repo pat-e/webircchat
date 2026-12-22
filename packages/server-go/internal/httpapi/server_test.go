@@ -21,6 +21,7 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/dcc"
 	"webircchat/internal/irc"
 	"webircchat/internal/models"
 	"webircchat/internal/queue"
@@ -93,7 +94,7 @@ func setup(t *testing.T, base, user, password string) fixture {
 	a := alerts.New(d, hub.Push)
 	line := &wire{}
 	chat := irc.New(d, a, hub.Push, line)
-	q, err := queue.New(d, files, chat, a, hub.Push)
+	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(t.TempDir(), t.TempDir()))
 	must(t, err)
 	chat.Request = q.Request
 	api := New(Options{c, d, files, hub, a, chat, q})

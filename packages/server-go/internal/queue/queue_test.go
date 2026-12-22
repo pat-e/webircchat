@@ -15,6 +15,7 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/dcc"
 	"webircchat/internal/models"
 	"webircchat/internal/yamlstore"
 )
@@ -32,8 +33,27 @@ func (f *fake) push(kind string, data any) {
 	text, _ := json.Marshal(data)
 	f.events = append(f.events, kind+" "+string(text))
 }
-func (f *fake) Ready(string, string) bool { return f.ready }
-func (f *fake) Connect(string) error      { f.call("connect"); return nil }
+func (f *fake) Ready(string, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready
+}
+func (f *fake) setReady(ready bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ready = ready
+}
+func (f *fake) Say(_, nick, text string) error {
+	f.call(nick + ": " + text)
+	return nil
+}
+func (f *fake) CTCP(_, nick, text string) error {
+	f.call(nick + " CTCP " + text)
+	return nil
+}
+func (f *fake) OnTransferStarted(_, bot string)   { f.call("started " + bot) }
+func (f *fake) OnTransferCompleted(_, bot string) { f.call("completed " + bot) }
+func (f *fake) Connect(string) error              { f.call("connect"); return nil }
 func (f *fake) Join(_, channel string) error {
 	f.call("join " + channel)
 	return nil
@@ -73,8 +93,15 @@ func (f *fixture) open() {
 	check(f.t, err)
 	files, err := yamlstore.Open(f.dir, f.t.TempDir())
 	check(f.t, err)
-	f.Queue, err = New(d, files, f.fake, alerts.New(d, f.fake.push), f.fake.push)
+	f.Queue, err = New(d, files, f.fake, alerts.New(d, f.fake.push), f.fake.push, dcc.New(f.conf.DownloadDir, f.conf.IncompleteDir))
 	check(f.t, err)
+	f.setRetryDelay(0)
+}
+
+func (f *fixture) setRetryDelay(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retryDelay = d
 }
 
 func (f *fixture) restart() {
@@ -88,10 +115,10 @@ func setup(t *testing.T) *fixture {
 	t.Helper()
 	c, err := config.Load()
 	check(t, err)
-	c.ConfigDir = t.TempDir()
+	c.ConfigDir, c.DownloadDir, c.IncompleteDir = t.TempDir(), filepath.Join(t.TempDir(), "downloads"), filepath.Join(t.TempDir(), "incomplete")
 	f := &fixture{t: t, dir: c.ConfigDir, conf: c, fake: &fake{}}
 	f.open()
-	t.Cleanup(func() { f.db.Close() })
+	t.Cleanup(func() { f.Close(); f.db.Close() })
 	n, err := f.db.SaveNetwork("", config.Patch{"host": []byte(`"irc.test"`)})
 	check(t, err)
 	f.net = n.ID
@@ -124,13 +151,13 @@ func TestEnqueue(t *testing.T) {
 		t.Fatal(f.file())
 	}
 	events, calls := f.fake.take()
-	if !strings.HasPrefix(events, "transfer_update {") || calls != "connect" {
+	if !strings.HasPrefix(events, "transfer_update {") || calls != "connect,started Bot" {
 		t.Fatal(events, calls)
 	}
-	f.fake.ready = true
+	f.fake.setReady(true)
 	v, err = f.Enqueue(Request{NetworkID: f.net, Channel: "#a", Bot: "Bot", PackNumber: 7, Filename: " mine.zip "})
 	check(t, err)
-	if _, calls = f.fake.take(); v.Filename != "mine.zip" || calls != "connect,join #a" {
+	if _, calls = f.fake.take(); v.Filename != "mine.zip" || calls != "connect,join #a,started Bot,Bot: xdcc send #7" {
 		t.Fatal(v, calls)
 	}
 	for _, r := range []Request{{NetworkID: f.net, Bot: "Bot"}, {NetworkID: f.net, PackNumber: 1}, {NetworkID: "x", Bot: "Bot", PackNumber: 1}, {NetworkID: f.net, Bot: "a b", PackNumber: 1}, {NetworkID: f.net, Bot: "b", Channel: "#a,#b", PackNumber: 1}} {

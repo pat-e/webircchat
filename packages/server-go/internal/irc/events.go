@@ -138,6 +138,7 @@ func (c *connection) message(m ircmsg.Message) error {
 		}
 	}
 	direct := strings.EqualFold(to, c.nick) && nick != "" && !own
+	dcc := false
 	if strings.HasPrefix(text, "\x01") {
 		text = strings.TrimSuffix(text[1:], "\x01")
 		command, args, _ := strings.Cut(text, " ")
@@ -160,15 +161,18 @@ func (c *connection) message(m ircmsg.Message) error {
 			}
 		case "DCC":
 			verb, _, ok := strings.Cut(args, " ")
-			if direct && ok && c.hooks.DCC != nil {
-				switch strings.ToUpper(verb) {
-				case "SEND", "SSEND", "ACCEPT":
-					c.hooks.DCC(c.ID, nick, text)
-				}
+			switch strings.ToUpper(verb) {
+			case "SEND", "SSEND", "ACCEPT":
+				dcc = direct && ok
 			}
 		}
 	}
 	c.log(target, kind, nick, text)
+	if dcc && c.hooks.DCC != nil {
+		// Log first. A small file can finish at once and close the bot's buffer,
+		// which a later log entry would open again.
+		c.hooks.DCC(c.ID, nick, text)
+	}
 	if kind == "notice" && target == models.Status {
 		if c.cooldown("", text) {
 			return nil

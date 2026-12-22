@@ -1,10 +1,10 @@
-// Package queue stores XDCC transfers and DCC offers. It persists transfers in
-// SQLite and mirrors pending ones to downloads-queue.yml. Sending requests and
-// receiving files is the job of the Milestone 4 engine.
+// Package queue requests XDCC packs, receives them and extracts archives. It
+// persists transfers in SQLite and mirrors pending ones to downloads-queue.yml.
 package queue
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -19,16 +19,24 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/dcc"
 	"webircchat/internal/models"
 	"webircchat/internal/parser"
 	"webircchat/internal/yamlstore"
 )
 
-// IRC is the part of the IRC service the queue needs.
+// IRC is the part of the IRC service the queue needs. Connect can wait for a
+// connection worker, and the worker calls the queue, so never call Connect while
+// holding the queue's lock. The other methods return promptly.
 type IRC interface {
 	Ready(networkID, target string) bool
 	Connect(networkID string) error
 	Join(networkID, channel string) error
+	// Say and CTCP send a private message without adding it to the history.
+	Say(networkID, nick, text string) error
+	CTCP(networkID, nick, text string) error
+	OnTransferStarted(networkID, bot string)
+	OnTransferCompleted(networkID, bot string)
 }
 
 // Request describes packs to queue. Paste sources leave NetworkID empty to use
@@ -36,6 +44,7 @@ type IRC interface {
 type Request struct {
 	NetworkID, Channel, Bot, Filename string
 	PackNumber                        int
+	SSL                               bool // request SSEND
 }
 
 type Queue struct {
@@ -44,20 +53,37 @@ type Queue struct {
 	irc    IRC
 	alerts *alerts.Manager
 	push   models.Push
+	dcc    *dcc.Manager
 
-	mu     sync.Mutex
-	items  []models.Transfer
-	offers []models.PendingDccOffer
-	dirty  bool
+	retryDelay time.Duration
+	ctx        context.Context
+	stopAll    context.CancelFunc
+	wg         sync.WaitGroup
+
+	mu        sync.Mutex
+	items     []models.Transfer
+	offers    []models.PendingDccOffer
+	live      map[string]*live
+	extracted chan struct{} // closed when the last queued extraction is done
+	dirty     bool
 }
 
-func New(d *db.DB, files *yamlstore.Store, irc IRC, a *alerts.Manager, push models.Push) (*Queue, error) {
-	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, offers: []models.PendingDccOffer{}}
+// New restores the queue and starts it. Call Close to stop all transfers.
+func New(d *db.DB, files *yamlstore.Store, irc IRC, a *alerts.Manager, push models.Push, receiver *dcc.Manager) (*Queue, error) {
+	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, dcc: receiver, retryDelay: 6 * time.Second,
+		offers: []models.PendingDccOffer{}, live: map[string]*live{}, extracted: make(chan struct{})}
+	close(q.extracted)
 	var err error
 	if q.items, err = d.Transfers(); err != nil {
 		return nil, err
 	}
-	return q, q.restore()
+	if err = q.restore(); err != nil {
+		return nil, err
+	}
+	q.ctx, q.stopAll = context.WithCancel(context.Background())
+	q.recoverFiles()
+	q.wg.Go(q.run)
+	return q, nil
 }
 
 func pending(t models.Transfer) bool {
@@ -253,7 +279,12 @@ func (q *Queue) Enqueue(r Request) (models.Transfer, error) {
 	}
 	q.mu.Lock()
 	defer q.unlock()
-	return q.add(r)
+	t, err := q.add(r)
+	if err != nil {
+		return t, err
+	}
+	q.tick()
+	return q.items[len(q.items)-1], nil
 }
 
 // Request queues a pack for the /xdcc command.
@@ -283,8 +314,19 @@ func (q *Queue) add(r Request) (models.Transfer, error) {
 	}
 	q.items = append(q.items, t)
 	q.dirty = true
+	q.state(t.ID).ssl = r.SSL
+	q.irc.OnTransferStarted(t.NetworkID, t.Bot)
 	q.push("transfer_update", t)
 	return t, nil
+}
+
+// addOffered queues a file that a bot already offered.
+func (q *Queue) addOffered(o dcc.Offer) (models.Transfer, error) {
+	t, err := q.add(Request{NetworkID: o.NetworkID, Bot: o.Bot, Filename: o.Filename})
+	if err == nil {
+		q.state(t.ID).offer = &o
+	}
+	return t, err
 }
 
 // Import saves networks from irc:// URLs and queues every XDCC request in the
@@ -330,19 +372,17 @@ func (q *Queue) Import(text string, r Request) ([]models.Transfer, error) {
 	}
 	q.mu.Lock()
 	defer q.unlock()
-	items := []models.Transfer{}
 	for _, p := range paste.Requests {
-		next := Request{NetworkID: r.NetworkID, Channel: r.Channel, Bot: p.Bot, PackNumber: p.PackNumber}
+		next := Request{NetworkID: r.NetworkID, Channel: r.Channel, Bot: p.Bot, PackNumber: p.PackNumber, SSL: p.SSL}
 		if len(paste.Requests) == 1 {
 			next.Filename = r.Filename
 		}
-		t, err := q.add(next)
-		if err != nil {
+		if _, err := q.add(next); err != nil {
 			return nil, err
 		}
-		items = append(items, t)
 	}
-	return items, nil
+	q.tick()
+	return append([]models.Transfer{}, q.items[len(q.items)-len(paste.Requests):]...), nil
 }
 
 func (q *Queue) saveNetwork(url parser.ParsedIrcURL) (string, error) {
@@ -371,23 +411,51 @@ func (q *Queue) saveNetwork(url parser.ParsedIrcURL) (string, error) {
 }
 
 func (q *Queue) Pause(id string) (models.Transfer, error) {
-	return q.change(id, func(i int) error { return q.stop(i, "paused", "Paused") })
+	return q.change(id, func(i int) error {
+		err := q.stop(i, "paused", "Paused")
+		q.tick()
+		return err
+	})
 }
 
 func (q *Queue) Cancel(id string) (models.Transfer, error) {
 	return q.change(id, func(i int) error {
-		return errors.Join(q.stop(i, "cancelled", "Cancelled"), q.alerts.ResolveByKey("xdcc:"+id, "Cancelled"))
+		err := errors.Join(q.stop(i, "cancelled", "Cancelled"), q.alerts.ResolveByKey("xdcc:"+id, "Cancelled"))
+		q.tick()
+		return err
 	})
 }
 
+// stop ends a pending transfer and tells the bot. The partial file stays.
 func (q *Queue) stop(i int, status, message string) error {
-	if !pending(q.items[i]) || q.items[i].Status == status {
+	old := q.items[i]
+	if !pending(old) || old.Status == status {
 		return nil
 	}
-	return q.update(i, func(t *models.Transfer) {
+	if err := q.update(i, func(t *models.Transfer) {
 		t.Status, t.StatusMessage = status, message
 		t.SpeedBps, t.ETASeconds, t.QueuePosition = 0, nil, nil
-	})
+	}); err != nil {
+		return err
+	}
+	l := q.state(old.ID)
+	if l.receive != nil {
+		l.receive()
+	}
+	l.offer, l.retryAt, l.plain = nil, time.Time{}, false
+	if status == "cancelled" {
+		l.ssl = false
+	}
+	if busy(old) && q.irc.Ready(old.NetworkID, "") {
+		command := "xdcc cancel"
+		if old.Status == "waiting_bot" {
+			command = "xdcc remove"
+		}
+		if err := q.irc.Say(old.NetworkID, old.Bot, command); err != nil {
+			slog.Warn("Cannot tell the bot to stop", "bot", old.Bot, "error", err)
+		}
+	}
+	return nil
 }
 
 func (q *Queue) Resume(id string) (models.Transfer, error) {
@@ -399,12 +467,24 @@ func (q *Queue) Resume(id string) (models.Transfer, error) {
 	if err != nil {
 		return t, err
 	}
-	return t, q.connectAll(resumed)
+	return q.wake(id, resumed)
 }
 
 func (q *Queue) ResumeAll() error {
 	resumed, err := q.resumeAll()
-	return errors.Join(err, q.connectAll(resumed))
+	err = errors.Join(err, q.connectAll(resumed))
+	q.Tick()
+	return err
+}
+
+// wake connects requeued transfers, starts what it can and returns the result.
+func (q *Queue) wake(id string, requeued []models.Transfer) (models.Transfer, error) {
+	err := q.connectAll(requeued)
+	t, changeErr := q.change(id, func(int) error {
+		q.tick()
+		return nil
+	})
+	return t, errors.Join(err, changeErr)
 }
 
 func (q *Queue) resumeAll() (resumed []models.Transfer, err error) {
@@ -438,6 +518,8 @@ func (q *Queue) connectAll(items []models.Transfer) error {
 			}
 		}
 		if p := (place{t.NetworkID, strings.ToLower(t.Channel)}); !seen[p] {
+			// Without a connection this does nothing. Registration joins the
+			// channels of queued transfers.
 			seen[p] = true
 			if err := q.irc.Join(t.NetworkID, t.Channel); err != nil {
 				return err
@@ -477,15 +559,21 @@ func (q *Queue) autoResume(i int, enabled bool) error {
 }
 
 func (q *Queue) Retry(id string) (models.Transfer, error) {
-	return q.change(id, func(i int) error {
+	t, err := q.change(id, func(i int) error {
 		t := q.items[i]
 		if t.Status != "failed" && t.Status != "cancelled" || t.PackNumber == 0 {
 			return errors.New("Cannot retry")
 		}
+		l := q.state(id)
+		l.retryAt, l.plain = time.Time{}, false
 		return errors.Join(q.alerts.ResolveByKey("xdcc:"+id, "Retrying"), q.update(i, func(t *models.Transfer) {
 			t.Status, t.StatusMessage, t.Retries, t.Error = "queued", "", 0, nil
 		}))
 	})
+	if err != nil {
+		return t, err
+	}
+	return q.wake(id, []models.Transfer{t})
 }
 
 func (q *Queue) Remove(id string) error {
@@ -515,17 +603,20 @@ func (q *Queue) RemoveNetwork(networkID string) error {
 func (q *Queue) remove(matches func(models.Transfer) bool) error {
 	kept := []models.Transfer{}
 	var failures []error
-	for _, t := range q.items {
+	for i, t := range q.items {
 		if !matches(t) {
 			kept = append(kept, t)
 			continue
 		}
+		wasPending := pending(t)
+		failures = append(failures, q.stop(i, "cancelled", "Cancelled"))
 		if err := q.db.DeleteTransfer(t.ID); err != nil {
 			failures = append(failures, err)
-			kept = append(kept, t)
+			kept = append(kept, q.items[i])
 			continue
 		}
-		q.dirty = q.dirty || pending(t)
+		q.forget(t.ID)
+		q.dirty = q.dirty || wasPending
 		failures = append(failures, q.alerts.ResolveByKey("xdcc:"+t.ID, "Removed"))
 		q.push("transfer_removed", t.ID)
 	}
@@ -533,20 +624,28 @@ func (q *Queue) remove(matches func(models.Transfer) bool) error {
 	return errors.Join(failures...)
 }
 
+// forget cancels the work of a transfer that is being removed.
+func (q *Queue) forget(id string) {
+	if l := q.live[id]; l != nil {
+		for _, cancel := range []context.CancelFunc{l.receive, l.extract} {
+			if cancel != nil {
+				cancel()
+			}
+		}
+		delete(q.live, id)
+	}
+}
+
 // AddOffer shows an unsolicited DCC offer until it is handled or expires.
 func (q *Queue) AddOffer(o models.PendingDccOffer) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.offers = append(q.offers, o)
-	q.push("pending_offer", o)
-	time.AfterFunc(time.Until(time.UnixMilli(o.ExpiresAt)), q.Tick)
+	q.addOffer(o)
 }
 
-// Tick drops expired offers.
-func (q *Queue) Tick() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.reject(func(o models.PendingDccOffer) bool { return o.ExpiresAt <= now() })
+func (q *Queue) addOffer(o models.PendingDccOffer) {
+	q.offers = append(q.offers, o)
+	q.push("pending_offer", o)
 }
 
 func (q *Queue) reject(matches func(models.PendingDccOffer) bool) {
@@ -576,26 +675,35 @@ func (q *Queue) Accept(id string) (models.Transfer, error) {
 	if i < 0 {
 		return models.Transfer{}, errors.New("Offer expired")
 	}
-	o := q.offers[i]
-	t, err := q.add(Request{NetworkID: o.NetworkID, Bot: o.Bot, Filename: o.Filename})
-	if err == nil {
-		q.reject(func(o models.PendingDccOffer) bool { return o.ID == id })
+	t, err := q.addOffered(q.offers[i])
+	if err != nil {
+		return t, err
 	}
-	return t, err
+	q.reject(func(o models.PendingDccOffer) bool { return o.ID == id })
+	q.tick()
+	return q.items[len(q.items)-1], nil
 }
 
 // Reset forgets everything. The caller clears the database.
 func (q *Queue) Reset() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	for id := range q.live {
+		q.forget(id)
+	}
 	q.items = nil
 	q.offers = nil
 	q.dirty = false
 	return q.files.RemoveQueue()
 }
 
-// Close writes any queue change that could not be saved earlier.
+// Close stops all transfers and waits for them, keeping partial files. The next
+// start restores the queue.
 func (q *Queue) Close() {
+	q.mu.Lock()
+	q.stopAll() // Under the lock, so that nothing starts afterwards.
+	q.mu.Unlock()
+	q.wg.Wait()
 	q.mu.Lock()
 	q.unlock()
 }

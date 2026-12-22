@@ -1,3 +1,5 @@
+FROM ghcr.io/linuxserver/unrar:latest AS unrar
+
 FROM node:20-alpine AS client
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -18,7 +20,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 FROM alpine:3.23
 WORKDIR /app
-RUN apk add --no-cache ca-certificates su-exec tini tzdata
+RUN apk add --no-cache su-exec tini tzdata ca-certificates tar unzip 7zip xz bzip2 gzip zstd
+COPY --from=unrar /usr/bin/unrar-alpine /usr/bin/unrar
 COPY --from=client /app/packages/client/dist packages/client/dist
 COPY --from=backend /webircchat /usr/local/bin/webircchat
 COPY presets.yml presets_manual.yml request-rules.yml ./

@@ -461,6 +461,17 @@ func (s *Store) write(id, line string) error {
 	return s.transport.Write(id, line)
 }
 
+// Say sends a private message for the XDCC queue without logging it.
+func (s *Store) Say(id, nick, text string) error {
+	if !config.Atom(nick) {
+		return errors.New("invalid nick")
+	}
+	return s.write(id, "PRIVMSG "+nick+" :"+text)
+}
+
+// CTCP sends a CTCP request, such as a DCC reply.
+func (s *Store) CTCP(id, nick, text string) error { return s.Say(id, nick, "\x01"+text+"\x01") }
+
 // Join does nothing while disconnected. Autojoin covers the next connection.
 func (s *Store) Join(id, target string) error {
 	if !config.Atom(target) {

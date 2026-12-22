@@ -1,0 +1,683 @@
+package queue
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"webircchat/internal/config"
+	"webircchat/internal/models"
+)
+
+// until polls, because downloads and extractions run in the background.
+func (f *fixture) until(what string, ok func() bool) {
+	f.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_, calls := f.fake.take()
+			f.t.Fatalf("timeout waiting for %s\n%+v\n%s", what, f.Transfers(), calls)
+		}
+	}
+}
+
+func (f *fixture) get(id string) models.Transfer {
+	f.t.Helper()
+	v, err := f.Transfer(id)
+	check(f.t, err)
+	return v
+}
+
+func (f *fixture) reach(id, status string) models.Transfer {
+	f.t.Helper()
+	f.until(status, func() bool { return f.get(id).Status == status })
+	return f.get(id)
+}
+
+func (f *fixture) settings(fields map[string]any) {
+	f.t.Helper()
+	patch, err := config.Fields(fields)
+	check(f.t, err)
+	_, err = f.db.UpdateSettings(patch)
+	check(f.t, err)
+}
+
+func (f *fixture) calls() string {
+	_, calls := f.fake.take()
+	return calls
+}
+
+// awaitCall waits for a line to the bot and leaves the other calls in place.
+func (f *fixture) awaitCall(prefix string) string {
+	f.t.Helper()
+	var found string
+	f.until(prefix, func() bool {
+		f.fake.mu.Lock()
+		defer f.fake.mu.Unlock()
+		for _, call := range f.fake.calls {
+			if strings.HasPrefix(call, prefix) {
+				found = call
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// expire makes requests look old enough to time out.
+func (f *fixture) expire() {
+	f.mu.Lock()
+	for i := range f.items {
+		f.items[i].UpdatedAt -= 1e7
+	}
+	f.mu.Unlock()
+	f.Tick()
+}
+
+type bot struct {
+	f *fixture
+	l *net.TCPListener
+}
+
+func (f *fixture) bot() bot {
+	f.t.Helper()
+	l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(f.t, err)
+	f.t.Cleanup(func() { l.Close() })
+	return bot{f, l}
+}
+
+func (b bot) port() int { return b.l.Addr().(*net.TCPAddr).Port }
+
+func (b bot) offer(verb, name string, size int) {
+	b.f.HandleDCC(b.f.net, "BOT", fmt.Sprintf("DCC %s \"%s\" 2130706433 %d %d", verb, name, b.port(), size))
+}
+
+func (b bot) accept() net.Conn {
+	b.f.t.Helper()
+	check(b.f.t, b.l.SetDeadline(time.Now().Add(5*time.Second)))
+	conn, err := b.l.Accept()
+	check(b.f.t, err)
+	b.f.t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+// send offers and delivers a whole file.
+func (b bot) send(name string, data []byte) {
+	b.f.t.Helper()
+	b.offer("SEND", name, len(data))
+	_, err := b.accept().Write(data)
+	check(b.f.t, err)
+}
+
+func ready(t *testing.T) (*fixture, bot) {
+	f := setup(t)
+	f.fake.setReady(true)
+	return f, f.bot()
+}
+
+func (f *fixture) downloads() string {
+	var names []string
+	filepath.WalkDir(f.conf.DownloadDir, func(path string, d os.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(f.conf.DownloadDir, path); err == nil && rel != "." {
+			names = append(names, rel)
+		}
+		return nil
+	})
+	return strings.Join(names, " ")
+}
+
+func content(t *testing.T, path ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(path...))
+	check(t, err)
+	return string(data)
+}
+
+func TestLifecycle(t *testing.T) {
+	f, b := ready(t)
+	v := f.add(5)
+	if v.Status != "requesting" || v.StatusMessage != "Requesting" {
+		t.Fatal(v)
+	}
+	if calls := f.calls(); calls != "connect,join #a,started Bot,Bot: xdcc send #5" {
+		t.Fatal(calls)
+	}
+	f.HandleNotice(f.net, "other", "no such pack")
+	f.HandleNotice(f.net, "bot", "** All Slots Full, Added you to the main queue for pack 5 in position 3. To Remove yourself...")
+	if v = f.get(v.ID); v.Status != "waiting_bot" || *v.QueuePosition != 3 || !strings.HasPrefix(v.StatusMessage, "** All Slots") {
+		t.Fatal(v)
+	}
+	f.HandleNotice(f.net, "bot", "You already requested that pack")
+	if v = f.get(v.ID); v.Status != "waiting_bot" || v.QueuePosition != nil {
+		t.Fatal(v)
+	}
+	b.offer("SEND", "file.bin", 6)
+	peer := b.accept()
+	peer.Write([]byte("abc"))
+	f.reach(v.ID, "downloading")
+	if !strings.Contains(f.file(), "file.bin") {
+		t.Fatal("queue file misses the filename")
+	}
+	f.HandleNotice(f.net, "Bot", "invalid pack") // Too late to matter.
+	peer.Write([]byte("def"))
+	v = f.reach(v.ID, "completed")
+	path := filepath.Join(f.conf.DownloadDir, "file.bin")
+	if *v.LocalPath != path || v.IncompletePath != nil || v.ReceivedBytes != 6 || *v.TotalBytes != 6 || v.CompletedAt == nil ||
+		v.StatusMessage != "Completed" || v.Error != nil || *v.Mode != "active" || *v.ETASeconds != 0 {
+		t.Fatalf("%+v", v)
+	}
+	if content(t, path) != "abcdef" || strings.Contains(f.file(), v.ID) {
+		t.Fatal(f.file())
+	}
+	if calls := f.calls(); calls != "started Bot,completed Bot" {
+		t.Fatal(calls)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	f := setup(t)
+	f.fake.setReady(true)
+	add := func(bot string, pack int) string {
+		v, err := f.Enqueue(Request{NetworkID: f.net, Bot: bot, PackNumber: pack})
+		check(t, err)
+		return v.ID
+	}
+	status := func() string {
+		var out []string
+		for _, v := range f.Transfers() {
+			out = append(out, v.Status)
+		}
+		return strings.Join(out, " ")
+	}
+	first := add("A", 1)
+	second := add("a", 2)
+	add("B", 3)
+	add("C", 4)
+	if got := status(); got != "requesting queued requesting queued" {
+		t.Fatal(got)
+	}
+	_, err := f.Cancel(first)
+	check(t, err)
+	if got := status(); got != "cancelled requesting requesting queued" {
+		t.Fatal(got)
+	}
+	f.HandleNotice(f.net, "A", "Added to queue")
+	f.calls()
+	_, err = f.Pause(second)
+	check(t, err)
+	if got, calls := status(), f.calls(); got != "cancelled paused requesting requesting" || calls != "a: xdcc remove,C: xdcc send #4" {
+		t.Fatal(got, calls)
+	}
+	f.settings(map[string]any{"maxConcurrentDownloads": 5, "maxPerBot": 2})
+	add("b", 5)
+	add("b", 6)
+	if got := status(); got != "cancelled paused requesting requesting requesting queued" {
+		t.Fatal(got)
+	}
+	// Nothing is requested before the channel is joined.
+	f.fake.setReady(false)
+	id := add("D", 7)
+	if f.get(id).Status != "queued" {
+		t.Fatal(status())
+	}
+	f.calls()
+	f.fake.setReady(true)
+	f.Tick()
+	if f.get(id).Status != "requesting" || f.calls() != "D: xdcc send #7" {
+		t.Fatal(status())
+	}
+}
+
+func TestSSLFallback(t *testing.T) {
+	f := setup(t)
+	f.fake.setReady(true)
+	items, err := f.Import("/msg Bot xdcc ssend #1", Request{NetworkID: f.net})
+	check(t, err)
+	id := items[0].ID
+	if calls := f.calls(); !strings.HasSuffix(calls, "Bot: xdcc ssend #1") || items[0].Status != "requesting" {
+		t.Fatal(calls)
+	}
+	f.HandleNotice(f.net, "Bot", "** Unknown command: SSEND")
+	if v := f.get(id); f.calls() != "Bot: xdcc send #1" || v.Status != "requesting" || v.Retries != 0 || !strings.Contains(v.StatusMessage, "falling back") {
+		t.Fatal(v)
+	}
+	// Refusing plain SEND as well is final.
+	f.HandleNotice(f.net, "Bot", "Sorry, this command is unsupported")
+	if v := f.get(id); v.Status != "failed" || v.Retries != 0 {
+		t.Fatal(v)
+	}
+	// Retry starts over with SSEND, and silence counts as unsupported.
+	_, err = f.Retry(id)
+	check(t, err)
+	f.expire()
+	if v := f.get(id); v.Retries != 1 || f.calls() != "connect,Bot: xdcc ssend #1,Bot: xdcc send #1" {
+		t.Fatal(v)
+	}
+	_, err = f.Cancel(id)
+	check(t, err)
+	f.settings(map[string]any{"preferSslDcc": true})
+	f.calls()
+	f.add(2)
+	if calls := f.calls(); !strings.HasSuffix(calls, "Bot: xdcc ssend #2") {
+		t.Fatal(calls)
+	}
+}
+
+func TestSSLDownload(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"preferSslDcc": true})
+	id := f.add(1).ID
+	sample := httptest.NewTLSServer(nil)
+	defer sample.Close()
+	go func() {
+		conn, err := b.l.Accept()
+		if err == nil {
+			conn = tls.Server(conn, &tls.Config{Certificates: sample.TLS.Certificates})
+			conn.Write([]byte("secret"))
+			io.Copy(io.Discard, conn)
+			conn.Close()
+		}
+	}()
+	b.offer("SSEND", "s.bin", 6)
+	if v := f.reach(id, "completed"); content(t, *v.LocalPath) != "secret" || *v.Mode != "active_ssl" {
+		t.Fatal(v)
+	}
+}
+
+func TestRetries(t *testing.T) {
+	f := setup(t)
+	f.fake.setReady(true)
+	f.settings(map[string]any{"retryCount": 1})
+	f.setRetryDelay(50 * time.Millisecond)
+	id := f.add(2).ID
+	f.calls()
+	f.expire()
+	v := f.get(id)
+	if v.Status != "queued" || v.Retries != 1 || *v.Error != "Request timed out" || v.StatusMessage != "Request timed out — retrying in 1s" || f.calls() != "" {
+		t.Fatal(v)
+	}
+	f.reach(id, "requesting") // The ticker retries without help.
+	if f.calls() != "Bot: xdcc send #2" {
+		t.Fatal("not requested again")
+	}
+	f.expire()
+	if v = f.get(id); v.Status != "failed" || v.Retries != 1 {
+		t.Fatal(v)
+	}
+	list, err := f.alerts.List()
+	check(t, err)
+	if len(list) != 1 || list[0].Key != "xdcc:"+id || list[0].Title != "Download failed" || list[0].Message != "Bot #2: Request timed out" ||
+		list[0].Target != "Bot" || list[0].NetworkName == "" {
+		t.Fatal(list)
+	}
+	v, err = f.Retry(id)
+	check(t, err)
+	if v.Status != "requesting" || v.Retries != 0 || v.Error != nil {
+		t.Fatal(v)
+	}
+	f.HandleNotice(f.net, "Bot", "** Invalid Pack Number, Try Again")
+	if v = f.get(id); v.Status != "failed" || v.Retries != 0 {
+		t.Fatal("must not retry", v)
+	}
+}
+
+func TestPauseResumeRestart(t *testing.T) {
+	f, b := ready(t)
+	id := f.add(42).ID
+	b.offer("SEND", "part.bin", 10)
+	peer := b.accept()
+	peer.Write([]byte("abc"))
+	_, err := io.ReadFull(peer, make([]byte, 4)) // The ACK follows the write to disk.
+	check(t, err)
+	f.calls()
+	v, err := f.Pause(id)
+	check(t, err)
+	if v.Status != "paused" || f.calls() != "Bot: xdcc cancel" {
+		t.Fatal(v)
+	}
+	v, err = f.Resume(id)
+	check(t, err)
+	f.reach(id, "requesting")
+	b.offer("SEND", "part.bin", 10)
+	line := f.awaitCall("Bot CTCP DCC RESUME")
+	if line != fmt.Sprintf("Bot CTCP DCC RESUME part.bin %d 3", b.port()) {
+		t.Fatal(line)
+	}
+	f.HandleDCC(f.net, "bot", fmt.Sprintf("DCC ACCEPT part.bin %d 3", b.port()))
+	peer = b.accept()
+	f.reach(id, "downloading")
+	f.restart()
+	if _, err = peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("shutdown must close the connection")
+	}
+	v = f.get(id)
+	if v.Status != "paused" || v.ReceivedBytes != 3 || v.Filename != "part.bin" || content(t, f.conf.IncompleteDir, "part.bin") != "abc" {
+		t.Fatal(v)
+	}
+	// Finish it after the restart.
+	_, err = f.Resume(id)
+	check(t, err)
+	f.fake.take()
+	b.offer("SEND", "part.bin", 10)
+	f.awaitCall("Bot CTCP DCC RESUME")
+	f.HandleDCC(f.net, "bot", fmt.Sprintf("DCC ACCEPT part.bin %d 3", b.port()))
+	b.accept().Write([]byte("defghij"))
+	if v = f.reach(id, "completed"); content(t, *v.LocalPath) != "abcdefghij" {
+		t.Fatal(v)
+	}
+}
+
+func TestFailedDownloadRetries(t *testing.T) {
+	f, b := ready(t)
+	id := f.add(1).ID
+	b.offer("SEND", "x.bin", 10)
+	peer := b.accept()
+	peer.Write([]byte("abc"))
+	peer.(*net.TCPConn).CloseWrite()
+	f.until("retry", func() bool { v := f.get(id); return v.Status == "requesting" && v.Retries == 1 })
+	b.offer("SEND", "x.bin", 10)
+	f.awaitCall("Bot CTCP DCC RESUME x.bin")
+	check(t, f.Remove(id)) // While waiting for the bot.
+	f.until("cleanup", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.live) == 0
+	})
+	if len(f.Transfers()) != 0 || f.downloads() != "" || content(t, f.conf.IncompleteDir, "x.bin") != "abc" {
+		t.Fatal(f.Transfers())
+	}
+}
+
+func TestPendingOffers(t *testing.T) {
+	f, b := ready(t)
+	f.HandleDCC(f.net, "Bot", "DCC SEND ../.. 1 2 3") // Malformed.
+	for _, policy := range []string{"requested_only", "prompt"} {
+		f.settings(map[string]any{"autoAcceptPolicy": policy, "requestTimeoutSec": 5})
+		b.offer("SEND", policy+".bin", 3)
+		offers := f.Offers()
+		if len(offers) != 1 || offers[0].Filename != policy+".bin" || *offers[0].TotalBytes != 3 || offers[0].ExpiresAt <= now() || len(f.Transfers()) > 1 {
+			t.Fatal(offers)
+		}
+		if policy == "prompt" {
+			check(t, f.Reject(offers[0].ID))
+			if _, err := f.Accept(offers[0].ID); err == nil || len(f.Offers()) != 0 {
+				t.Fatal("accepted a rejected offer")
+			}
+			continue
+		}
+		v, err := f.Accept(offers[0].ID)
+		check(t, err)
+		b.accept().Write([]byte("abc"))
+		if v = f.reach(v.ID, "completed"); v.PackNumber != 0 || content(t, *v.LocalPath) != "abc" || len(f.Offers()) != 0 {
+			t.Fatal(v)
+		}
+	}
+	// Offers expire.
+	b.offer("SEND", "late.bin", 3)
+	f.mu.Lock()
+	f.offers[0].ExpiresAt = now() - 1
+	f.mu.Unlock()
+	f.fake.take()
+	f.Tick()
+	if events, _ := f.fake.take(); len(f.Offers()) != 0 || !strings.Contains(events, "offer_removed") {
+		t.Fatal(events)
+	}
+	// "all" takes everything, within the limits.
+	f.settings(map[string]any{"autoAcceptPolicy": "all"})
+	b.offer("SEND", "one.bin", 3)
+	b.offer("SEND", "two.bin", 3)
+	items := f.Transfers()
+	if len(items) != 3 || items[2].Status != "queued" || len(f.Offers()) != 0 {
+		t.Fatal(items)
+	}
+	b.accept().Write([]byte("one"))
+	f.reach(items[1].ID, "completed")
+	b.accept().Write([]byte("two"))
+	if v := f.reach(items[2].ID, "completed"); content(t, *v.LocalPath) != "two" {
+		t.Fatal(v)
+	}
+}
+
+// An accepted offer lives in memory only.
+func TestOfferAfterRestart(t *testing.T) {
+	f := setup(t)
+	f.HandleDCC(f.net, "Bot", "DCC SEND x 1 2 3")
+	v, err := f.Accept(f.Offers()[0].ID)
+	check(t, err)
+	_, err = f.SetAutoResume(v.ID, true)
+	check(t, err)
+	f.restart()
+	f.fake.setReady(true)
+	f.Tick()
+	if v = f.get(v.ID); v.Status != "failed" || *v.Error != "Offer expired" {
+		t.Fatal(v)
+	}
+}
+
+func TestOfferForQueuedTransfer(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"maxConcurrentDownloads": 1})
+	first := f.add(1).ID
+	v, err := f.Enqueue(Request{NetworkID: f.net, Bot: "Late", PackNumber: 2})
+	check(t, err)
+	f.HandleDCC(f.net, "Late", fmt.Sprintf("DCC SEND late.bin 2130706433 %d 3", b.port()))
+	if v = f.get(v.ID); v.Status != "queued" || len(f.Offers()) != 0 {
+		t.Fatal(v)
+	}
+	f.fake.take()
+	_, err = f.Cancel(first)
+	check(t, err)
+	b.accept().Write([]byte("abc"))
+	f.reach(v.ID, "completed")
+	if calls := f.calls(); strings.Contains(calls, "Late: xdcc send") {
+		t.Fatal("requested despite the offer", calls)
+	}
+}
+
+func TestOnTransferCompletedWaitsForLast(t *testing.T) {
+	f, b := ready(t)
+	first, second := f.add(1).ID, f.add(2).ID
+	f.calls()
+	b.send("1.bin", []byte("1"))
+	f.reach(first, "completed")
+	f.reach(second, "requesting")
+	if calls := f.calls(); strings.Contains(calls, "completed") {
+		t.Fatal(calls)
+	}
+	b.send("2.bin", []byte("2"))
+	f.reach(second, "completed")
+	if calls := f.calls(); !strings.HasSuffix(calls, "completed Bot") {
+		t.Fatal(calls)
+	}
+}
+
+func tarball(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	for _, name := range names {
+		check(t, w.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(name))}))
+		_, err := io.WriteString(w, name)
+		check(t, err)
+	}
+	check(t, w.Close())
+	return buf.Bytes()
+}
+
+func TestAutoExtract(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"autoExtract": true, "deleteArchiveAfterExtract": true})
+	id := f.add(1).ID
+	f.calls()
+	b.send("Show.S01E01.tar", tarball(t, "a.txt", "b.txt"))
+	v := f.reach(id, "completed")
+	if v.StatusMessage != "Completed · Extracted to Show.S01E01 (source deleted)" || *v.LocalPath != filepath.Join(f.conf.DownloadDir, "Show.S01E01") || v.IncompletePath != nil {
+		t.Fatal(v)
+	}
+	if got := f.downloads(); got != "Show.S01E01 Show.S01E01/a.txt Show.S01E01/b.txt" {
+		t.Fatal(got)
+	}
+	if left, _ := os.ReadDir(f.conf.IncompleteDir); len(left) != 0 {
+		t.Fatal(left)
+	}
+	events, calls := f.fake.take()
+	if !strings.Contains(events, `"status":"extracting"`) || !strings.Contains(events, "Extracting Show.S01E01.tar…") || !strings.HasSuffix(calls, "completed Bot") {
+		t.Fatal(events, calls)
+	}
+	// Without deletion the archive is published too.
+	f.settings(map[string]any{"deleteArchiveAfterExtract": false})
+	id = f.add(2).ID
+	b.send("one.tar", tarball(t, "one.txt"))
+	if v = f.reach(id, "completed"); v.StatusMessage != "Completed · Extracted to one.txt" || filepath.Base(*v.LocalPath) != "one.tar" {
+		t.Fatal(v)
+	}
+	// A broken or dangerous archive still completes, with an alert.
+	for name, data := range map[string][]byte{"broken.tar": []byte("nope"), "evil.tar": tarball(t, "../evil.txt")} {
+		id = f.add(3).ID
+		b.send(name, data)
+		v = f.reach(id, "completed")
+		if !strings.HasPrefix(v.StatusMessage, "Completed (extraction failed: ") || content(t, *v.LocalPath) != string(data) || filepath.Dir(*v.LocalPath) != f.conf.DownloadDir {
+			t.Fatal(v)
+		}
+		list, err := f.alerts.List()
+		check(t, err)
+		if list[0].Key != "extract:"+id || list[0].Title != "Archive extraction failed" || !strings.HasPrefix(list[0].Message, name+": ") {
+			t.Fatal(list)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(f.conf.DownloadDir), "evil.txt")); err == nil {
+		t.Fatal("escaped")
+	}
+	// Other files are published directly.
+	id = f.add(4).ID
+	b.send("movie.mkv", []byte("film"))
+	if v = f.reach(id, "completed"); v.StatusMessage != "Completed" {
+		t.Fatal(v)
+	}
+}
+
+// slowTar replaces tar until the returned function is called.
+func slowTar(t *testing.T) (release func()) {
+	real, err := exec.LookPath("tar")
+	check(t, err)
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "gate")
+	script := fmt.Sprintf("#!/bin/sh\nwhile [ ! -e %s ]; do sleep 0.01; done\nexec %s \"$@\"\n", gate, real)
+	check(t, os.WriteFile(filepath.Join(dir, "tar"), []byte(script), 0755))
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return func() { check(t, os.WriteFile(gate, nil, 0644)) }
+}
+
+func TestExtractionIsSerialAndCancellable(t *testing.T) {
+	f, b := ready(t)
+	release := slowTar(t)
+	f.settings(map[string]any{"autoExtract": true})
+	var ids []string
+	for i := range 3 {
+		id := f.add(i + 1).ID
+		b.send(fmt.Sprintf("%d.tar", i), tarball(t, fmt.Sprintf("%d.txt", i)))
+		f.reach(id, "extracting")
+		ids = append(ids, id)
+	}
+	f.until("first extraction", func() bool { return strings.HasPrefix(f.get(ids[0]).StatusMessage, "Extracting") })
+	time.Sleep(50 * time.Millisecond)
+	if v := f.get(ids[1]); v.StatusMessage != "Queued for extraction…" {
+		t.Fatal(v)
+	}
+	// Removing a running extraction keeps the archive.
+	check(t, f.Remove(ids[0]))
+	f.until("rescued archive", func() bool { return f.downloads() == "0.tar" })
+	f.until("second extraction", func() bool { return strings.HasPrefix(f.get(ids[1]).StatusMessage, "Extracting") })
+	release()
+	f.reach(ids[1], "completed")
+	f.reach(ids[2], "completed")
+	if got := f.downloads(); got != "0.tar 1.tar 1.txt 2.tar 2.txt" {
+		t.Fatal(got)
+	}
+}
+
+func TestInterruptedExtraction(t *testing.T) {
+	f, b := ready(t)
+	slowTar(t)
+	f.settings(map[string]any{"autoExtract": true})
+	id := f.add(1).ID
+	data := tarball(t, "x")
+	b.send("x.tar", data)
+	f.until("extraction", func() bool { return strings.HasPrefix(f.get(id).StatusMessage, "Extracting") })
+	// A crash also leaves a staging directory.
+	stale := filepath.Join(f.conf.IncompleteDir, ".extract-0f8fad5b-d9cb-469f-a165-70867728950e")
+	check(t, os.MkdirAll(filepath.Join(stale, "out"), 0755))
+	f.restart()
+	f.until("recovery", func() bool {
+		_, err := os.Stat(stale)
+		return f.get(id).IncompletePath == nil && errors.Is(err, os.ErrNotExist)
+	})
+	v := f.get(id)
+	if v.Status != "completed" || v.StatusMessage != "Completed (extraction interrupted on restart)" || v.CompletedAt == nil || content(t, *v.LocalPath) != string(data) {
+		t.Fatal(v)
+	}
+	if left, _ := os.ReadDir(f.conf.IncompleteDir); len(left) != 0 || f.downloads() != "x.tar" {
+		t.Fatal(left, f.downloads())
+	}
+}
+
+func TestRarSetCoordination(t *testing.T) {
+	if _, err := exec.LookPath("unrar"); err != nil {
+		t.Skip("unrar is not installed")
+	}
+	read := func(name string) []byte { return []byte(content(t, "../extractor/testdata", name)) }
+	for name, volumes := range map[string][]string{
+		"new names": {"Set.part1.rar", "Set.part3.rar", "Set.part2.rar"},
+		"old names": {"old.rar", "old.r00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, b := ready(t)
+			f.settings(map[string]any{"autoExtract": true, "deleteArchiveAfterExtract": true})
+			var ids []string
+			for i, volume := range volumes {
+				v, err := f.Enqueue(Request{NetworkID: f.net, Bot: "Bot", PackNumber: i + 1, Filename: volume})
+				check(t, err)
+				ids = append(ids, v.ID)
+			}
+			for i, volume := range volumes {
+				f.reach(ids[i], "requesting")
+				b.send(volume, read(volume))
+				v := f.reach(ids[i], "completed")
+				last := i == len(volumes)-1
+				if extracted := strings.Contains(v.StatusMessage, "Extracted to"); extracted != last {
+					t.Fatal(volume, v.StatusMessage)
+				}
+			}
+			if got := f.downloads(); strings.Contains(got, ".r") || !strings.Contains(got, "numbers.txt") {
+				t.Fatal(got)
+			}
+		})
+	}
+	// Volumes requested one by one: each attempt waits for the rest quietly.
+	f, b := ready(t)
+	f.settings(map[string]any{"autoExtract": true})
+	for i, want := range []string{"Completed · Waiting for the other RAR volumes", "Completed · Waiting for the other RAR volumes", "Completed · Extracted to Set"} {
+		id := f.add(i + 1).ID
+		volume := fmt.Sprintf("Set.part%d.rar", i+1)
+		b.send(volume, read(volume))
+		if v := f.reach(id, "completed"); v.StatusMessage != want {
+			t.Fatal(volume, v.StatusMessage)
+		}
+	}
+	if list, _ := f.alerts.List(); len(list) != 0 {
+		t.Fatal(list)
+	}
+	f.until("earlier volumes", func() bool { return f.Transfers()[0].StatusMessage == "Completed · Extracted to Set" })
+}

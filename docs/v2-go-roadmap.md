@@ -42,8 +42,14 @@ Dockerfile.
   socket reader. Disconnect cancels the dial or retry and joins both before
   state is cleared. Flood bans and four disconnects in two minutes pause
   retries until a manual connect.
-- `internal/queue` holds transfers and DCC offers and persists the queue. M4
-  adds the engine that requests packs and receives files.
+- `internal/queue` requests packs, matches DCC offers, retries, and runs
+  extractions one at a time. It persists transfers and offers. Its lock is never
+  held while connecting, because connection workers call into the queue.
+- `internal/dcc` receives files over active TCP, TLS SSEND and passive TCP, and
+  resumes partial files.
+- `internal/extractor` runs `tar`, `unzip`, `7z` and `unrar` on finished
+  archives. `internal/fsutil` moves results into place without overwriting, also
+  between mounts.
 - `internal/httpapi` serves the client through `net/http`, authenticates API
   and WebSocket requests and broadcasts events. Handlers depend only on the
   `IrcService` and `QueueService` interfaces, so M3 and M4 do not change them.
@@ -92,12 +98,9 @@ of 50 store about 20,000 announcements per second on the same machine, against
    state, reconnect and flood protection, session restore, batched pack
    indexing, live bot filtering and departure pruning. DCC SEND, SSEND and
    ACCEPT are forwarded to an optional M4 hook.
-4. **DCC and XDCC (M4).** Implement the queue manager, persistence, limits,
-   retries, passive DCC, DCC RESUME and safe archive extraction. For plain TCP
-   on Linux, test the `os.File.ReadFrom(*net.TCPConn)` fast path and verify
-   actual `splice(2)` use with syscall tracing. Preserve ACKs, size bounds,
-   throttling and cancellation. Use buffered transfers for TLS SSEND and
-   where a fast path is unavailable.
+4. **DCC and XDCC (M4), done.** Request engine, active, TLS and passive DCC,
+   DCC RESUME, `splice(2)` receive path, and archive extraction. See
+   [M4 scope](#m4-scope).
 5. **Cutover (M5).** Compare both servers against shared API, WebSocket, IRC,
    and DCC fixtures. Benchmark CPU, memory, throughput and latency under
    identical workloads. Document how to move an existing `/config`, test amd64
@@ -134,15 +137,83 @@ defaults. Networks without a saved entry connect when `autoConnect` is set or
 a transfer is queued. Registration joins the union of autojoin, restored and
 queued channels. Factory reset removes the snapshot.
 
-Queued transfers stay queued until M4 implements requests, downloads and
-extraction.
-
 Differences from v1:
 
 - Archive passwords live in `extract-passwords.txt` as UTF-8, one verbatim password per line.
   The editor preserves blank lines and duplicates. Extraction skips blank lines
   and tries each distinct password once, in file order.
 - Validation errors are short messages instead of Zod issue lists.
+
+## M4 scope
+
+### Downloads
+
+- Limits, timeouts, the 6 second retry delay, bot notices and the SSEND to SEND
+  fallback follow v1. Adding, resuming or retrying a pack connects its network
+  and joins its channel. An explicit disconnect is respected until then.
+- Pausing or shutting down closes the socket at once and keeps the partial file.
+- ACKs are 4 bytes, or 8 for files over 4 GiB. Intermediate ACKs have their own
+  goroutine, so a bot that never reads them cannot stall a download. The final
+  ACK follows the last write.
+- Passive DCC with SSL is rejected, as in v1.
+
+### Zero-copy receive
+
+Plain TCP downloads without a speed limit use `io.Copy` from a `LimitedReader`
+over the bare `*net.TCPConn`, 8 MiB at a time with a 200 ms read deadline. Go
+turns this into `splice(2)` from the socket to a pipe to the file. Two details
+matter. The file must not be opened with `O_APPEND`, because Go then silently
+copies through user space, so resumed downloads seek instead. The connection must
+not be wrapped. TLS and speed-limited downloads use a buffer of up to 2 MiB. If a
+file system rejects spliced data, the retry and later downloads use it too.
+
+`TestSpliceIsUsed` guards this with the `rchar` counter of `/proc/self/io`: about
+150 bytes of a 64 MiB download pass through user space, against all of them with
+the buffer. `strace` shows matching pairs of `splice` calls.
+
+Receiving 1 GiB from a separate process over loopback on a Ryzen 9 7940HS:
+
+| Destination | Mode | Throughput | CPU time |
+| --- | --- | --- | --- |
+| ext4 | splice | 2,400 MB/s | 0.46 s |
+| ext4 | buffered | 2,250 MB/s | 0.49 s |
+| tmpfs | splice | 3,540 MB/s | 0.31 s |
+| tmpfs | buffered | 1,670 MB/s | 0.65 s |
+
+On a disk file system most of the time goes to the page cache, which splice does
+not avoid, so the saving there is small. At 1 Gbit/s either mode needs about 5% of
+one core, without the cost of a real network card. Reproduce with `go test -run XXX -bench . ./internal/dcc`.
+
+### Extraction
+
+- Archives stay in the incomplete directory until extraction finishes. Output is
+  staged there too and then moved, so the download folder never shows partial
+  results. RAR volumes are the exception, because they have to be collected.
+- Passwords come from `extract-passwords.txt` verbatim, after an attempt without
+  one.
+- Archives with absolute paths or `..` are refused before extraction. Links that
+  resolve outside of the output are deleted, as are devices and pipes.
+- An interrupted extraction is not repeated. The next start moves the archive to
+  the download folder and deletes the unfinished output.
+
+Differences from v1:
+
+- The last volume of a RAR set to finish starts the extraction. v1 tried the first
+  volume at once. While volumes are missing, transfers complete without an alert.
+- A RAR with readable file names but encrypted contents now tries the saved
+  passwords. v1 reported a generic failure.
+- Zip archives with AES encryption, or with only some files encrypted, work.
+- Removing a transfer during extraction moves its archive to the download folder
+  instead of leaving it in the incomplete directory.
+
+As in v1, the server treats `prompt` like `requested_only`: offers for requested
+packs start without asking, although the settings page says otherwise.
+
+### Image
+
+`Dockerfile.go` adds `tar`, `unzip`, `7z`, `xz`, `bzip2`, `gzip`, `zstd` and
+`unrar`. The amd64 image grows from 34.1 MB to 48.0 MB, or from 9.6 MB to 13.9 MB
+compressed. The v1 image is 360 MB, or 68 MB compressed.
 
 ## Running the Go backend
 
@@ -173,4 +244,18 @@ docker run --rm -v "$PWD:/src" -w /src/packages/server-go golang:1-bookworm \
   sh -ec 'go vet ./... && go test -race ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/webircchat ./cmd/webircchat'
 npm ci
 npm run build && npm test
+```
+
+Extractor tests skip formats whose tool is missing, and the Go image has only
+`tar`. To cover all formats, run the compiled tests in the runtime image:
+
+```sh
+docker build -f Dockerfile.go -t webircchat:go-v2 .
+docker run --rm -v "$PWD:/src:ro" -v webircchat-tests:/out -w /src/packages/server-go -e CGO_ENABLED=0 \
+  golang:1-bookworm go test -c -o /out/ ./internal/extractor ./internal/queue
+for p in extractor queue; do
+  docker run --rm --entrypoint "/out/$p.test" -v "$PWD:/src:ro" -v webircchat-tests:/out \
+    -w "/src/packages/server-go/internal/$p" webircchat:go-v2
+done
+docker volume rm webircchat-tests
 ```

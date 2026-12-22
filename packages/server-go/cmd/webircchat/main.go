@@ -16,6 +16,7 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/dcc"
 	"webircchat/internal/httpapi"
 	"webircchat/internal/irc"
 	"webircchat/internal/queue"
@@ -59,13 +60,14 @@ func run() error {
 			slog.Error("Cannot save pending messages", "error", err)
 		}
 	}()
-	downloads, err := queue.New(d, files, chat, alertManager, hub.Push)
+	downloads, err := queue.New(d, files, chat, alertManager, hub.Push, dcc.New(c.DownloadDir, c.IncompleteDir))
 	if err != nil {
 		return err
 	}
 	defer downloads.Close()
 	chat.Request = downloads.Request
-	if err := chat.Start(files, irc.Hooks{Transfers: downloads.Transfers, Tick: downloads.Tick}); err != nil {
+	hooks := irc.Hooks{Transfers: downloads.Transfers, Tick: downloads.Tick, DCC: downloads.HandleDCC, Notice: downloads.HandleNotice}
+	if err := chat.Start(files, hooks); err != nil {
 		return err
 	}
 	api := httpapi.New(httpapi.Options{Config: c, DB: d, Files: files, Hub: hub, Alerts: alertManager, IRC: chat, Queue: downloads})

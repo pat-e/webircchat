@@ -1,0 +1,550 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"webircchat/internal/alerts"
+	"webircchat/internal/dcc"
+	"webircchat/internal/extractor"
+	"webircchat/internal/fsutil"
+	"webircchat/internal/models"
+)
+
+// live is the state of a transfer that does not survive a restart.
+type live struct {
+	offer   *dcc.Offer         // accepted, waiting for a free slot
+	receive context.CancelFunc // set until the download has fully stopped
+	extract context.CancelFunc
+	retryAt time.Time
+	ssl     bool // the user asked for SSEND
+	plain   bool // SSEND did not work, so use SEND
+}
+
+func (q *Queue) state(id string) *live {
+	l := q.live[id]
+	if l == nil {
+		l = &live{}
+		q.live[id] = l
+	}
+	return l
+}
+
+func busy(t models.Transfer) bool {
+	return t.Status == "requesting" || t.Status == "waiting_bot" || t.Status == "downloading"
+}
+
+func from(t models.Transfer, networkID, bot string) bool {
+	return t.NetworkID == networkID && strings.EqualFold(t.Bot, bot)
+}
+
+func (q *Queue) usesSSL(id string) bool {
+	l := q.state(id)
+	return !l.plain && (l.ssl || q.db.Settings().PreferSSLDcc)
+}
+
+// set updates a transfer from engine code, which has no caller to report to.
+func (q *Queue) set(i int, change func(*models.Transfer)) {
+	if err := q.update(i, change); err != nil {
+		slog.Error("Cannot save transfer", "id", q.items[i].ID, "error", err)
+	}
+}
+
+func (q *Queue) run() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-q.ctx.Done():
+			return
+		case <-ticker.C:
+			q.Tick()
+		}
+	}
+}
+
+// Tick expires offers and requests, and starts whatever the limits allow.
+func (q *Queue) Tick() {
+	q.mu.Lock()
+	defer q.unlock()
+	q.tick()
+}
+
+func (q *Queue) tick() {
+	if q.ctx.Err() != nil {
+		return
+	}
+	s := q.db.Settings()
+	q.reject(func(o models.PendingDccOffer) bool { return o.ExpiresAt <= now() })
+	active := 0
+	bots := map[string]int{}
+	bot := func(t models.Transfer) string { return t.NetworkID + " " + strings.ToLower(t.Bot) }
+	for i, t := range q.items {
+		if (t.Status == "requesting" || t.Status == "waiting_bot") && q.state(t.ID).receive == nil &&
+			now()-t.UpdatedAt > int64(s.RequestTimeoutSec)*1000 {
+			if t.Status == "requesting" && q.usesSSL(t.ID) {
+				q.state(t.ID).plain = true // The bot may ignore unknown commands.
+			}
+			q.fail(i, "Request timed out", true)
+		}
+		if t = q.items[i]; busy(t) {
+			active++
+			bots[bot(t)]++
+		}
+	}
+	for i := range q.items {
+		if active >= s.MaxConcurrentDownloads {
+			return
+		}
+		t := q.items[i]
+		if t.Status != "queued" || bots[bot(t)] >= s.MaxPerBot {
+			continue
+		}
+		l := q.state(t.ID)
+		if l.receive != nil || time.Now().Before(l.retryAt) || !q.irc.Ready(t.NetworkID, t.Channel) {
+			continue
+		}
+		l.retryAt = time.Time{}
+		if l.offer == nil && t.PackNumber == 0 {
+			q.fail(i, "Offer expired", false)
+			continue
+		}
+		q.set(i, func(t *models.Transfer) {
+			t.Status, t.StatusMessage, t.Error, t.QueuePosition = "requesting", "Requesting", nil, nil
+		})
+		if l.offer != nil {
+			q.start(i, *l.offer)
+		} else {
+			q.request(i)
+		}
+		if busy(q.items[i]) {
+			active++
+			bots[bot(t)]++
+		}
+	}
+}
+
+func (q *Queue) request(i int) {
+	t := q.items[i]
+	verb := "send"
+	if q.usesSSL(t.ID) {
+		verb = "ssend"
+	}
+	if err := q.irc.Say(t.NetworkID, t.Bot, fmt.Sprintf("xdcc %s #%d", verb, t.PackNumber)); err != nil {
+		q.fail(i, err.Error(), true)
+	}
+}
+
+// fail queues the transfer again while retries are left, or else gives up and
+// raises an alert.
+func (q *Queue) fail(i int, reason string, retry bool) {
+	t := q.items[i]
+	again := retry && t.PackNumber > 0 && t.Retries < q.db.Settings().RetryCount
+	message := reason
+	l := q.state(t.ID)
+	l.retryAt = time.Time{}
+	if again && q.retryDelay > 0 {
+		l.retryAt = time.Now().Add(q.retryDelay)
+		message = fmt.Sprintf("%s — retrying in %ds", reason, int((q.retryDelay+time.Second-1)/time.Second))
+	}
+	if !again {
+		name := t.Filename
+		if name == "" {
+			name = t.Bot
+			if t.PackNumber > 0 {
+				name = fmt.Sprintf("%s #%d", t.Bot, t.PackNumber)
+			}
+		}
+		q.raise(t, "xdcc:"+t.ID, "Download failed", name+": "+reason)
+	}
+	q.set(i, func(t *models.Transfer) {
+		t.Status = "failed"
+		if again {
+			t.Status = "queued"
+			t.Retries++
+		}
+		t.Error, t.StatusMessage = &reason, message
+		t.SpeedBps, t.ETASeconds = 0, nil
+	})
+}
+
+func (q *Queue) raise(t models.Transfer, key, title, message string) {
+	n, err := q.db.Network(t.NetworkID)
+	if err != nil {
+		slog.Error("Cannot load network", "error", err)
+	}
+	q.alerts.Raise(alerts.Details{Key: key, Category: "download", NetworkID: t.NetworkID, NetworkName: n.Name,
+		Target: t.Bot, Title: title, Message: message}, 0)
+}
+
+var (
+	noPack      = regexp.MustCompile(`(?i)invalid pack|no such pack|pack .*not found`)
+	noSSL       = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported|try.*xdcc send|usage.*xdcc`)
+	noCommand   = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported`)
+	botQueue    = regexp.MustCompile(`(?i)queue|slots? full|already requested|sending you`)
+	botPosition = regexp.MustCompile(`(?i)position\D{0,15}(\d+)`)
+)
+
+// HandleNotice reads a bot's private answer to a request.
+func (q *Queue) HandleNotice(networkID, bot, text string) {
+	q.mu.Lock()
+	defer q.unlock()
+	if q.ctx.Err() != nil {
+		return
+	}
+	i := slices.IndexFunc(q.items, func(t models.Transfer) bool {
+		return (t.Status == "requesting" || t.Status == "waiting_bot") && from(t, networkID, bot) && q.state(t.ID).receive == nil
+	})
+	if i < 0 {
+		return
+	}
+	id, requesting := q.items[i].ID, q.items[i].Status == "requesting"
+	switch {
+	case noPack.MatchString(text):
+		q.fail(i, text, false)
+	case requesting && q.usesSSL(id) && noSSL.MatchString(text):
+		q.state(id).plain = true
+		q.set(i, func(t *models.Transfer) {
+			t.StatusMessage = "Bot does not support SSEND — falling back to plain DCC"
+		})
+		q.request(i)
+	case requesting && noCommand.MatchString(text):
+		q.fail(i, text, false)
+	case botQueue.MatchString(text):
+		var position *int
+		if m := botPosition.FindStringSubmatch(text); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+				position = &n
+			}
+		}
+		q.set(i, func(t *models.Transfer) { t.Status, t.QueuePosition, t.StatusMessage = "waiting_bot", position, text })
+	}
+}
+
+// HandleDCC matches an incoming DCC offer to a requested transfer. Any other
+// offer waits for the user, unless the policy accepts everything.
+func (q *Queue) HandleDCC(networkID, bot, text string) {
+	o, accept, err := dcc.ParseDcc(networkID, bot, text)
+	if err != nil {
+		slog.Warn("Ignoring DCC message", "network", networkID, "bot", bot, "error", err)
+		return
+	}
+	if accept {
+		q.dcc.Accept(o)
+		return
+	}
+	q.mu.Lock()
+	defer q.unlock()
+	if q.ctx.Err() != nil {
+		return
+	}
+	match := -1
+	for i, t := range q.items {
+		if !from(t, networkID, bot) || q.state(t.ID).receive != nil || q.state(t.ID).offer != nil {
+			continue
+		}
+		if busy(t) {
+			match = i
+			break
+		}
+		if t.Status == "queued" && match < 0 {
+			match = i
+		}
+	}
+	if match >= 0 {
+		if busy(q.items[match]) {
+			q.start(match, o)
+			return
+		}
+		l := q.state(q.items[match].ID)
+		l.offer, l.retryAt = &o, time.Time{}
+		q.tick()
+		return
+	}
+	s := q.db.Settings()
+	if s.AutoAcceptPolicy == "all" {
+		if _, err = q.addOffered(o); err != nil {
+			slog.Error("Cannot queue DCC offer", "error", err)
+		}
+		q.tick()
+		return
+	}
+	o.ID = uuid.NewString()
+	o.ExpiresAt = now() + int64(s.RequestTimeoutSec)*1000
+	q.addOffer(o)
+}
+
+// start receives a file in the background.
+func (q *Queue) start(i int, o dcc.Offer) {
+	t := q.items[i]
+	l := q.state(t.ID)
+	ctx, cancel := context.WithCancel(q.ctx)
+	l.offer, l.receive = nil, cancel
+	q.irc.OnTransferStarted(t.NetworkID, t.Bot)
+	settings := q.db.Settings()
+	q.wg.Go(func() {
+		defer cancel()
+		q.receive(ctx, t, l, o, settings)
+	})
+}
+
+func (q *Queue) receive(ctx context.Context, t models.Transfer, l *live, o dcc.Offer, settings models.Settings) {
+	// Volumes of a RAR set have to end up in one folder before extraction. Other
+	// archives stay hidden from download folder watchers until then.
+	keep := settings.AutoExtract && extractor.Supported(o.Filename) && !q.multiVolume(o.Filename)
+	result, err := q.dcc.Receive(ctx, dcc.Request{
+		Offer: o, Settings: settings, Keep: keep,
+		Send: func(line string) error { return q.irc.CTCP(t.NetworkID, t.Bot, line) },
+		Progress: func(change func(*models.Transfer)) {
+			q.mu.Lock()
+			defer q.unlock()
+			// Pause and cancel hold the lock too, so late progress cannot undo them.
+			if i, err := q.index(t.ID); err == nil && ctx.Err() == nil {
+				q.set(i, func(t *models.Transfer) {
+					change(t)
+					t.QueuePosition = nil
+				})
+			}
+		},
+	})
+	archive := ""
+	if keep {
+		archive = result.Path
+	} else if set, _ := extractor.RarSet(result.Path); err == nil && set != "" {
+		archive, _, _ = extractor.Volumes(q.dcc.DownloadDir, set)
+	}
+
+	q.mu.Lock()
+	defer q.unlock()
+	l.receive = nil
+	i, missing := q.index(t.ID)
+	if missing != nil {
+		return
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			q.fail(i, err.Error(), true)
+		}
+		q.tick()
+		return
+	}
+	done := func(t *models.Transfer) {
+		t.LocalPath, t.IncompletePath = &result.Path, nil
+		t.ReceivedBytes, t.TotalBytes = result.Bytes, &result.Bytes
+		t.SpeedBps, t.ETASeconds, t.QueuePosition, t.Error = 0, nil, nil, nil
+	}
+	// Settings may have changed while the file arrived. A kept archive still
+	// goes through the extraction step, which moves it if extraction is off.
+	if archive != "" && (keep || q.db.Settings().AutoExtract && !q.awaitsVolumes(t.ID, archive)) {
+		q.set(i, func(t *models.Transfer) {
+			done(t)
+			if keep {
+				t.IncompletePath = &result.Path
+			}
+			t.Status, t.StatusMessage = "extracting", "Queued for extraction…"
+		})
+		q.extract(i, archive, keep)
+	} else {
+		q.complete(i, "Completed", done)
+	}
+	q.tick()
+}
+
+// complete finishes a transfer and closes the bot's chat after its last one.
+func (q *Queue) complete(i int, message string, change func(*models.Transfer)) {
+	q.set(i, func(t *models.Transfer) {
+		change(t)
+		at, eta := now(), 0.0
+		t.Status, t.StatusMessage, t.CompletedAt = "completed", message, &at
+		t.SpeedBps, t.ETASeconds = 0, &eta
+	})
+	t := q.items[i]
+	if err := q.alerts.ResolveByKey("xdcc:"+t.ID, "Completed"); err != nil {
+		slog.Error("Cannot resolve alert", "error", err)
+	}
+	if !slices.ContainsFunc(q.items, func(o models.Transfer) bool {
+		return o.ID != t.ID && from(o, t.NetworkID, t.Bot) && (pending(o) || o.Status == "extracting")
+	}) {
+		q.irc.OnTransferCompleted(t.NetworkID, t.Bot)
+	}
+}
+
+// multiVolume reports whether the file belongs to a RAR set with more volumes.
+// "x.rar" can also be a whole archive, so look for its other volumes.
+func (q *Queue) multiVolume(name string) bool {
+	set, first := extractor.RarSet(name)
+	if set == "" {
+		return false
+	}
+	if !first || strings.HasSuffix(set, ".part") {
+		return true
+	}
+	if _, all, _ := extractor.Volumes(q.dcc.DownloadDir, set); slices.ContainsFunc(all, func(path string) bool {
+		_, first := extractor.RarSet(path)
+		return !first
+	}) {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.items, func(t models.Transfer) bool {
+		s, first := extractor.RarSet(t.Filename)
+		return s == set && !first && pending(t)
+	})
+}
+
+// awaitsVolumes reports whether another download will add to the RAR set. The
+// last one to finish starts the extraction.
+func (q *Queue) awaitsVolumes(id, archive string) bool {
+	set, _ := extractor.RarSet(archive)
+	return slices.ContainsFunc(q.items, func(t models.Transfer) bool {
+		s, _ := extractor.RarSet(t.Filename)
+		return t.ID != id && s == set && pending(t)
+	})
+}
+
+// extract unpacks an archive in the background, one at a time in order. kept
+// means that the archive is still in the incomplete directory.
+func (q *Queue) extract(i int, archive string, kept bool) {
+	t := q.items[i]
+	l := q.state(t.ID)
+	ctx, cancel := context.WithCancel(q.ctx)
+	l.extract = cancel
+	previous, finished := q.extracted, make(chan struct{})
+	q.extracted = finished
+	q.wg.Go(func() {
+		defer close(finished)
+		defer cancel()
+		<-previous
+		q.unpack(ctx, t, archive, kept)
+	})
+}
+
+func (q *Queue) unpack(ctx context.Context, t models.Transfer, archive string, kept bool) {
+	settings := q.db.Settings()
+	var result extractor.Result
+	err := ctx.Err()
+	if err == nil && settings.AutoExtract {
+		var passwords []string
+		if passwords, err = q.files.ExtractPasswords(); err != nil {
+			slog.Warn("Cannot read extract-passwords.txt", "error", err)
+		}
+		result, err = extractor.Extract(ctx, archive, q.dcc.DownloadDir, extractor.Options{
+			StagingDir: q.dcc.IncompleteDir, Passwords: passwords, DeleteSource: settings.DeleteArchiveAfterExtract,
+			Progress: func(message string) {
+				q.mu.Lock()
+				defer q.unlock()
+				if i, err := q.index(t.ID); err == nil && ctx.Err() == nil {
+					q.set(i, func(t *models.Transfer) { t.StatusMessage = message })
+				}
+			},
+		})
+	}
+	if q.ctx.Err() != nil && result.Path == "" {
+		return // Restoring the queue moves the archive on the next start.
+	}
+	path := *t.LocalPath
+	if result.SourceDeleted {
+		path = result.Path
+	} else if kept {
+		// This also saves the archive of a transfer that was just removed.
+		moved, moveErr := dcc.FinishFile(q.ctx, archive, q.dcc.DownloadDir, filepath.Base(archive))
+		if moveErr != nil {
+			slog.Error("Cannot move archive to downloads", "error", moveErr)
+		} else {
+			path = moved
+		}
+	}
+
+	q.mu.Lock()
+	defer q.unlock()
+	q.state(t.ID).extract = nil
+	i, missing := q.index(t.ID)
+	if missing != nil {
+		delete(q.live, t.ID)
+		return
+	}
+	message := "Completed"
+	switch {
+	case result.Path != "":
+		message += " · Extracted to " + filepath.Base(result.Path)
+		if result.SourceDeleted {
+			message += " (source deleted)"
+		}
+	case errors.Is(err, extractor.ErrMissingVolume):
+		message += " · Waiting for the other RAR volumes"
+	case err != nil && ctx.Err() == nil:
+		message = fmt.Sprintf("Completed (extraction failed: %s)", err)
+		q.raise(t, "extract:"+t.ID, "Archive extraction failed", filepath.Base(archive)+": "+err.Error())
+	}
+	q.complete(i, message, func(t *models.Transfer) {
+		t.LocalPath = &path
+		if !kept || path != archive {
+			t.IncompletePath = nil
+		}
+	})
+	if set, _ := extractor.RarSet(archive); result.Path != "" && set != "" {
+		q.volumesExtracted(t.ID, set, message, result)
+	}
+}
+
+// volumesExtracted updates the transfers of the other volumes, which finished
+// earlier and may point to files that are gone.
+func (q *Queue) volumesExtracted(id, set, message string, result extractor.Result) {
+	for i, t := range q.items {
+		if s, _ := extractor.RarSet(t.Filename); t.ID == id || s != set || t.Status != "completed" {
+			continue
+		}
+		q.set(i, func(t *models.Transfer) {
+			t.StatusMessage = message
+			if result.SourceDeleted {
+				t.LocalPath = &result.Path
+			}
+		})
+	}
+}
+
+// recoverFiles cleans up after a crash or restart during extraction: it deletes
+// unfinished output and moves archives that were waiting to be extracted.
+func (q *Queue) recoverFiles() {
+	for _, dir := range extractor.Leftovers(q.dcc.IncompleteDir) {
+		q.wg.Go(func() {
+			if err := fsutil.RemoveAll(dir); err != nil {
+				slog.Warn("Cannot remove unfinished extraction", "error", err)
+			}
+		})
+	}
+	for _, t := range q.items {
+		if t.Status != "completed" || t.IncompletePath == nil {
+			continue
+		}
+		q.wg.Go(func() {
+			path, err := dcc.FinishFile(q.ctx, *t.IncompletePath, q.dcc.DownloadDir, filepath.Base(*t.IncompletePath))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("Cannot move archive to downloads", "error", err)
+				return
+			}
+			q.mu.Lock()
+			defer q.unlock()
+			if i, missing := q.index(t.ID); missing == nil {
+				q.set(i, func(t *models.Transfer) {
+					t.IncompletePath = nil
+					if err == nil {
+						t.LocalPath = &path
+					}
+				})
+			}
+		})
+	}
+}
