@@ -24,16 +24,16 @@ func TestExtractPasswords(t *testing.T) {
 	s := store(t, dir)
 	got, err := s.ReadExtractPasswords()
 	check(t, err)
-	if got != (PasswordFile{Path: filepath.Join(dir, "extract-passwords.yml")}) {
+	if got != (PasswordFile{Path: filepath.Join(dir, "extract-passwords.txt")}) {
 		t.Fatal(got)
 	}
 	if _, err = os.Stat(got.Path); err != nil {
 		t.Fatal("not seeded")
 	}
-	want := []string{"#change_me", "  spaced  ", "yes", "007", "null", `a: "b"`, "- x", "ünï", `back\slash`, "'", "1.10"}
+	want := []string{"#comment-like-pass", "this\\is/the$secret#pass`word in_the%file ", "pässwörd🔐", "@", "spaced", "  spaced  ", "yes", "007", "null", `a: "b"`, "- x", "ünï", `back\slash`, "'", "1.10"}
 	got, err = s.SaveExtractPasswords(strings.Join(want, "\r\n") + "\n\n  \nyes\r007")
 	check(t, err)
-	if got.Content != strings.Join(want, "\n")+"\n" || got.Count != len(want) {
+	if got.Content != strings.Join(want, "\n")+"\n\n  \nyes\n007\n" || got.Count != len(want) {
 		t.Fatalf("%q", got)
 	}
 	again, err := s.ReadExtractPasswords()
@@ -41,24 +41,13 @@ func TestExtractPasswords(t *testing.T) {
 	if again != got {
 		t.Fatalf("%q", again)
 	}
-	// Reopening keeps the file, and unquoted scalars stay literal.
-	write(t, dir, "extract-passwords.yml", "passwords:\n - 007\n - yes\n - 1.10\n - ~\n - \"#x\"\n - 2020-01-01\n -\n")
 	list, err := store(t, dir).ExtractPasswords()
 	check(t, err)
-	if !slices.Equal(list, []string{"007", "yes", "1.10", "~", "#x", "2020-01-01"}) {
+	if !slices.Equal(list, want) {
 		t.Fatalf("%q", list)
 	}
-	for _, text := range []string{"", "passwords:", "passwords: []", "# comment"} {
-		write(t, dir, "extract-passwords.yml", text)
-		if got, err = s.ReadExtractPasswords(); err != nil || got.Count != 0 || got.Content != "" {
-			t.Fatal(text, got, err)
-		}
-	}
-	for _, text := range []string{"passwords: [", "passwords: text", "passwords:\n - a: b", "plain text"} {
-		write(t, dir, "extract-passwords.yml", text)
-		if _, err = s.ReadExtractPasswords(); err == nil {
-			t.Fatal(text)
-		}
+	if _, err = s.SaveExtractPasswords("\xff"); err == nil {
+		t.Fatal("accepted invalid UTF-8")
 	}
 	check(t, os.Remove(got.Path))
 	if got, err = s.ReadExtractPasswords(); err != nil || got.Count != 0 {
@@ -71,19 +60,19 @@ func TestExtractPasswords(t *testing.T) {
 	}
 }
 
-func TestImportTextPasswords(t *testing.T) {
+func TestPreserveTextPasswords(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "extract-passwords.txt", "#one\r\ntwo\n\ntwo\n")
 	got, err := store(t, dir).ReadExtractPasswords()
 	check(t, err)
-	if got.Content != "#one\ntwo\n" {
+	if got.Content != "#one\r\ntwo\n\ntwo\n" || got.Count != 2 {
 		t.Fatalf("%q", got)
 	}
 	if _, err = store(t, dir).SaveExtractPasswords(""); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = store(t, dir).ReadExtractPasswords(); err != nil || got.Count != 0 {
-		t.Fatal("imported twice", got, err)
+		t.Fatal("expected empty file", got, err)
 	}
 }
 

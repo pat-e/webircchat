@@ -30,8 +30,8 @@ func Open(dir, root string) (*Store, error) {
 			slog.Warn("Cannot seed YAML", "name", name, "error", err)
 		}
 	}
-	if err := s.seedExtractPasswords(); err != nil {
-		slog.Warn("Cannot seed YAML", "name", "extract-passwords.yml", "error", err)
+	if err := SeedExtractPasswords(dir); err != nil {
+		slog.Warn("Cannot seed archive passwords", "path", filepath.Join(dir, passwordsName), "error", err)
 	}
 	s.UI = loadPreferences(dir)
 	return s, nil

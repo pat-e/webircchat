@@ -238,7 +238,7 @@ func (s *Server) savePasswords(w http.ResponseWriter, r *http.Request) (any, err
 }
 
 // reset restores a fresh installation. It keeps downloads, presets.yml,
-// request-rules.yml and extract-passwords.yml.
+// request-rules.yml and extract-passwords.txt.
 func (s *Server) reset() error {
 	s.change.Lock()
 	defer s.change.Unlock()

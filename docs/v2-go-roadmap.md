@@ -14,7 +14,7 @@ Dockerfile.
   database works today and is a convenience, not a promise.
 - **Editable YAML stays.** `/config` keeps `presets.yml`, `presets_manual.yml`,
   `request-rules.yml`, `ui.yml`, `downloads-queue.yml` and
-  `extract-passwords.yml` as files people can edit.
+  `extract-passwords.txt` as files people can edit.
 - **Built for busy announce channels.** Pack search uses SQLite FTS5, and
   incoming messages and packs are written in batches.
 - **No custom IRC wire protocol.** M3 uses `github.com/ergochat/irc-go` (MIT)
@@ -134,11 +134,9 @@ What M2 does not do:
 
 Differences from v1:
 
-- Archive passwords live in `extract-passwords.yml` as a `passwords` list. The
-  API still exchanges plain text with one password per line, without blank or
-  duplicate lines. The first start imports an existing `extract-passwords.txt`
-  and leaves that file in place. The client's settings text still names the
-  `.txt` file until the client is updated.
+- Archive passwords live in `extract-passwords.txt` as UTF-8, one verbatim password per line.
+  The editor preserves blank lines and duplicates. Extraction skips blank lines
+  and tries each distinct password once, in file order.
 - Validation errors are short messages instead of Zod issue lists.
 
 ## Running the Go backend

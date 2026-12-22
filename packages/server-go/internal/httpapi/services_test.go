@@ -144,13 +144,13 @@ func TestPasswordRoutes(t *testing.T) {
 		Content, Path string
 		Count         int
 	}
-	path := filepath.Join(f.files.Dir, "extract-passwords.yml")
+	path := filepath.Join(f.files.Dir, "extract-passwords.txt")
 	if v := call[file](f, "GET", "/api/extract-passwords", ""); v != (file{Path: path}) {
 		t.Fatal(v)
 	}
-	want := file{Content: "#change_me\nexample.org\n", Path: path, Count: 2}
+	want := file{Content: "#change_me\n\nexample.org  \n#change_me\n", Path: path, Count: 2}
 	for _, method := range []string{"PUT", "PATCH"} {
-		if v := call[file](f, method, "/api/extract-passwords", `{"content":"#change_me\r\nexample.org"}`); v != want {
+		if v := call[file](f, method, "/api/extract-passwords", `{"content":"#change_me\r\n\nexample.org  \n#change_me"}`); v != want {
 			t.Fatal(v)
 		}
 	}
