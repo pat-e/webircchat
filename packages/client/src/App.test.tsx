@@ -367,11 +367,18 @@ it("avoids unread flicker on the active channel and excludes server-tracked anno
   });
   expect(document.title).toBe("webircchat");
 
+  const chatOptions = host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!;
+  await act(async () => chatOptions.click());
+  expect(host.querySelector('[role="menu"]')!.textContent).not.toContain("Mark as read");
+  act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+
   // Two real human messages alongside 204 bot announces show only (2), and toggling hideAnnounces off shows (206)
   act(() => {
     handleEvent({ type: "channel_update", data: { ...buf("#chat", { unread: 206, announceUnread: 204 }), networkId: "n1" } });
   });
   expect(document.title).toBe("(2) webircchat");
+  await act(async () => chatOptions.click());
+  expect(host.querySelector('[role="menu"]')!.textContent).toContain("Mark as read");
   act(() => setPrefs({ hideAnnounces: false }));
   expect(document.title).toBe("(206) webircchat");
 });

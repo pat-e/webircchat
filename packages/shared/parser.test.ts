@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { parseSmartPaste, parsePackAnnouncements } from "./src";
+import { isXdccAnnounce, parseSmartPaste, parsePackAnnouncements } from "./src";
 it("decodes IRC URLs and optional hashes", () => {
   expect(
     parseSmartPaste("irc://irc.test:7000/#one,two ircs://host/%23foo").urls,
@@ -41,4 +41,33 @@ it("indexes pack announcements", () => {
   expect(parsePackAnnouncements("!bot xdcc send #123", "Other")[0].bot).toBe(
     "bot",
   );
+});
+
+it.each([
+  "** BEAST **",
+  "** Welcome to the b0nez Yard **",
+  "** (¯`·._.·[ Brought to you by #THE.SOURCE® ]·._.·´¯) **",
+  "  \x0304,01** \x02BEAST\x02 **\x0f  ",
+  "\x02** Welcome to the \x0312b0nez Yard **\x0f",
+  "For a listing type /msg Bot xdcc list",
+  "To stop this listing type /msg Bot xdcc stop",
+  "To request details type /msg Bot xdcc info",
+  "Total transferred: 12 GB",
+  "Current bandwidth: 150 KB/s",
+  "Record bandwidth: 800 KB/s",
+  "/msg Bot xdcc queue",
+])("recognizes iroffer announce %s", (text) => {
+  expect(isXdccAnnounce({ type: "privmsg", text })).toBe(true);
+  expect(isXdccAnnounce({ type: "notice", text })).toBe(true);
+});
+
+it.each([
+  "**bold**",
+  "this is **important** text",
+  "hello **world**",
+  "Anyone around?",
+  "I'm looking for a listing of channels",
+  "Search results for current bandwidth: 0 matches",
+])("keeps non-announce %s visible", (text) => {
+  expect(isXdccAnnounce({ type: "privmsg", text })).toBe(false);
 });

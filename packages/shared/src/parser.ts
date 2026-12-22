@@ -78,15 +78,16 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   return reqs;
 }
 const ANNOUNCE_RE =
-  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info)|bandwidth usage|slots open)\b/i;
+  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b/i;
 export function isXdccAnnounce(m: {
   type: string;
   text: string;
   detectedPacks?: readonly unknown[];
 }) {
-  return (
-    (m.type === "privmsg" || m.type === "notice") &&
-    ((m.detectedPacks?.length ?? 0) > 0 ||
-      ANNOUNCE_RE.test(m.text.replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")))
-  );
+  if (m.type !== "privmsg" && m.type !== "notice") return false;
+  if (m.detectedPacks?.length) return true;
+  const clean = m.text
+    .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")
+    .trim();
+  return ANNOUNCE_RE.test(clean) || /^\*{2,}\s+\S[\s\S]*\s+\*{2,}$/.test(clean);
 }

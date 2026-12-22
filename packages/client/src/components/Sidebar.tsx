@@ -366,7 +366,7 @@ function BufferRow({
       networkId,
       target: b.target,
       joined: b.joined,
-      hasUnread: b.unread > 0 || b.mentions > 0,
+      hasUnread: unread > 0 || b.mentions > 0,
       muteEntry,
       keepUnread: !!keepUnread,
       selectedText,
@@ -618,7 +618,7 @@ function NetworkTree({
                     key={b.target}
                     networkId={n.id}
                     b={b}
-                    unread={0}
+                    unread={unreadOf(b)}
                     active={isActive(b.target)}
                     dim={isChannel(b.target) ? !b.joined : true}
                     isBot={botNicks.has(b.target.toLowerCase())}

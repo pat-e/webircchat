@@ -136,18 +136,16 @@ export class IrcManager {
     const incoming =
       !eq(fromNick, s.nick) && ["privmsg", "notice", "action"].includes(type);
     const isChannel = channel(target);
-    const isMention =
-      incoming &&
-      type !== "notice" &&
-      ((target !== STATUS && !isChannel) ||
-        text.toLowerCase().includes(s.nick.toLowerCase()));
     const detectedPacks =
       isChannel && incoming ? parsePackAnnouncements(text, fromNick) : [];
     const announce =
-      isChannel &&
+      isChannel && incoming && isXdccAnnounce({ type, text, detectedPacks });
+    const isMention =
       incoming &&
-      !isMention &&
-      isXdccAnnounce({ type, text, detectedPacks });
+      !announce &&
+      type !== "notice" &&
+      ((target !== STATUS && !isChannel) ||
+        text.toLowerCase().includes(s.nick.toLowerCase()));
     if (incoming && !(target === STATUS && type === "notice")) b.unread++;
     if (announce) b.announceUnread = (b.announceUnread ?? 0) + 1;
     if (isMention) b.mentions++;
