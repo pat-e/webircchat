@@ -418,8 +418,8 @@ export class XdccQueueManager {
   notice(id: string, bot: string, text: string) {
     const t = this.items.find(
       (t) =>
+        (t.status === "requesting" || t.status === "waiting_bot") &&
         same(t, id, bot) &&
-        ["requesting", "waiting_bot"].includes(t.status) &&
         !this.running.has(t.id),
     );
     if (!t) return;

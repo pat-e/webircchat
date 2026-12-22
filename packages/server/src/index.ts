@@ -30,6 +30,7 @@ export async function buildServer(
   seedExtractPasswords(opts.configDir);
   await app.register(websocket);
   const push: Push = (type, data) => {
+    if (!app.websocketServer.clients.size) return;
     const json = JSON.stringify({ type, data });
     for (const ws of app.websocketServer.clients)
       if (ws.readyState === 1) ws.send(json);

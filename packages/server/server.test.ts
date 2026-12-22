@@ -3,6 +3,7 @@ import { AlertManager } from "./src/alerts";
 import { parseWaitDurationSeconds, type Message, type ServerEvent } from "@webircchat/shared";
 import { it, expect, afterEach, vi } from "vitest";
 import { once } from "node:events";
+import { randomBytes } from "node:crypto";
 import { parse, stringify } from "yaml";
 import { loadSession } from "./src/session";
 import { execFileSync } from "node:child_process";
@@ -107,6 +108,119 @@ it.each([0, 5, 2 ** 32])(
       expect(await fs.readFile(done.localPath, "utf8")).toBe("helloabc");
   },
 );
+async function activeDownload(total: number | null, settings = {}) {
+  const opts = await temp();
+  const { server, port } = await listen();
+  const conn = once(server, "connection");
+  const controller = new AbortController();
+  const result = new DccManager(opts).receive(
+    parseDcc("id", "bot", `SEND test 2130706433 ${port} ${total ?? ""}`),
+    settingsSchema.parse(settings),
+    () => {},
+    () => {},
+    AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
+  );
+  const [peer] = (await conn) as [net.Socket];
+  cleanup.push(() => peer.destroy());
+  return {
+    peer,
+    result,
+    controller,
+    partial: path.join(opts.incompleteDir, "test"),
+  };
+}
+
+it("preserves byte order across multiple DCC batches and a partial final write", async () => {
+  const payload = randomBytes(12 * 1024 * 1024 + 457);
+  const { peer, result } = await activeDownload(payload.length);
+  const acks: Buffer[] = [];
+  peer.on("data", (chunk) => acks.push(chunk));
+  const end = once(peer, "end");
+  const step = 37 * 1024 + 3;
+  for (let i = 0; i < payload.length; i += step) {
+    if (!peer.write(payload.subarray(i, i + step))) await once(peer, "drain");
+  }
+  const done = await result;
+  await end;
+  const bytes = Buffer.concat(acks);
+  expect(bytes.readUInt32BE(bytes.length - 4)).toBe(payload.length);
+  expect(done.receivedBytes).toBe(payload.length);
+  expect((await fs.readFile(done.localPath)).equals(payload)).toBe(true);
+});
+
+it.each([0, null])(
+  "sends a final ACK for a DCC offer of size %s",
+  async (total) => {
+    const { peer, result } = await activeDownload(total);
+    const ack = once(peer, "data");
+    const payload = total === null ? "unknown length" : "";
+    if (total === null) peer.end(payload);
+    const done = await result;
+    expect((await ack)[0].readUInt32BE()).toBe(payload.length);
+    expect(await fs.readFile(done.localPath, "utf8")).toBe(payload);
+  },
+);
+
+it("rejects a DCC chunk exceeding the offered size", async () => {
+  const { peer, result } = await activeDownload(2);
+  peer.write("abc");
+  await expect(result).rejects.toThrow("DCC size exceeded");
+});
+
+it("flushes a short DCC send to the partial file before rejecting EOF", async () => {
+  const { peer, result, partial } = await activeDownload(10);
+  peer.end("abc");
+  await expect(result).rejects.toThrow("Incomplete DCC transfer");
+  expect(await fs.readFile(partial, "utf8")).toBe("abc");
+});
+
+it("drains short writes before closing a partial file on abort", async () => {
+  const open = fs.open;
+  const spy = vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+    const file = await open(...args);
+    const writev = file.writev.bind(file);
+    vi.spyOn(file, "writev").mockImplementationOnce(async (chunks) => {
+      // Simulate a short write ending inside the final buffer.
+      const last = chunks.at(-1) as Buffer;
+      const writing = writev([
+        ...chunks.slice(0, -1),
+        last.subarray(0, last.length >> 1),
+      ]);
+      controller.abort();
+      return writing;
+    });
+    return file;
+  });
+  cleanup.push(() => spy.mockRestore());
+  const payload = randomBytes(256 * 1024);
+  const { peer, controller, result, partial } = await activeDownload(
+    payload.length,
+  );
+  peer.write(payload);
+  await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  expect((await fs.readFile(partial)).equals(payload)).toBe(true);
+});
+
+it("aborts during DCC throttling without publishing the completed bytes", async () => {
+  const payload = Buffer.alloc(8192, 0x61);
+  const { peer, controller, result, partial } = await activeDownload(
+    payload.length,
+    { speedLimitKBps: 1 },
+  );
+  peer.write(payload);
+  await vi.waitFor(async () =>
+    expect((await fs.stat(partial)).size).toBe(payload.length),
+  );
+  controller.abort();
+  await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  expect((await fs.readFile(partial)).equals(payload)).toBe(true);
+});
+
+it("rejects idle DCC sockets", async () => {
+  const { result } = await activeDownload(42, { requestTimeoutSec: 1 });
+  await expect(result).rejects.toThrow("DCC idle timeout");
+});
+
 it("accepts a reverse DCC connection and echoes its token", async () => {
   const opts = await temp(),
     dcc = new DccManager(opts);
@@ -374,6 +488,57 @@ it("registers on loopback IRC, waits for JOIN, indexes packs and negotiates CTCP
       .packNumber,
   ).toBe(7);
 });
+it.each([3, 100])(
+  "indexes packs and prunes per target with history limit %i",
+  async (limit) => {
+    const db = new DB((await temp()).configDir);
+    cleanup.push(() => db.sql.close());
+    const original = config.history;
+    cleanup.push(() => {
+      config.history = original;
+    });
+    config.history = limit;
+    const { id } = db.saveNetwork({ host: "localhost" });
+    const line = (i: number, target: string): Omit<Message, "id"> => ({
+      networkId: id,
+      target,
+      type: "privmsg",
+      fromNick: "Bot",
+      timestamp: i,
+      text: String(i),
+      isMention: false,
+      detectedPacks: [
+        { bot: "Bot", packNumber: 1, filename: `${i}.bin`, size: "1.5M" },
+      ],
+    });
+    db.message(line(0, "#other"));
+    const history = () => db.history(id, "#packs", undefined, 500);
+    for (let i = 1; i < 200; i++)
+      db.message(line(i, i % 2 ? "#packs" : "#PACKS"));
+    expect(history()).toHaveLength(limit < 100 ? limit : 199);
+    const latest = db.message(line(200, "#PACKS"));
+    const kept = history();
+    expect(kept).toHaveLength(limit);
+    expect(kept[0].timestamp).toBe(201 - limit);
+    expect(kept.at(-1)).toEqual(latest);
+    expect(db.history(id, "#other")).toHaveLength(1);
+    expect(db.packCount()).toBe(1);
+    expect(db.packInfo(id, "bot", 1)).toEqual({
+      filename: "200.bin",
+      sizeBytes: 1572864,
+    });
+
+    // Fail after the message insert and first upsert. Neither should survive.
+    db.sql.exec(`CREATE TRIGGER reject_pack BEFORE INSERT ON channel_packs
+    WHEN NEW.packNumber=2 BEGIN SELECT RAISE(ABORT, 'bad pack'); END`);
+    const bad = line(201, "#packs");
+    bad.detectedPacks.push({ bot: "Bot", packNumber: 2, filename: "bad.bin" });
+    expect(() => db.message(bad)).toThrow("bad pack");
+    expect(history()).toEqual(kept);
+    expect(db.packInfo(id, "Bot", 1)?.filename).toBe("200.bin");
+  },
+);
+
 it("matches every literal pack search term across filename, bot and channel", async () => {
   const db = new DB((await temp()).configDir);
   cleanup.push(() => db.sql.close());

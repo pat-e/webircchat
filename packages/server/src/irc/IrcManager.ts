@@ -71,7 +71,8 @@ export class IrcManager {
   }
   private buffer(id: string, target: string) {
     const s = this.state(id);
-    let b = s.buffers.find((b) => eq(b.target, target));
+    const lower = target.toLowerCase();
+    let b = s.buffers.find((b) => b.target.toLowerCase() === lower);
     if (!b) {
       b = {
         target,
@@ -134,15 +135,16 @@ export class IrcManager {
     }
     const incoming =
       !eq(fromNick, s.nick) && ["privmsg", "notice", "action"].includes(type);
+    const isChannel = channel(target);
     const isMention =
       incoming &&
       type !== "notice" &&
-      ((target !== STATUS && !channel(target)) ||
+      ((target !== STATUS && !isChannel) ||
         text.toLowerCase().includes(s.nick.toLowerCase()));
     const detectedPacks =
-      channel(target) && incoming ? parsePackAnnouncements(text, fromNick) : [];
+      isChannel && incoming ? parsePackAnnouncements(text, fromNick) : [];
     const announce =
-      channel(target) &&
+      isChannel &&
       incoming &&
       !isMention &&
       isXdccAnnounce({ type, text, detectedPacks });

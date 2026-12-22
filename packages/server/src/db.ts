@@ -45,11 +45,31 @@ export function maskNickServReply(text: string, secrets: string[] = []) {
 export class DB {
   sql: Database.Database;
   settings: Settings;
+  private readonly statements = new Map<string, Database.Statement>();
+  private readonly sincePrune = new Map<string, number>();
+  private readonly insertMessage: (
+    m: Omit<Message, "id">,
+    prune: boolean,
+  ) => number;
+
+  private statement(sql: string) {
+    let stmt = this.statements.get(sql);
+    if (!stmt) {
+      stmt = this.sql.prepare(sql);
+      this.statements.set(sql, stmt);
+    }
+    return stmt;
+  }
+
   constructor(dir = config.configDir) {
     mkdirSync(dir, { recursive: true });
     this.sql = new Database(join(dir, "webircchat.db"));
     this.sql.pragma("journal_mode = WAL");
     this.sql.exec(`
+ PRAGMA synchronous = NORMAL;
+ PRAGMA temp_store = MEMORY;
+ PRAGMA cache_size = -16000;
+ PRAGMA busy_timeout = 5000;
  CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,key TEXT,category TEXT,networkId TEXT,networkName TEXT,target TEXT,title TEXT,message TEXT,status TEXT,resolutionNote TEXT,count INTEGER,createdAt INTEGER,updatedAt INTEGER,resolvedAt INTEGER);
  CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);
  CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,networkId REFERENCES networks ON DELETE CASCADE,target TEXT COLLATE NOCASE,type,fromNick,text,timestamp,isMention,detectedPacks);
@@ -65,6 +85,7 @@ export class DB {
     }
     if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('networks') WHERE name='saslUseNickServ'").get())
       this.sql.exec("ALTER TABLE networks ADD COLUMN saslUseNickServ INTEGER DEFAULT 0");
+    this.insertMessage = this.sql.transaction(this.writeMessage.bind(this));
     const saved = Object.fromEntries(
       (this.sql.prepare("SELECT * FROM settings").all() as any[]).map((r) => [
         r.key,
@@ -73,14 +94,12 @@ export class DB {
     );
     this.settings = settingsSchema.parse({ ...saved, debugShowPasswords: false });
     if (saved.debugShowPasswords) {
-      this.sql
-        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+      this.statement("INSERT OR REPLACE INTO settings VALUES(?,?)")
         .run("debugShowPasswords", "false");
     }
     if (!this.settings.defaultUsername) {
       this.settings.defaultUsername = randomWirc();
-      this.sql
-        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+      this.statement("INSERT OR REPLACE INTO settings VALUES(?,?)")
         .run("defaultUsername", JSON.stringify(this.settings.defaultUsername));
     }
   }
@@ -90,38 +109,37 @@ export class DB {
     const s = settingsSchema.parse({ ...this.settings, ...patch, defaultNickServPassword });
     this.sql.transaction(() => {
       for (const [k, v] of Object.entries(s))
-        this.sql
-          .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
+        this.statement("INSERT OR REPLACE INTO settings VALUES(?,?)")
           .run(k, JSON.stringify(v));
     })();
     return (this.settings = s);
   }
-  private save(table: string, row: object) {
+  private save(table: "networks" | "xdcc_transfers", row: object) {
     const keys = Object.keys(row);
-    return this.sql
-      .prepare(
+    // Restored and newly created transfers can have different property orders.
+    const key = table + ":" + keys.join(",");
+    let stmt = this.statements.get(key);
+    if (!stmt) {
+      stmt = this.sql.prepare(
         `INSERT INTO ${table} (${keys}) VALUES (${keys.map(() => "?")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => k + "=excluded." + k)}`,
-      )
-      .run(
-        ...Object.values(row).map((v) =>
-          typeof v === "boolean"
-            ? +v
-            : Array.isArray(v)
-              ? JSON.stringify(v)
-              : v,
-        ),
       );
+      this.statements.set(key, stmt);
+    }
+    return stmt.run(
+      ...Object.values(row).map((v) =>
+        typeof v === "boolean" ? +v : Array.isArray(v) ? JSON.stringify(v) : v,
+      ),
+    );
   }
   networks() {
-    return this.sql
-      .prepare("SELECT * FROM networks")
+    return this.statement("SELECT * FROM networks")
       .all()
       .map(decode<Network>);
   }
   network(id: string) {
-    const n = this.networks().find((n) => n.id === id);
+    const n = this.statement("SELECT * FROM networks WHERE id=?").get(id);
     if (!n) throw Error("Unknown network");
-    return n;
+    return decode<Network>(n);
   }
   saveNetwork(input: unknown, id?: string) {
     const old = id ? this.network(id) : undefined;
@@ -149,8 +167,9 @@ export class DB {
     return row;
   }
   transfers() {
-    return this.sql
-      .prepare("SELECT * FROM xdcc_transfers ORDER BY createdAt,rowid")
+    return this.statement(
+      "SELECT * FROM xdcc_transfers ORDER BY createdAt,rowid",
+    )
       .all()
       .map(decode<Transfer>);
   }
@@ -174,11 +193,11 @@ export class DB {
     before = Number.MAX_SAFE_INTEGER,
     limit = 100,
   ) {
-    const secrets = target.toLowerCase() === "nickserv" ? this.nickServSecrets(id) : [];
-    return this.sql
-      .prepare(
-        "SELECT * FROM messages WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?",
-      )
+    const secrets =
+      target.toLowerCase() === "nickserv" ? this.nickServSecrets(id) : [];
+    return this.statement(
+      "SELECT * FROM messages WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?",
+    )
       .all(id, target, before, limit)
       .map((row) => {
         const m = decode<Message>(row);
@@ -193,65 +212,83 @@ export class DB {
       .reverse();
   }
   message(m: Omit<Message, "id">) {
-    const id = Number(this.save("messages", m).lastInsertRowid);
-    this.sql
-      .prepare(
+    const key = m.networkId + "\n" + m.target.toLowerCase();
+    const previous = this.sincePrune.get(key);
+    const count = (previous ?? 0) + 1;
+    const prune =
+      config.history < 100 || previous === undefined || count >= 100;
+    const id = this.insertMessage(m, prune);
+    // Advance only after commit. Prune on the first insert after restart too,
+    // so short sessions cannot accumulate unbounded excess history.
+    this.sincePrune.set(key, count % 100);
+    return { ...m, id };
+  }
+  private writeMessage(m: Omit<Message, "id">, prune: boolean) {
+    const result = this.statement(
+      "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks) VALUES(?,?,?,?,?,?,?,?)",
+    ).run(
+      m.networkId,
+      m.target,
+      m.type,
+      m.fromNick,
+      m.text,
+      m.timestamp,
+      +m.isMention,
+      m.detectedPacks.length ? JSON.stringify(m.detectedPacks) : "[]",
+    );
+    if (prune)
+      this.statement(
         "DELETE FROM messages WHERE networkId=? AND target=? AND id <= (SELECT id FROM messages WHERE networkId=? AND target=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
-      )
-      .run(m.networkId, m.target, m.networkId, m.target, config.history);
+      ).run(m.networkId, m.target, m.networkId, m.target, config.history);
     for (const p of m.detectedPacks)
       if (p.filename) {
         const size = p.size?.match(/^([\d.]+)\s*([KMGT]?)/i);
-        this.sql
-          .prepare(
-            "INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt",
-          )
-          .run(
-            m.networkId,
-            m.target,
-            p.bot,
-            p.packNumber,
-            p.filename,
-            p.size ?? null,
-            size
-              ? Math.round(
-                  +size[1] *
-                    1024 ** (" KMGT".indexOf(size[2].toUpperCase()) || 0),
-                )
-              : null,
-            m.timestamp,
-          );
+        this.statement(
+          "INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt",
+        ).run(
+          m.networkId,
+          m.target,
+          p.bot,
+          p.packNumber,
+          p.filename,
+          p.size ?? null,
+          size
+            ? Math.round(
+                +size[1] *
+                  1024 ** (" KMGT".indexOf(size[2].toUpperCase()) || 0),
+              )
+            : null,
+          m.timestamp,
+        );
       }
-    return { ...m, id };
+    return Number(result.lastInsertRowid);
   }
   alerts() {
-    return this.sql
-      .prepare("SELECT * FROM alerts ORDER BY updatedAt DESC, rowid DESC")
-      .all() as Alert[];
+    return this.statement(
+      "SELECT * FROM alerts ORDER BY updatedAt DESC, rowid DESC",
+    ).all() as Alert[];
   }
   activeAlerts() {
-    return this.sql.prepare("SELECT * FROM alerts WHERE status='active'").all() as Alert[];
+    return this.statement(
+      "SELECT * FROM alerts WHERE status='active'",
+    ).all() as Alert[];
   }
   saveAlert(alert: Alert) {
-    this.sql
-      .prepare(
-        `INSERT OR REPLACE INTO alerts VALUES
+    this.statement(
+      `INSERT OR REPLACE INTO alerts VALUES
       (@id,@key,@category,@networkId,@networkName,@target,@title,@message,@status,@resolutionNote,@count,@createdAt,@updatedAt,@resolvedAt)`,
-      )
-      .run(alert);
+    ).run(alert);
   }
   deleteAlerts(ids: string[]) {
-    const remove = this.sql.prepare("DELETE FROM alerts WHERE id=?");
+    const remove = this.statement("DELETE FROM alerts WHERE id=?");
     this.sql.transaction(() => {
       for (const id of ids) remove.run(id);
     })();
   }
   pruneAlerts() {
-    return this.sql
-      .prepare(
-        "DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts ORDER BY updatedAt DESC, rowid DESC LIMIT -1 OFFSET 500)",
-      )
-      .run().changes;
+    return this.statement(
+      "DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts ORDER BY updatedAt DESC, rowid DESC LIMIT -1 OFFSET 500)",
+    ).run().changes;
   }
   search(q: string) {
     const terms = [...new Set(q.trim().split(/\s+/).filter(Boolean))].slice(0, 20);
@@ -270,9 +307,9 @@ export class DB {
       .all(...params) as SearchResult[];
   }
   packCount(): number {
-    const row = this.sql
-      .prepare("SELECT COUNT(*) as n FROM channel_packs")
-      .get() as { n: number };
+    const row = this.statement(
+      "SELECT COUNT(*) as n FROM channel_packs",
+    ).get() as { n: number };
     return row?.n ?? 0;
   }
   packInfo(
@@ -280,34 +317,27 @@ export class DB {
     bot: string,
     packNumber: number,
   ): { filename: string; sizeBytes: number | null } | undefined {
-    return this.sql
-      .prepare(
-        "SELECT filename, sizeBytes FROM channel_packs WHERE networkId=? AND bot=? AND packNumber=?",
-      )
-      .get(networkId, bot, packNumber) as
-      | { filename: string; sizeBytes: number | null }
-      | undefined;
+    return this.statement(
+      "SELECT filename, sizeBytes FROM channel_packs WHERE networkId=? AND bot=? AND packNumber=?",
+    ).get(networkId, bot, packNumber) as
+      { filename: string; sizeBytes: number | null } | undefined;
   }
   channelBots(networkId: string, channel: string): string[] {
     return (
-      this.sql
-        .prepare(
-          "SELECT DISTINCT bot FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?)",
-        )
-        .all(networkId, channel) as { bot: string }[]
+      this.statement(
+        "SELECT DISTINCT bot FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?)",
+      ).all(networkId, channel) as { bot: string }[]
     ).map((r) => r.bot);
   }
   pruneBotPacks(networkId: string, bot: string, channel?: string) {
     if (channel) {
-      this.sql
-        .prepare(
-          "DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?) AND bot=?",
-        )
-        .run(networkId, channel, bot);
+      this.statement(
+        "DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=lower(?) AND bot=?",
+      ).run(networkId, channel, bot);
     } else {
-      this.sql
-        .prepare("DELETE FROM channel_packs WHERE networkId=? AND bot=?")
-        .run(networkId, bot);
+      this.statement(
+        "DELETE FROM channel_packs WHERE networkId=? AND bot=?",
+      ).run(networkId, bot);
     }
   }
   reset() {
@@ -321,9 +351,11 @@ export class DB {
         DELETE FROM settings;
       `);
       this.settings = settingsSchema.parse({ defaultUsername: randomWirc() });
-      this.sql
-        .prepare("INSERT OR REPLACE INTO settings VALUES(?,?)")
-        .run("defaultUsername", JSON.stringify(this.settings.defaultUsername));
+      this.statement("INSERT OR REPLACE INTO settings VALUES(?,?)").run(
+        "defaultUsername",
+        JSON.stringify(this.settings.defaultUsername),
+      );
     })();
+    this.sincePrune.clear();
   }
 }

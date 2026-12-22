@@ -3,7 +3,6 @@ import tls from "node:tls";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Settings, PendingDccOffer, Transfer } from "@webircchat/shared";
 import { config } from "../config";
 export type Offer = Omit<PendingDccOffer, "id" | "expiresAt">;
@@ -85,6 +84,216 @@ async function publicIp(ip: string) {
   if (!net.isIPv4(ip)) throw Error("Set DCC_PUBLIC_IP to an IPv4 address");
   return ip.split(".").reduce((n, x) => n * 256 + Number(x), 0);
 }
+const batchBytes = 2 * 1024 * 1024;
+const highWaterBytes = 8 * 1024 * 1024;
+
+function makeAck(total: number | null, bytes: number) {
+  const ack = Buffer.alloc(total !== null && total > 0xffffffff ? 8 : 4);
+  if (ack.length === 8) ack.writeBigUInt64BE(BigInt(bytes));
+  else ack.writeUInt32BE(bytes >>> 0);
+  return ack;
+}
+
+async function writeBatch(
+  file: fs.FileHandle,
+  chunks: Buffer[],
+  bytes: number,
+) {
+  while (bytes) {
+    const { bytesWritten } = await file.writev(chunks);
+    if (!bytesWritten) throw Error("Short write to partial file");
+    bytes -= bytesWritten;
+    if (!bytes) return;
+    // A short write can stop in the middle of any vector element.
+    let skip = bytesWritten,
+      i = 0;
+    while (skip >= chunks[i].length) skip -= chunks[i++].length;
+    chunks = chunks.slice(i);
+    if (skip) chunks[0] = chunks[0].subarray(skip);
+  }
+}
+
+async function receiveData(
+  socket: net.Socket,
+  file: fs.FileHandle,
+  offset: number,
+  total: number | null,
+  speedLimitKBps: number,
+  dataTimeout: number,
+  abort: AbortSignal,
+  progress: (p: Partial<Transfer>) => void,
+) {
+  abort.throwIfAborted();
+  if (socket.destroyed)
+    throw socket.errored ?? Error("Incomplete DCC transfer");
+  if (total === 0) return 0;
+
+  const start = Date.now();
+  let received = offset,
+    written = offset,
+    lastAcked = offset,
+    lastBytes = offset;
+  let lastDataAt = start,
+    lastAckAt = start,
+    last = start,
+    stalled = false;
+  let pending: Buffer[] = [],
+    queued = 0,
+    ended = false;
+  let failure: Error | undefined;
+  let wake: (() => void) | undefined;
+
+  // Only the writer waits. Data events keep filling the next batch during writev.
+  async function wait(ms: number) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    wake = undefined;
+  }
+  function stopReading() {
+    ended = true;
+    socket.pause();
+    socket.setTimeout(0);
+    wake?.();
+  }
+  function onClose() {
+    if (!ended) failure ??= socket.errored ?? Error("Incomplete DCC transfer");
+    stopReading();
+  }
+  function aheadMs(now: number) {
+    return (
+      ((received - offset) * 1000) / (1024 * speedLimitKBps) - (now - start)
+    );
+  }
+  function onData(chunk: Buffer) {
+    if (total !== null && received + chunk.length > total) {
+      failure = Error("DCC size exceeded");
+      stopReading();
+      return;
+    }
+    lastDataAt = Date.now();
+    received += chunk.length;
+    pending.push(chunk);
+    queued += chunk.length;
+    if (received === total) return stopReading();
+    if (
+      received - written >= highWaterBytes ||
+      pending.length >= 1024 ||
+      (speedLimitKBps && aheadMs(lastDataAt) >= 20)
+    ) {
+      socket.pause();
+      socket.setTimeout(0);
+      wake?.();
+    } else if (queued >= batchBytes) wake?.();
+  }
+  const heartbeat = setInterval(() => {
+    if (
+      !ended &&
+      !socket.isPaused() &&
+      !stalled &&
+      Date.now() - lastDataAt >= 3000
+    ) {
+      stalled = true;
+      progress({
+        receivedBytes: written,
+        speedBps: 0,
+        etaSeconds: null,
+        statusMessage: "Stalled — waiting for data...",
+      });
+    }
+  }, 1000);
+  socket.on("end", stopReading);
+  socket.on("close", onClose);
+  socket.on("data", onData);
+  socket.resume(); // Reverse connections start paused.
+  try {
+    while (!ended || queued) {
+      // Flush small bursts even if a strict sender is waiting for its ACK.
+      if (!ended && !socket.isPaused() && queued < batchBytes) {
+        const ms =
+          written === lastAcked
+            ? 200
+            : Math.max(1, lastAckAt + 200 - Date.now());
+        await wait(ms);
+      }
+      if (queued) {
+        const chunks = pending,
+          bytes = queued;
+        pending = [];
+        queued = 0;
+        await writeBatch(file, chunks, bytes);
+        written += bytes;
+      }
+      // Drain accepted bytes on abort or disconnect, without waiting on the limiter.
+      if (failure || abort.aborted) {
+        ended = true;
+        continue;
+      }
+      if (speedLimitKBps && (socket.isPaused() || ended)) {
+        let ms;
+        while (!failure && !abort.aborted && (ms = aheadMs(Date.now())) >= 1)
+          await wait(Math.min(ms, 2 ** 31 - 1));
+        if (failure || abort.aborted) continue;
+      }
+      if (!ended && socket.isPaused()) {
+        socket.setTimeout(dataTimeout);
+        socket.resume();
+      }
+      const now = Date.now();
+      if (
+        !ended &&
+        written !== lastAcked &&
+        (now - lastAckAt >= 200 ||
+          (written - lastAcked >= 4 * 1024 * 1024 && now - lastAckAt >= 50))
+      ) {
+        // Bots may ignore ACKs until EOF. Never wait for the TCP send buffer.
+        lastAckAt = now;
+        if (socket.writable && socket.writableLength < 16384) {
+          socket.write(makeAck(total, written));
+          lastAcked = written;
+        }
+      }
+      if (
+        written !== lastBytes &&
+        (stalled || now - last >= 500 || written === total)
+      ) {
+        const elapsedMs = Math.max(1, now - last);
+        const recentBps =
+          elapsedMs >= 200
+            ? Math.round(((written - lastBytes) * 1000) / elapsedMs)
+            : Math.round(
+                ((written - offset) * 1000) / Math.max(1, now - start),
+              );
+        progress({
+          receivedBytes: written,
+          speedBps: recentBps,
+          etaSeconds:
+            total && recentBps
+              ? Math.ceil((total - written) / recentBps)
+              : null,
+          ...(stalled ? { statusMessage: "Receiving" } : {}),
+        });
+        stalled = false;
+        last = now;
+        lastBytes = written;
+      }
+    }
+    abort.throwIfAborted();
+    if (failure) throw failure;
+    return written;
+  } finally {
+    clearInterval(heartbeat);
+    socket.pause();
+    socket.off("data", onData);
+    socket.off("end", stopReading);
+    socket.off("close", onClose);
+  }
+}
+
 export class DccManager {
   private resumes = new Map<string, () => void>();
   private paths = new Set<string>();
@@ -229,7 +438,11 @@ export class DccManager {
         }
         if (!socket) throw Error("No passive port available");
       }
+      // Read socket.errored on close, including errors during fs.open().
       socket.on("error", () => {});
+      // Unknown-size sends end with FIN. Keep the write side for the final ACK.
+      socket.allowHalfOpen = true;
+      socket.setNoDelay(true);
       const dataTimeout = Math.min(timeout, 30_000);
       socket.setTimeout(dataTimeout, () =>
         socket?.destroy(Error("DCC idle timeout")),
@@ -242,106 +455,19 @@ export class DccManager {
           fs.constants.O_CREAT |
           fs.constants.O_NOFOLLOW,
       );
-      const start = Date.now(),
-        offset = count;
-      let last = start,
-        lastBytes = count,
-        lastDataAt = start,
-        lastAckAt = 0,
-        lastAcked = count,
-        stalled = false;
-      const makeAck = (bytes: number) => {
-        const ack = Buffer.alloc(
-          total !== null && total > 0xffffffff ? 8 : 4,
-        );
-        if (ack.length === 8) ack.writeBigUInt64BE(BigInt(bytes));
-        else ack.writeUInt32BE(bytes >>> 0);
-        return ack;
-      };
-      const sendAck = () => {
-        if (!socket || socket.destroyed || !socket.writable) return;
-        // Never block the reader loop waiting for ACK backpressure: fast XDCC bots
-        // often ignore intermediate ACKs until EOF, and awaiting socket.write()
-        // fills both TCP buffers and deadlocks the transfer.
-        if (socket.writableLength >= 16384) return;
-        socket.write(makeAck(count));
-        lastAcked = count;
-        lastAckAt = Date.now();
-      };
-      const heartbeat = setInterval(() => {
-        if (abort.aborted) return;
-        if (Date.now() - lastDataAt >= 3000 && !stalled) {
-          stalled = true;
-          progress({
-            receivedBytes: count,
-            speedBps: 0,
-            etaSeconds: null,
-            statusMessage: "Stalled — waiting for data...",
-          });
-        }
-      }, 1000);
       try {
         progress({ status: "downloading", statusMessage: "Receiving" });
-        if (total !== 0)
-          for await (const chunk of socket.iterator({
-            destroyOnReturn: false,
-          })) {
-            abort.throwIfAborted();
-            count += chunk.length;
-            if (total !== null && count > total)
-              throw Error("DCC size exceeded");
-            let written = 0;
-            while (written < chunk.length) {
-              const res = await file.write(
-                chunk,
-                written,
-                chunk.length - written,
-              );
-              if (!res.bytesWritten) throw Error("Short write to partial file");
-              written += res.bytesWritten;
-            }
-            const now = Date.now();
-            lastDataAt = now;
-            if (s.speedLimitKBps) {
-              const wait =
-                ((count - offset) * 1000) / (1024 * s.speedLimitKBps) -
-                (now - start);
-              if (wait > 0) {
-                socket.setTimeout(0);
-                await delay(wait, undefined, { signal: abort });
-                socket.setTimeout(dataTimeout);
-              }
-            }
-            if (
-              count !== total &&
-              (count - lastAcked >= 262144 || now - lastAckAt >= 200)
-            )
-              sendAck();
-            if (stalled || now - last >= 500 || count === total) {
-              const elapsedMs = Math.max(1, now - last);
-              const recentBps =
-                elapsedMs >= 200
-                  ? Math.round(((count - lastBytes) * 1000) / elapsedMs)
-                  : Math.round(
-                      ((count - offset) * 1000) / Math.max(1, now - start),
-                    );
-              progress({
-                receivedBytes: count,
-                speedBps: recentBps,
-                etaSeconds:
-                  total && recentBps
-                    ? Math.ceil((total - count) / recentBps)
-                    : null,
-                ...(stalled ? { statusMessage: "Receiving" } : {}),
-              });
-              stalled = false;
-              last = now;
-              lastBytes = count;
-            }
-            if (count === total) break;
-          }
+        count = await receiveData(
+          socket,
+          file,
+          count,
+          total,
+          s.speedLimitKBps,
+          dataTimeout,
+          abort,
+          progress,
+        );
       } finally {
-        clearInterval(heartbeat);
         await file.close();
       }
       abort.throwIfAborted();
@@ -354,10 +480,11 @@ export class DccManager {
             resolve();
           };
           const flushTimer = setTimeout(done, 1000);
-          socket!.write(makeAck(count), done);
+          socket!.write(makeAck(total, count), done);
         });
         socket.end();
       }
+      abort.throwIfAborted();
       if (keepInIncomplete) {
         return {
           localPath: source,
