@@ -254,12 +254,20 @@ export class DB {
       .run().changes;
   }
   search(q: string) {
-    const like = "%" + q + "%";
+    const terms = [...new Set(q.trim().split(/\s+/).filter(Boolean))].slice(0, 20);
+    const match = String.raw`(filename LIKE ? ESCAPE '\' OR bot LIKE ? ESCAPE '\' OR channel LIKE ? ESCAPE '\')`;
+    const where = terms.length ? "WHERE " + terms.map(() => match).join(" AND ") : "";
+    const params = terms.flatMap((term) => {
+      const pattern = "%" + term.replace(/[\\%_]/g, "\\$&") + "%";
+      return [pattern, pattern, pattern];
+    });
     return this.sql
       .prepare(
-        "SELECT 'local' source,host,networkId,channel,bot,packNumber,filename,sizeText size,sizeBytes FROM channel_packs JOIN networks ON networks.id=networkId WHERE filename LIKE ? OR bot LIKE ? ORDER BY updatedAt DESC LIMIT 500",
+        `SELECT 'local' source,host,networkId,channel,bot,packNumber,filename,sizeText size,sizeBytes
+         FROM channel_packs JOIN networks ON networks.id=networkId
+         ${where} ORDER BY updatedAt DESC LIMIT 500`,
       )
-      .all(like, like) as SearchResult[];
+      .all(...params) as SearchResult[];
   }
   packCount(): number {
     const row = this.sql

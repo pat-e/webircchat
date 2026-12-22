@@ -374,6 +374,36 @@ it("registers on loopback IRC, waits for JOIN, indexes packs and negotiates CTCP
       .packNumber,
   ).toBe(7);
 });
+it("matches every literal pack search term across filename, bot and channel", async () => {
+  const db = new DB((await temp()).configDir);
+  cleanup.push(() => db.sql.close());
+  const { id } = db.saveNetwork({ host: "localhost" });
+  const bot = "TS-HD|US|FATBOY";
+  db.message({
+    networkId: id,
+    target: "#ANNOUNCE",
+    type: "privmsg",
+    fromNick: bot,
+    text: "packs",
+    timestamp: Date.now(),
+    isMention: false,
+    detectedPacks: [
+      { bot, packNumber: 1, filename: "Wildwood.2026.German.5.1.MD.DL.1080p.WEB.h264-LiNEUP.mkv" },
+      { bot, packNumber: 2, filename: "Sample_100%\\Test.mkv" },
+    ],
+  });
+  const search = (q: string) => db.search(q).map((pack) => pack.packNumber);
+  expect(search("wildwood German")).toEqual([1]);
+  expect(search("german wildwood")).toEqual([1]);
+  expect(search("  1080p\twildwood  #announce german ")).toEqual([1]);
+  expect(search("wildwood FATBOY")).toEqual([1]);
+  expect(search("wildwood French")).toEqual([]);
+  for (const literal of ["%", "_", "\\"]) {
+    expect(search("FATBOY " + literal)).toEqual([2]);
+  }
+  expect(search("  \t ")).toHaveLength(2);
+});
+
 it("aborts an active transfer and keeps the acknowledged partial", async () => {
   const opts = await temp(),
     dcc = new DccManager(opts);

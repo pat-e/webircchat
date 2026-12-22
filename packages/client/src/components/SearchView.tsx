@@ -121,7 +121,7 @@ export function SearchView() {
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Filter by filename or bot (leave blank to browse all)…"
+              placeholder="Search filename, bot or channel (all words, any order)…"
               className={cx(inputCls, "!py-2 pl-9 pr-8")}
             />
             {q && (
