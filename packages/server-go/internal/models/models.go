@@ -1,0 +1,266 @@
+// Package models defines the JSON contract shared with the React client.
+package models
+
+const Status = "*status"
+const DefaultCTCPVersion = "WebIRCChat 1.1"
+
+type NetworkPreset struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Host               string   `json:"host"`
+	Port               int      `json:"port"`
+	TLS                bool     `json:"tls"`
+	RejectUnauthorized *bool    `json:"rejectUnauthorized,omitempty"`
+	Language           string   `json:"language,omitempty"`
+	AutoJoin           []string `json:"autoJoin,omitempty"`
+	BuiltIn            bool     `json:"builtIn"`
+}
+
+type PublicNetwork struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Host               string   `json:"host"`
+	Port               int      `json:"port"`
+	TLS                bool     `json:"tls"`
+	RejectUnauthorized bool     `json:"rejectUnauthorized"`
+	Nick               string   `json:"nick"`
+	AltNick            string   `json:"altNick"`
+	Username           string   `json:"username"`
+	Realname           string   `json:"realname"`
+	SASLEnabled        bool     `json:"saslEnabled"`
+	SASLUseNickServ    bool     `json:"saslUseNickServ"`
+	SASLUsername       string   `json:"saslUsername"`
+	AutoJoin           []string `json:"autoJoin"`
+	AutoConnect        bool     `json:"autoConnect"`
+	CreatedAt          int64    `json:"createdAt"`
+}
+
+type Network struct {
+	PublicNetwork
+	Password        string   `json:"password"`
+	SASLPassword    string   `json:"saslPassword"`
+	PerformCommands []string `json:"performCommands"`
+}
+
+type Pack struct {
+	Bot        string `json:"bot"`
+	PackNumber int    `json:"packNumber"`
+	Size       string `json:"size,omitempty"`
+	Filename   string `json:"filename,omitempty"`
+	SSL        bool   `json:"ssl,omitempty"`
+}
+
+type Message struct {
+	ID            int64  `json:"id"`
+	NetworkID     string `json:"networkId"`
+	Target        string `json:"target"`
+	Type          string `json:"type"`
+	FromNick      string `json:"fromNick"`
+	Text          string `json:"text"`
+	Timestamp     int64  `json:"timestamp"`
+	IsMention     bool   `json:"isMention"`
+	DetectedPacks []Pack `json:"detectedPacks"`
+}
+
+type User struct {
+	Nick   string   `json:"nick"`
+	Modes  []string `json:"modes"`
+	Prefix string   `json:"prefix"`
+}
+
+type BufferState struct {
+	Target         string `json:"target"`
+	Topic          string `json:"topic"`
+	Users          []User `json:"users"`
+	Unread         int    `json:"unread"`
+	AnnounceUnread int    `json:"announceUnread"`
+	Mentions       int    `json:"mentions"`
+	Joined         bool   `json:"joined"`
+}
+
+type NetworkState struct {
+	NetworkID   string        `json:"networkId"`
+	Status      string        `json:"status"`
+	Nick        string        `json:"nick"`
+	Identified  bool          `json:"identified,omitempty"`
+	ConnectedAt int64         `json:"connectedAt,omitempty"`
+	NickSince   int64         `json:"nickSince,omitempty"`
+	Buffers     []BufferState `json:"buffers"`
+}
+
+type Transfer struct {
+	ID             string   `json:"id"`
+	NetworkID      string   `json:"networkId"`
+	Channel        string   `json:"channel"`
+	Bot            string   `json:"bot"`
+	PackNumber     int      `json:"packNumber"`
+	Filename       string   `json:"filename"`
+	TotalBytes     *int64   `json:"totalBytes"`
+	ReceivedBytes  int64    `json:"receivedBytes"`
+	AutoResume     bool     `json:"autoResume"`
+	Status         string   `json:"status"`
+	Mode           *string  `json:"mode"`
+	QueuePosition  *int     `json:"queuePosition"`
+	StatusMessage  string   `json:"statusMessage"`
+	Error          *string  `json:"error"`
+	LocalPath      *string  `json:"localPath"`
+	IncompletePath *string  `json:"incompletePath"`
+	SpeedBps       float64  `json:"speedBps"`
+	ETASeconds     *float64 `json:"etaSeconds"`
+	Retries        int      `json:"retries"`
+	CreatedAt      int64    `json:"createdAt"`
+	UpdatedAt      int64    `json:"updatedAt"`
+	CompletedAt    *int64   `json:"completedAt"`
+}
+
+type SettingsFields struct {
+	MaxConcurrentDownloads    int     `json:"maxConcurrentDownloads"`
+	MaxPerBot                 int     `json:"maxPerBot"`
+	AutoAcceptPolicy          string  `json:"autoAcceptPolicy"`
+	SpeedLimitKBps            float64 `json:"speedLimitKBps"`
+	AutoExtract               bool    `json:"autoExtract"`
+	DeleteArchiveAfterExtract bool    `json:"deleteArchiveAfterExtract"`
+	PreferSSLDcc              bool    `json:"preferSslDcc"`
+	PassiveDccEnabled         bool    `json:"passiveDccEnabled"`
+	PassivePortMin            int     `json:"passivePortMin"`
+	PassivePortMax            int     `json:"passivePortMax"`
+	PublicIP                  string  `json:"publicIp"`
+	RetryCount                int     `json:"retryCount"`
+	RequestTimeoutSec         int     `json:"requestTimeoutSec"`
+	DefaultNick               string  `json:"defaultNick"`
+	DefaultAltNick            string  `json:"defaultAltNick"`
+	DefaultUsername           string  `json:"defaultUsername"`
+	DefaultRealname           string  `json:"defaultRealname"`
+	CTCPVersion               string  `json:"ctcpVersion"`
+	DefaultNickServEmail      string  `json:"defaultNickServEmail"`
+	DebugShowPasswords        bool    `json:"debugShowPasswords"`
+}
+
+type Settings struct {
+	SettingsFields
+	DefaultNickServPassword string `json:"defaultNickServPassword"`
+}
+
+type PublicSettings struct {
+	SettingsFields
+	HasDefaultNickServPassword bool `json:"hasDefaultNickServPassword"`
+}
+
+func (s Settings) Public() PublicSettings {
+	return PublicSettings{s.SettingsFields, s.DefaultNickServPassword != ""}
+}
+
+type NickServRequest struct {
+	Action             string `json:"action"`
+	Password           string `json:"password,omitempty"`
+	UseDefaultPassword bool   `json:"useDefaultPassword,omitempty"`
+	Email              string `json:"email,omitempty"`
+	Code               string `json:"code,omitempty"`
+	RawCommand         string `json:"rawCommand,omitempty"`
+	SavePerform        *bool  `json:"savePerform,omitempty"`
+	SaveAsDefault      bool   `json:"saveAsDefault,omitempty"`
+}
+
+type PendingDccOffer struct {
+	ID         string `json:"id"`
+	NetworkID  string `json:"networkId"`
+	Bot        string `json:"bot"`
+	Filename   string `json:"filename"`
+	Port       int    `json:"port"`
+	IP         string `json:"ip"`
+	TotalBytes *int64 `json:"totalBytes"`
+	Token      string `json:"token,omitempty"`
+	SSL        bool   `json:"ssl,omitempty"`
+	ExpiresAt  int64  `json:"expiresAt"`
+}
+
+// SQLite search returns explicit nulls for unknown sizes.
+type SearchResult struct {
+	Bot        string  `json:"bot"`
+	PackNumber int     `json:"packNumber"`
+	Filename   string  `json:"filename"`
+	Size       *string `json:"size"`
+	Source     string  `json:"source"`
+	Host       string  `json:"host"`
+	NetworkID  string  `json:"networkId,omitempty"`
+	Channel    string  `json:"channel"`
+	SizeBytes  *int64  `json:"sizeBytes"`
+}
+
+type ChannelRequestRule struct {
+	ID               string `json:"id"`
+	Host             string `json:"host,omitempty"`
+	AnnounceChannel  string `json:"announceChannel"`
+	RequestChannel   string `json:"requestChannel"`
+	CommandPrefix    string `json:"commandPrefix"`
+	SSLCommandPrefix string `json:"sslCommandPrefix,omitempty"`
+	Note             string `json:"note"`
+}
+
+type Alert struct {
+	ID             string  `json:"id"`
+	Key            string  `json:"key"`
+	Category       string  `json:"category"`
+	NetworkID      *string `json:"networkId"`
+	NetworkName    string  `json:"networkName"`
+	Target         string  `json:"target"`
+	Title          string  `json:"title"`
+	Message        string  `json:"message"`
+	Status         string  `json:"status"`
+	ResolutionNote *string `json:"resolutionNote"`
+	Count          int     `json:"count"`
+	CreatedAt      int64   `json:"createdAt"`
+	UpdatedAt      int64   `json:"updatedAt"`
+	ResolvedAt     *int64  `json:"resolvedAt"`
+}
+
+type MutePreset string
+
+type MuteEntry struct {
+	Until  *int64     `json:"until" yaml:"until"`
+	Preset MutePreset `json:"preset" yaml:"preset"`
+}
+
+type UiPrefs struct {
+	Monospace           bool                 `json:"monospace" yaml:"monospace"`
+	ShowEvents          bool                 `json:"showEvents" yaml:"showEvents"`
+	HideAnnounces       bool                 `json:"hideAnnounces" yaml:"hideAnnounces"`
+	StreamerMode        bool                 `json:"streamerMode" yaml:"streamerMode"`
+	OnboardingDismissed bool                 `json:"onboardingDismissed" yaml:"onboardingDismissed"`
+	UserListOpen        bool                 `json:"userListOpen" yaml:"userListOpen"`
+	NetworkSort         string               `json:"networkSort" yaml:"networkSort"`
+	NetworkOrder        []string             `json:"networkOrder" yaml:"networkOrder"`
+	Muted               map[string]MuteEntry `json:"muted" yaml:"muted"`
+	KeepUnread          []string             `json:"keepUnread" yaml:"keepUnread"`
+	Hidden              []string             `json:"hidden" yaml:"hidden"`
+}
+
+type State struct {
+	RequestRules       []ChannelRequestRule `json:"requestRules"`
+	Alerts             []Alert              `json:"alerts"`
+	Networks           []PublicNetwork      `json:"networks"`
+	States             []NetworkState       `json:"states"`
+	Transfers          []Transfer           `json:"transfers"`
+	Offers             []PendingDccOffer    `json:"offers"`
+	Settings           PublicSettings       `json:"settings"`
+	UiPrefs            UiPrefs              `json:"uiPrefs"`
+	UiPrefsInitialized bool                 `json:"uiPrefsInitialized"`
+}
+
+type ChannelListItem struct {
+	Channel string `json:"channel"`
+	Users   int    `json:"users"`
+	Topic   string `json:"topic"`
+}
+
+type ServerEvent struct {
+	Type string `json:"type"`
+	Data any    `json:"data"`
+}
+
+type ClientAction struct {
+	Type      string `json:"type"`
+	NetworkID string `json:"networkId"`
+	Target    string `json:"target"`
+	Text      string `json:"text,omitempty"`
+}

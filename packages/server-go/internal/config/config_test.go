@@ -1,0 +1,56 @@
+package config
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func clearEnv(t *testing.T) {
+	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH") {
+		t.Setenv(key, "")
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	clearEnv(t)
+	c, err := Load()
+	dir, _ := filepath.Abs("data/config")
+	if err != nil || c.ConfigDir != dir || c.Host != "0.0.0.0" || c.Port != 9000 || c.History != 2000 || c.BasePath != "" || c.Defaults.PassivePortMax != 50020 || c.Defaults.CTCPVersion != "WebIRCChat 1.1" {
+		t.Fatal(c, err)
+	}
+	t.Setenv("NODE_ENV", "production")
+	c, err = Load()
+	if err != nil || c.DownloadDir != "/irc/downloads" || c.IncompleteDir != "/irc/incomplete" || c.ConfigDir != "/config" {
+		t.Fatal(c, err)
+	}
+}
+
+func TestOverrides(t *testing.T) {
+	clearEnv(t)
+	for k, v := range map[string]string{"PORT": "1234", "HOST": "localhost", "BASE_PATH": "///chat///", "WEBIRC_USERNAME": " test ", "WEBIRC_PASSWORD": " pass ", "EXTERNAL_AUTH": " Proxy ", "DCC_PASSIVE_ENABLED": "YES", "DCC_PASSIVE_PORT_MIN": "8000", "DCC_PASSIVE_PORT_MAX": "9000", "DCC_PUBLIC_IP": "127.0.0.1", "HISTORY_LIMIT": "102"} {
+		t.Setenv(k, v)
+	}
+	c, err := Load()
+	if err != nil || c.BasePath != "/chat" || c.Port != 1234 || c.Host != "localhost" || c.Username != "test" || c.Password != " pass " || c.ExternalAuth != "Proxy" || c.History != 102 || !c.Defaults.PassiveDccEnabled || c.Defaults.PassivePortMin != 8000 || c.Defaults.PassivePortMax != 9000 || c.Defaults.PublicIP != "127.0.0.1" {
+		t.Fatal(c, err)
+	}
+	t.Setenv("AUTH_USERNAME", " v1 ")
+	t.Setenv("AUTH_PASSWORD", "password")
+	c, err = Load()
+	if err != nil || c.Username != "v1" || c.Password != "password" {
+		t.Fatal(c, err)
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	clearEnv(t)
+	for k, v := range map[string]string{"PORT": "65536", "HISTORY_LIMIT": "1.5", "DCC_PUBLIC_IP": "invalid", "DCC_PASSIVE_PORT_MAX": "1000"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, v)
+			if _, err := Load(); err == nil {
+				t.Fatal(v)
+			}
+		})
+	}
+}

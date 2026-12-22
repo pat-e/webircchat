@@ -1,0 +1,331 @@
+package httpapi
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"webircchat/internal/config"
+	"webircchat/internal/db"
+	"webircchat/internal/models"
+	"webircchat/internal/yamlstore"
+)
+
+type Server struct {
+	cfg    config.Config
+	db     *db.DB
+	files  *yamlstore.Store
+	mux    *http.ServeMux
+	change sync.Mutex
+	hub    hub
+}
+
+func New(c config.Config, d *db.DB, files *yamlstore.Store) *Server {
+	s := &Server{cfg: c, db: d, files: files, mux: http.NewServeMux()}
+	s.hub.clients = make(map[*client]bool)
+	m := s.mux
+	m.HandleFunc("GET /ws", s.websocket)
+	m.HandleFunc("GET /api", notFound)
+	m.HandleFunc("GET /api/", notFound)
+	m.HandleFunc("GET /api/config", s.configuration)
+	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { v, err := s.state(); respond(w, v, err) })
+	m.HandleFunc("GET /api/presets", func(w http.ResponseWriter, r *http.Request) { send(w, 200, s.files.Presets()) })
+	m.HandleFunc("GET /api/request-rules", func(w http.ResponseWriter, r *http.Request) { send(w, 200, s.files.Rules()) })
+	m.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { send(w, 200, s.db.Settings().Public()) })
+	m.HandleFunc("GET /api/ui-prefs", func(w http.ResponseWriter, r *http.Request) { v, _ := s.files.UI.Get(); send(w, 200, v) })
+	m.HandleFunc("GET /api/networks", func(w http.ResponseWriter, r *http.Request) { v, err := s.networks(); respond(w, v, err) })
+	m.HandleFunc("GET /api/networks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.db.Network(r.PathValue("id"))
+		respond(w, n.PublicNetwork, err)
+	})
+	m.HandleFunc("POST /api/networks", s.saveNetwork)
+	m.HandleFunc("DELETE /api/networks/{id}", s.saveNetwork)
+	for _, method := range []string{"PUT ", "PATCH "} {
+		m.HandleFunc(method+"/api/networks/{id}", s.saveNetwork)
+		m.HandleFunc(method+"/api/settings", s.settings)
+		m.HandleFunc(method+"/api/ui-prefs", s.preferences)
+	}
+	m.HandleFunc("GET /api/search", s.search)
+	m.HandleFunc("GET /api/xdcc/search", s.search)
+	m.HandleFunc("GET /api/history", s.history)
+	m.HandleFunc("GET /api/networks/{id}/messages", s.history)
+	m.HandleFunc("GET /", static(os.DirFS(filepath.Join(files.Root, "packages", "client", "dist"))))
+	return s
+}
+
+var ok = map[string]bool{"ok": true}
+
+func send(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(data)
+}
+
+func respond(w http.ResponseWriter, data any, err error) {
+	if err != nil {
+		send(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	send(w, 200, data)
+}
+
+func notFound(w http.ResponseWriter, r *http.Request) {
+	send(w, 404, map[string]string{"error": "Not found"})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path, base := r.URL.Path, s.cfg.BasePath
+	if path == "/healthz" || path == base+"/healthz" {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			send(w, 200, ok)
+		} else {
+			notFound(w, r)
+		}
+		return
+	}
+	// Only explicitly public routes bypass authentication. Authenticate API
+	// handlers after ServeMux routing so URL normalization cannot skip the check.
+	if path == base && base != "" && r.Method == "GET" {
+		http.Redirect(w, r, base+"/", 302)
+		return
+	}
+	if !strings.HasPrefix(path, base+"/") {
+		notFound(w, r)
+		return
+	}
+	if base != "" {
+		r = r.Clone(r.Context())
+		r.URL.Path = strings.TrimPrefix(path, base)
+		r.URL.RawPath = ""
+	}
+	_, pattern := s.mux.Handler(r)
+	public := pattern == "GET /"
+	if !public && s.cfg.Password != "" && !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="WebIRC"`)
+		send(w, 401, map[string]any{"error": "Unauthorized", "usernameRequired": s.cfg.Username != ""})
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	expected := s.cfg.Password
+	if s.cfg.Username != "" {
+		expected = s.cfg.Username + ":" + expected
+	}
+	auth := r.Header.Get("Authorization")
+	var value string
+	if strings.HasPrefix(auth, "Bearer ") {
+		value = auth[7:]
+	}
+	if strings.HasPrefix(auth, "Basic ") {
+		pair, err := base64.StdEncoding.DecodeString(auth[6:])
+		if err == nil {
+			if s.cfg.Username != "" {
+				value = string(pair)
+			} else {
+				_, value, _ = strings.Cut(string(pair), ":")
+			}
+		}
+	}
+	if r.URL.Path == "/ws" && value == "" {
+		value = r.URL.Query().Get("token")
+	}
+	a, b := sha256.Sum256([]byte(value)), sha256.Sum256([]byte(expected))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+func static(root fs.FS) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name == "" {
+			name = "index.html"
+		}
+		info, err := fs.Stat(root, name)
+		if err != nil || info.IsDir() {
+			if strings.Contains(name, ".") {
+				notFound(w, r)
+				return
+			}
+			name = "index.html"
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			notFound(w, r)
+			return
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		reader, ok := f.(io.ReadSeeker)
+		if err != nil || !ok || !info.Mode().IsRegular() {
+			notFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, name, info.ModTime(), reader)
+	}
+}
+
+func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
+	c := s.cfg
+	auth := c.ExternalAuth
+	if auth == "" {
+		switch {
+		case r.Header.Get("X-Authentik-Username") != "":
+			auth = "Authentik"
+		case r.Header.Get("Cf-Access-Authenticated-User-Email") != "":
+			auth = "Cloudflare Access"
+		case r.Header.Get("Remote-User") != "":
+			auth = "Reverse proxy"
+		}
+	}
+	send(w, 200, map[string]any{
+		"basePath": c.BasePath, "downloadDir": c.DownloadDir,
+		"incompleteDir": c.IncompleteDir, "configDir": c.ConfigDir,
+		"historyLimit": c.History, "authEnabled": c.Password != "",
+		"authUsernameEnabled": c.Password != "" && c.Username != "", "externalAuth": auth,
+	})
+}
+
+func (s *Server) networks() ([]models.PublicNetwork, error) {
+	rows, err := s.db.Networks()
+	result := make([]models.PublicNetwork, len(rows))
+	for i, n := range rows {
+		result[i] = n.PublicNetwork
+	}
+	return result, err
+}
+
+func (s *Server) state() (models.State, error) {
+	var v models.State
+	var err error
+	if v.Networks, err = s.networks(); err != nil {
+		return v, err
+	}
+	if v.Alerts, err = s.db.Alerts(); err != nil {
+		return v, err
+	}
+	if v.Transfers, err = s.db.Transfers(); err != nil {
+		return v, err
+	}
+	v.States = make([]models.NetworkState, len(v.Networks))
+	for i, n := range v.Networks {
+		v.States[i] = models.NetworkState{
+			NetworkID: n.ID, Nick: n.Nick, Status: "disconnected",
+			Buffers: []models.BufferState{{Target: models.Status, Users: []models.User{}}},
+		}
+	}
+	v.Offers = []models.PendingDccOffer{}
+	v.Settings = s.db.Settings().Public()
+	v.RequestRules = s.files.Rules().Rules
+	v.UiPrefs, v.UiPrefsInitialized = s.files.UI.Get()
+	return v, nil
+}
+
+func readPatch(w http.ResponseWriter, r *http.Request) config.Patch {
+	var p config.Patch
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil || json.Unmarshal(b, &p) != nil || p == nil {
+		respond(w, nil, errors.New("expected a JSON object"))
+		return nil
+	}
+	return p
+}
+
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	p := readPatch(w, r)
+	if p == nil {
+		return
+	}
+	s.change.Lock()
+	v, err := s.db.UpdateSettings(p)
+	if err == nil {
+		s.hub.push("settings_update", v.Public())
+	}
+	s.change.Unlock()
+	respond(w, v.Public(), err)
+}
+
+func (s *Server) preferences(w http.ResponseWriter, r *http.Request) {
+	p := readPatch(w, r)
+	if p == nil {
+		return
+	}
+	s.change.Lock()
+	v, err := s.files.UI.Update(p)
+	if err == nil {
+		s.hub.push("ui_prefs_update", v)
+	}
+	s.change.Unlock()
+	respond(w, v, err)
+}
+
+func (s *Server) saveNetwork(w http.ResponseWriter, r *http.Request) {
+	var p config.Patch
+	if r.Method != "DELETE" {
+		p = readPatch(w, r)
+		if p == nil {
+			return
+		}
+	}
+	s.change.Lock()
+	id := r.PathValue("id")
+	var result any = ok
+	var err error
+	if r.Method == "DELETE" {
+		err = s.db.DeleteNetwork(id)
+	} else {
+		var n models.Network
+		n, err = s.db.SaveNetwork(id, p)
+		result = n.PublicNetwork
+	}
+	if err == nil {
+		if v, e := s.state(); e == nil {
+			s.hub.push("init_state", v)
+		}
+	}
+	s.change.Unlock()
+	respond(w, result, err)
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	id := r.PathValue("id")
+	if id == "" {
+		id = q.Get("networkId")
+	}
+	target := q.Get("target")
+	before, limit := int64(9007199254740991), 100
+	var err error
+	if q.Has("before") {
+		before, err = strconv.ParseInt(q.Get("before"), 10, 64)
+	}
+	if q.Has("limit") && err == nil {
+		limit, err = strconv.Atoi(q.Get("limit"))
+	}
+	if err != nil || id == "" || !config.Atom(target) || limit < 1 || limit > 500 {
+		respond(w, nil, errors.New("invalid history query"))
+		return
+	}
+	items, err := s.db.History(id, target, before, limit)
+	respond(w, items, err)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	items, err := s.db.Search(r.URL.Query().Get("q"))
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	count, err := s.db.PackCount()
+	respond(w, map[string]any{"results": items, "warnings": []string{}, "totalIndexed": count}, err)
+}

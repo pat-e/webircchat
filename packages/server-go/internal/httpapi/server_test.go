@@ -1,0 +1,241 @@
+package httpapi
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"webircchat/internal/config"
+	"webircchat/internal/db"
+	"webircchat/internal/models"
+	"webircchat/internal/yamlstore"
+)
+
+type fixture struct {
+	t      *testing.T
+	server *httptest.Server
+	db     *db.DB
+	files  *yamlstore.Store
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setup(t *testing.T, base, user, password string) fixture {
+	t.Helper()
+	c, err := config.Load()
+	must(t, err)
+	c.ConfigDir = t.TempDir()
+	c.BasePath, c.Username, c.Password = base, user, password
+	d, err := db.Open(c)
+	must(t, err)
+	root := t.TempDir()
+	dist := filepath.Join(root, "packages/client/dist")
+	must(t, os.MkdirAll(dist, 0755))
+	for _, name := range []string{"index.html", "bundle.js"} {
+		must(t, os.WriteFile(filepath.Join(dist, name), []byte(name), 0644))
+	}
+	for _, name := range []string{"presets.yml", "presets_manual.yml", "request-rules.yml"} {
+		data, err := os.ReadFile(filepath.Join("../../../..", name))
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(root, name), data, 0600))
+	}
+	files, err := yamlstore.Open(c.ConfigDir, root)
+	must(t, err)
+	api := New(c, d, files)
+	server := httptest.NewServer(api)
+	t.Cleanup(func() { api.Close(); server.Close(); d.Close() })
+	return fixture{t, server, d, files}
+}
+
+func (f fixture) request(method, path, body, auth string, status int) string {
+	f.t.Helper()
+	r, err := http.NewRequest(method, f.server.URL+path, strings.NewReader(body))
+	must(f.t, err)
+	if auth != "" {
+		r.Header.Set("Authorization", auth)
+	}
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	res, err := f.server.Client().Do(r)
+	must(f.t, err)
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	must(f.t, err)
+	if res.StatusCode != status {
+		f.t.Fatalf("%s %s: %d want %d: %s", method, path, res.StatusCode, status, data)
+	}
+	if status == 401 && res.Header.Get("WWW-Authenticate") != `Basic realm="WebIRC"` {
+		f.t.Fatal("challenge missing")
+	}
+	return string(data)
+}
+
+func basic(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func TestAuthAndSPA(t *testing.T) {
+	f := setup(t, "/chat", "user", "p:ass")
+	for _, path := range []string{"/healthz", "/chat/healthz"} {
+		if !strings.Contains(f.request("GET", path, "", "", 200), `"ok":true`) {
+			t.Fatal(path)
+		}
+	}
+	for _, path := range []string{"/chat", "/chat/", "/chat/deep/link"} {
+		if f.request("GET", path, "", "", 200) != "index.html" {
+			t.Fatal(path)
+		}
+	}
+	if f.request("GET", "/chat/bundle.js", "", "", 200) != "bundle.js" {
+		t.Fatal("missing asset")
+	}
+	f.request("GET", "/chat/missing.js", "", "", 404)
+	f.request("GET", "/api/state", "", "", 404)
+	for _, path := range []string{"/chat/api", "/chat/api/state?token=user:p:ass", "/chat/ws", "/chat/api/unknown"} {
+		if !strings.Contains(f.request("GET", path, "", "", 401), `"usernameRequired":true`) {
+			t.Fatal(path)
+		}
+	}
+	f.request("GET", "/chat/api/unknown", "", "Bearer user:p:ass", 404)
+	f.request("GET", "/chat/api/state", "", basic("wrong:p:ass"), 401)
+	f.request("GET", "/chat/api/state", "", basic("user:p:ass"), 200)
+	f.request("GET", "/chat/api/state", "", "Bearer user:p:ass", 200)
+	f.request("POST", "/chat/api/networks", "{}", "", 401)
+}
+
+func TestPasswordOnly(t *testing.T) {
+	f := setup(t, "", "", "p:ass")
+	if !strings.Contains(f.request("GET", "/api/config", "", "", 401), `"usernameRequired":false`) {
+		t.Fatal("wrong challenge")
+	}
+	f.request("GET", "/api/state", "", basic("any:p:ass"), 200)
+	f.request("GET", "/api/state", "", "Bearer p:ass", 200)
+	f.request("GET", "/api/state", "", "Bearer any:p:ass", 401)
+}
+
+func TestNetworkHistoryAndSearch(t *testing.T) {
+	f := setup(t, "", "", "")
+	for _, body := range []string{`{}`, `{"host":"bad host"}`, `{"host":"good","nick":"bad\nnick"}`, `{"host":"good","port":0}`} {
+		f.request("POST", "/api/networks", body, "", 400)
+	}
+	data := f.request("POST", "/api/networks", `{"host":"good","tls":true,"saslPassword":"hidden","password":"server-secret","performCommands":["hidden"]}`, "", 200)
+	var n models.PublicNetwork
+	must(t, json.Unmarshal([]byte(data), &n))
+	if n.ID == "" || n.Port != 6697 {
+		t.Fatal(data)
+	}
+	path := "/api/networks/" + n.ID
+	for _, s := range []string{data, f.request("GET", "/api/networks", "", "", 200), f.request("GET", path, "", "", 200), f.request("PUT", path, `{"name":"new"}`, "", 200), f.request("GET", "/api/state", "", "", 200)} {
+		if strings.Contains(s, "server-secret") || strings.Contains(s, `"password"`) || strings.Contains(s, "saslPassword") || strings.Contains(s, "performCommands") {
+			t.Fatal(s)
+		}
+	}
+	saved, err := f.db.Network(n.ID)
+	must(t, err)
+	if saved.Password != "server-secret" || saved.Name != "new" {
+		t.Fatal(saved)
+	}
+	_, err = f.db.Message(models.Message{NetworkID: n.ID, Target: "#test", Text: "Announcement", DetectedPacks: []models.Pack{{Bot: "Bot", PackNumber: 1, Filename: "file.zip"}}})
+	must(t, err)
+	for _, url := range []string{path + "/messages?target=%23test", "/api/history?networkId=" + n.ID + "&target=%23TEST"} {
+		if !strings.Contains(f.request("GET", url, "", "", 200), "Announcement") {
+			t.Fatal(url)
+		}
+		f.request("GET", url+"&limit=501", "", "", 400)
+	}
+	for _, url := range []string{"/api/search", "/api/xdcc/search"} {
+		got := f.request("GET", url+"?q=file+bot", "", "", 200)
+		if !strings.Contains(got, "file.zip") || !strings.Contains(got, `"totalIndexed":1`) {
+			t.Fatal(got)
+		}
+	}
+	f.request("DELETE", path, "", "", 200)
+	if strings.TrimSpace(f.request("GET", "/api/networks", "", "", 200)) != "[]" {
+		t.Fatal("delete failed")
+	}
+}
+
+func TestYAMLReload(t *testing.T) {
+	f := setup(t, "/irc", "", "")
+	for _, name := range []string{"presets", "request-rules"} {
+		v := f.request("GET", "/irc/api/"+name, "", "", 200)
+		if strings.Contains(v, "warning") || !strings.Contains(v, "configPath") {
+			t.Fatal(v)
+		}
+	}
+	must(t, os.WriteFile(filepath.Join(f.files.Dir, "request-rules.yml"), []byte("rules: []"), 0600))
+	if !strings.Contains(f.request("GET", "/irc/api/state", "", "", 200), `"requestRules":[]`) {
+		t.Fatal("stale rules")
+	}
+	must(t, os.WriteFile(filepath.Join(f.files.Dir, "presets_manual.yml"), []byte("includeDefaults: false"), 0600))
+	if !strings.Contains(f.request("GET", "/irc/api/presets", "", "", 200), `"presets":[]`) {
+		t.Fatal("stale presets")
+	}
+}
+
+func TestWebSocketAndUpdates(t *testing.T) {
+	f := setup(t, "/chat", "admin", "pass")
+	const auth = "Bearer admin:pass"
+	url := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/chat/ws"
+	_, resp, err := websocket.DefaultDialer.Dial(url+"?token=wrong", nil)
+	if err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatal(resp, err)
+	}
+	resp.Body.Close()
+	ws, _, err := websocket.DefaultDialer.Dial(url+"?token=admin%3Apass", nil)
+	must(t, err)
+	defer ws.Close()
+	read := func(kind string) string {
+		t.Helper()
+		must(t, ws.SetReadDeadline(time.Now().Add(5*time.Second)))
+		var event struct {
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
+		}
+		must(t, ws.ReadJSON(&event))
+		if event.Type != kind || strings.Contains(string(event.Data), "secret") {
+			t.Fatalf("%s %s", event.Type, event.Data)
+		}
+		return string(event.Data)
+	}
+	initial := read("init_state")
+	if initial != strings.TrimSpace(f.request("GET", "/chat/api/state", "", auth, 200)) {
+		t.Fatal(initial)
+	}
+	for _, key := range []string{"alerts", "networks", "states", "offers", "transfers"} {
+		if !strings.Contains(initial, `"`+key+`":[]`) {
+			t.Fatal(initial)
+		}
+	}
+	f.request("PATCH", "/chat/api/settings", `{"maxPerBot":0}`, auth, 400)
+	v := f.request("PATCH", "/chat/api/settings", `{"defaultNickServPassword":"secret"}`, auth, 200)
+	if strings.Contains(v, "secret") || !strings.Contains(v, `"hasDefaultNickServPassword":true`) || read("settings_update") != strings.TrimSpace(v) {
+		t.Fatal(v)
+	}
+	if v != f.request("GET", "/chat/api/settings", "", auth, 200) {
+		t.Fatal("settings changed")
+	}
+	f.request("PATCH", "/chat/api/ui-prefs", `{"bogus":true}`, auth, 400)
+	v = f.request("PATCH", "/chat/api/ui-prefs", `{"monospace":true}`, auth, 200)
+	if read("ui_prefs_update") != strings.TrimSpace(v) || v != f.request("GET", "/chat/api/ui-prefs", "", auth, 200) {
+		t.Fatal(v)
+	}
+	f.request("POST", "/chat/api/networks", `{"host":"irc.test","password":"secret"}`, auth, 200)
+	state := read("init_state")
+	if !strings.Contains(state, `"target":"*status"`) || !strings.Contains(state, `"uiPrefsInitialized":true`) || strings.Contains(state, `"defaultNickServPassword"`) {
+		t.Fatal(state)
+	}
+}

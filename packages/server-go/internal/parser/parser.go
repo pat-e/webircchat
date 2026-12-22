@@ -1,0 +1,194 @@
+package parser
+
+import (
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"webircchat/internal/models"
+)
+
+type ParsedIrcURL struct {
+	Host     string   `json:"host"`
+	Port     int      `json:"port"`
+	TLS      bool     `json:"tls"`
+	Channels []string `json:"channels"`
+}
+
+type SmartPaste struct {
+	URLs     []ParsedIrcURL `json:"urls"`
+	Requests []models.Pack  `json:"requests"`
+}
+
+var (
+	ircURL = regexp.MustCompile(`(?i)\b(ircs?)://(\[[\da-f:]+\]|[\w.-]+)(?::(\d+))?(?:/([^\s?<>]*))?`)
+	nibl   = regexp.MustCompile(`(?i)nibl\.co\.uk/bots/([^/?\s]+)`)
+	xdcc   = regexp.MustCompile(`(?i)(?:(?:/msg\s+|!|(?:^|\s))([^\s!/:]{1,128}):?\s+)?\bxdcc\s+(s?(?:send|batch))\s+((?:#?\d+(?:-#?\d+)?)(?:\s*,\s*#?\d+(?:-#?\d+)?)*)`)
+)
+
+func decode(s string) string {
+	if v, err := url.PathUnescape(s); err == nil && utf8.ValidString(v) {
+		return v
+	}
+	return s
+}
+
+func ParseSmartPaste(text, defaultBot string) SmartPaste {
+	out := SmartPaste{URLs: []ParsedIrcURL{}, Requests: []models.Pack{}}
+	last := defaultBot
+	for _, line := range strings.Split(text, "\n") {
+		for _, m := range ircURL.FindAllStringSubmatch(line, -1) {
+			u := ParsedIrcURL{Host: strings.Trim(m[2], "[]"), TLS: len(m[1]) == 4, Port: 6667, Channels: []string{}}
+			if u.TLS {
+				u.Port = 6697
+			}
+			if m[3] != "" {
+				u.Port, _ = strconv.Atoi(m[3])
+			}
+			for _, ch := range strings.Split(decode(m[4]), ",") {
+				if ch == "" {
+					continue
+				}
+				if ch[0] != '#' && ch[0] != '&' {
+					ch = "#" + ch
+				}
+				u.Channels = append(u.Channels, ch)
+			}
+			out.URLs = append(out.URLs, u)
+		}
+		if m := nibl.FindStringSubmatch(line); m != nil {
+			last = decode(m[1])
+		}
+		for _, m := range xdcc.FindAllStringSubmatch(line, -1) {
+			if bot := strings.TrimSuffix(strings.TrimPrefix(m[1], "<"), ">"); bot != "" {
+				last = bot
+			}
+			cmd := strings.ToLower(m[2])
+			ssl := cmd == "ssend" || cmd == "sbatch"
+			for _, part := range strings.Split(strings.ReplaceAll(m[3], "#", ""), ",") {
+				a, b, ok := strings.Cut(strings.TrimSpace(part), "-")
+				if !ok {
+					b = a
+				}
+				start, e1 := strconv.Atoi(a)
+				end, e2 := strconv.Atoi(b)
+				if e1 != nil || e2 != nil || start < 1 || int64(end) > 9007199254740991 || end-start > 1000 {
+					continue
+				}
+				for n := start; n <= end && len(out.Requests) < 1000; n++ {
+					out.Requests = append(out.Requests, models.Pack{Bot: last, PackNumber: n, SSL: ssl})
+				}
+			}
+		}
+	}
+	return out
+}
+
+var (
+	controls           = regexp.MustCompile(`\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]`)
+	packLine           = regexp.MustCompile(`(?i)^[^\w#\[/]*\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$`)
+	size               = regexp.MustCompile(`(?i)[\[(]\s*([\d.]+\s*[KMGT]i?B?)\s*[\])]`)
+	removeFromFilename = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)(?:/msg\s+[^\s]+\s+)?xdcc\s+s?(?:send|batch)\s+#?\d+.*$`),
+		regexp.MustCompile(`(?i)^\s*(?:\[(?:NEW|PACK|XDCC)\]|New Pack:)\s*`),
+		regexp.MustCompile(`\s*(?:::|--|\||-)\s*$`),
+		regexp.MustCompile(`(?i)[\[(]\s*[\d.]+\s*[KMGT]i?B?\s*[\])]\s*$`),
+	}
+	announce = regexp.MustCompile(`(?i)\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^\*{2,}\s+\S.*\s+\*{2,}$`)
+	wait     = regexp.MustCompile(`(?i)(using this nick|connected|online|wait|try again|cooldown|please wait).{0,45}?(?:at least\s+|for\s+|in\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?)\b`)
+)
+
+func clean(text string) string { return strings.TrimSpace(controls.ReplaceAllString(text, "")) }
+
+func ParsePackAnnouncements(text, bot string) []models.Pack {
+	text = clean(text)
+	if m := packLine.FindStringSubmatch(text); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return []models.Pack{{Bot: bot, PackNumber: n, Size: m[2], Filename: m[3]}}
+	}
+	packs := ParseSmartPaste(text, bot).Requests
+	if len(packs) == 1 {
+		name := text
+		for _, re := range removeFromFilename {
+			name = re.ReplaceAllString(name, "")
+		}
+		name = strings.TrimSpace(name)
+		if utf8.RuneCountInString(name) >= 3 {
+			packs[0].Filename = name
+			if m := size.FindStringSubmatch(text); m != nil {
+				packs[0].Size = m[1]
+			}
+		}
+	}
+	return packs
+}
+
+func IsXdccAnnounce(m models.Message) bool {
+	return (m.Type == "privmsg" || m.Type == "notice") && (len(m.DetectedPacks) > 0 || announce.MatchString(clean(m.Text)))
+}
+
+type WaitDuration struct {
+	Seconds int    `json:"seconds"`
+	Kind    string `json:"kind"`
+}
+
+func ParseWaitDurationSeconds(text string) *WaitDuration {
+	m := wait.FindStringSubmatch(clean(text))
+	if m == nil {
+		return nil
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil || n <= 0 || n > 3600 {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(m[3]), "m") {
+		n *= 60
+	}
+	kind := "wait"
+	switch strings.ToLower(m[1]) {
+	case "using this nick":
+		kind = "nick"
+	case "connected", "online":
+		kind = "connect"
+	}
+	return &WaitDuration{n, kind}
+}
+
+var (
+	credential = regexp.MustCompile(`(?i)^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY|CONFIRM)\s+`)
+	email      = regexp.MustCompile(`^\S+\s+(\S+@\S+)$`)
+	reply      = regexp.MustCompile(`(?i)(\b(?:with(?:\s+the)?\s+password|your\s+password\s+is|password\s+(?:is|has\s+been\s+(?:set|changed)\s+to|was\s+set\s+to)|pass(?:word)?\s*[:=])\s*(?:[\x02\x1f\x1d\x1e\x16\x0f]|\x03\d{0,2}(?:,\d{1,2})?)*)([^\s\x02\x1f\x1d\x1e\x16\x0f]+)`)
+)
+
+func MaskNickServCommand(text string) string {
+	m := credential.FindStringSubmatch(text)
+	if m == nil {
+		return text
+	}
+	out := m[1] + " ********"
+	if strings.EqualFold(m[1], "register") {
+		if parts := email.FindStringSubmatch(text[len(m[0]):]); parts != nil {
+			out += " " + parts[1]
+		}
+	}
+	return out
+}
+
+func MaskNickServReply(text string, secrets []string) string {
+	text = reply.ReplaceAllStringFunc(text, func(match string) string {
+		m := reply.FindStringSubmatch(match)
+		core := strings.TrimRight(m[2], ".,;!?")
+		if core == "" {
+			return match
+		}
+		return m[1] + "********" + m[2][len(core):]
+	})
+	for _, s := range secrets {
+		if utf8.RuneCountInString(s) >= 4 {
+			text = strings.ReplaceAll(text, s, "********")
+		}
+	}
+	return text
+}

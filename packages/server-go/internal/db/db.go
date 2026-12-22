@@ -1,0 +1,296 @@
+package db
+
+import (
+	"cmp"
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+	"webircchat/internal/config"
+	"webircchat/internal/models"
+)
+
+//go:embed schema.sql
+var schema string
+
+type DB struct {
+	sql *sql.DB
+	// Serialize read-modify-write operations and advance pruning only on commit.
+	mu                 sync.Mutex
+	settings, defaults models.Settings
+	history            int
+	sincePrune         map[string]int
+}
+
+func Open(c config.Config) (*DB, error) {
+	if err := os.MkdirAll(c.ConfigDir, 0755); err != nil {
+		return nil, err
+	}
+	conn, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
+	if err != nil {
+		return nil, err
+	}
+	// v1 uses one connection. Keep its connection-local PRAGMAs on all queries.
+	conn.SetMaxOpenConns(1)
+	d := &DB{sql: conn, defaults: c.Defaults, history: c.History, sincePrune: map[string]int{}}
+	if err = d.initialize(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *DB) Close() error { return d.sql.Close() }
+
+func (d *DB) initialize() error {
+	if _, err := d.sql.Exec(schema); err != nil {
+		return err
+	}
+	return d.transaction(func(tx *sql.Tx) error {
+		for _, m := range []struct{ table, column string }{
+			{"xdcc_transfers", "autoResume"}, {"networks", "saslEnabled"}, {"networks", "saslUseNickServ"},
+		} {
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", m.table, m.column).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			if _, err := tx.Exec("ALTER TABLE " + m.table + " ADD COLUMN " + m.column + " INTEGER DEFAULT 0"); err != nil {
+				return err
+			}
+			if m.column == "saslEnabled" {
+				if _, err := tx.Exec("UPDATE networks SET saslEnabled=1 WHERE COALESCE(saslUsername,'') != ''"); err != nil {
+					return err
+				}
+			}
+		}
+		rows, err := tx.Query("SELECT key,value FROM settings")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		saved := config.Patch{}
+		for rows.Next() {
+			var k, v string
+			if err = rows.Scan(&k, &v); err != nil {
+				return err
+			}
+			saved[k] = json.RawMessage(v)
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		changed := config.Patch{}
+		if string(saved["debugShowPasswords"]) == "true" {
+			saved["debugShowPasswords"] = json.RawMessage("false")
+			changed["debugShowPasswords"] = saved["debugShowPasswords"]
+		}
+		d.settings = d.defaults
+		if err = saved.Apply(&d.settings, true); err != nil {
+			return err
+		}
+		if err = config.ValidateSettings(d.settings); err != nil {
+			return err
+		}
+		if d.settings.DefaultUsername == "" {
+			d.settings.DefaultUsername = config.RandomWirc()
+			changed["defaultUsername"], _ = json.Marshal(d.settings.DefaultUsername)
+		}
+		return saveFields(tx, changed)
+	})
+}
+
+func (d *DB) transaction(fn func(*sql.Tx) error) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func saveFields(tx *sql.Tx, p config.Patch) error {
+	for k, v := range p {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO settings VALUES(?,?)", k, string(v)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) Settings() models.Settings {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.settings
+}
+
+func (d *DB) UpdateSettings(p config.Patch) (models.Settings, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.settings
+	delete(p, "hasDefaultNickServPassword")
+	if err := p.Apply(&s, true); err != nil {
+		return d.settings, err
+	}
+	if err := config.ValidateSettings(s); err != nil {
+		return d.settings, err
+	}
+	fields, err := config.Fields(s)
+	if err != nil {
+		return d.settings, err
+	}
+	err = d.transaction(func(tx *sql.Tx) error { return saveFields(tx, fields) })
+	if err == nil {
+		d.settings = s
+	}
+	return d.settings, err
+}
+
+func (d *DB) Reset() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.defaults
+	s.DefaultUsername = config.RandomWirc()
+	err := d.transaction(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM alerts; DELETE FROM messages; DELETE FROM channel_packs; DELETE FROM xdcc_transfers; DELETE FROM networks; DELETE FROM settings;"); err != nil {
+			return err
+		}
+		name, _ := json.Marshal(s.DefaultUsername)
+		return saveFields(tx, config.Patch{"defaultUsername": name})
+	})
+	if err == nil {
+		d.settings = s
+		clear(d.sincePrune)
+	}
+	return err
+}
+
+type scanner interface{ Scan(...any) error }
+
+func list[T any](db *sql.DB, read func(scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []T{}
+	for rows.Next() {
+		item, err := read(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+// Explicit columns also work on upgraded databases where ALTER changed order.
+func upsert(table, columns string) string {
+	var updates []string
+	for _, c := range strings.Split(columns, ",") {
+		if c != "id" {
+			updates = append(updates, c+"=excluded."+c)
+		}
+	}
+	return "INSERT INTO " + table + " (" + columns + ") VALUES (?" + strings.Repeat(",?", len(updates)) + ") ON CONFLICT(id) DO UPDATE SET " + strings.Join(updates, ",")
+}
+
+const networkColumns = "id,name,host,port,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslEnabled,saslUseNickServ,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt"
+
+// better-sqlite3 binds JS numbers as REAL in columns without type affinity.
+// Cast integral values on read, preserving the original v1 tables and records.
+const networkSelect = `SELECT id,name,host,port,CAST(tls AS INTEGER),CAST(rejectUnauthorized AS INTEGER),
+nick,altNick,username,realname,password,saslEnabled,saslUseNickServ,saslUsername,saslPassword,
+autoJoin,performCommands,CAST(autoConnect AS INTEGER),CAST(createdAt AS INTEGER) FROM networks`
+
+var saveNetwork = upsert("networks", networkColumns)
+
+func readNetwork(r scanner) (models.Network, error) {
+	var n models.Network
+	var join, perform string
+	err := r.Scan(&n.ID, &n.Name, &n.Host, &n.Port, &n.TLS, &n.RejectUnauthorized,
+		&n.Nick, &n.AltNick, &n.Username, &n.Realname, &n.Password, &n.SASLEnabled,
+		&n.SASLUseNickServ, &n.SASLUsername, &n.SASLPassword, &join, &perform, &n.AutoConnect,
+		&n.CreatedAt)
+	if err == nil {
+		err = json.Unmarshal([]byte(join), &n.AutoJoin)
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(perform), &n.PerformCommands)
+	}
+	return n, err
+}
+
+func (d *DB) Networks() ([]models.Network, error) {
+	return list(d.sql, readNetwork, networkSelect)
+}
+
+func (d *DB) Network(id string) (models.Network, error) {
+	n, err := readNetwork(d.sql.QueryRow(networkSelect+" WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errors.New("Unknown network")
+	}
+	return n, err
+}
+
+func (d *DB) SaveNetwork(id string, p config.Patch) (models.Network, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var n models.Network
+	if id != "" {
+		var err error
+		n, err = d.Network(id)
+		if err != nil {
+			return n, err
+		}
+	} else {
+		s := d.settings
+		n.PublicNetwork = models.PublicNetwork{
+			ID: uuid.NewString(), CreatedAt: time.Now().UnixMilli(),
+			Nick: cmp.Or(s.DefaultNick, config.RandomWirc()), AltNick: s.DefaultAltNick,
+			Username: cmp.Or(s.DefaultUsername, config.RandomWirc()),
+			Realname: cmp.Or(s.DefaultRealname, "WebIRC"),
+			Port:     6667, AutoJoin: []string{},
+		}
+		if string(p["tls"]) == "true" {
+			n.Port = 6697
+		}
+		n.PerformCommands = []string{}
+	}
+	delete(p, "id")
+	delete(p, "createdAt")
+	if err := p.Apply(&n, false); err != nil {
+		return n, err
+	}
+	if err := config.ValidateNetwork(n); err != nil {
+		return n, err
+	}
+	n.Name = cmp.Or(n.Name, n.Host)
+	join, _ := json.Marshal(n.AutoJoin)
+	perform, _ := json.Marshal(n.PerformCommands)
+	_, err := d.sql.Exec(saveNetwork, n.ID, n.Name, n.Host, n.Port,
+		n.TLS, n.RejectUnauthorized, n.Nick, n.AltNick, n.Username, n.Realname,
+		n.Password, n.SASLEnabled, n.SASLUseNickServ, n.SASLUsername, n.SASLPassword, string(join),
+		string(perform), n.AutoConnect, n.CreatedAt)
+	return n, err
+}
+
+func (d *DB) DeleteNetwork(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec("DELETE FROM networks WHERE id=?", id)
+	return err
+}

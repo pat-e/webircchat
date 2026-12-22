@@ -1,0 +1,262 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"webircchat/internal/config"
+	"webircchat/internal/models"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func patch(t *testing.T, s string) config.Patch {
+	t.Helper()
+	var p config.Patch
+	check(t, json.Unmarshal([]byte(s), &p))
+	return p
+}
+
+func conf(t *testing.T) config.Config {
+	c, err := config.Load()
+	check(t, err)
+	c.ConfigDir = t.TempDir()
+	return c
+}
+
+func open(t *testing.T, c config.Config) *DB {
+	t.Helper()
+	d, err := Open(c)
+	check(t, err)
+	t.Cleanup(func() { d.Close() })
+	return d
+}
+
+func network(t *testing.T, d *DB) models.Network {
+	n, err := d.SaveNetwork("", patch(t, `{"host":"irc.test","tls":true,"performCommands":["/msg NickServ IDENTIFY mypass"]}`))
+	check(t, err)
+	return n
+}
+
+func TestSchema(t *testing.T) {
+	d := open(t, conf(t))
+	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "busy_timeout": "5000", "cache_size": "-16000", "temp_store": "2", "foreign_keys": "1"} {
+		var got string
+		check(t, d.sql.QueryRow("PRAGMA "+name).Scan(&got))
+		if got != want {
+			t.Errorf("%s=%s", name, got)
+		}
+	}
+	for _, table := range []string{"networks", "settings", "messages", "channel_packs", "xdcc_transfers", "alerts"} {
+		var count int
+		check(t, d.sql.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
+	}
+}
+
+func TestLegacyMigrationAndNodeNumericTypes(t *testing.T) {
+	c := conf(t)
+	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
+	check(t, err)
+	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "").Replace(schema)
+	_, err = old.Exec(legacy + `
+ INSERT INTO networks VALUES('n','name','host',6697,1.0,0.0,'nick','','user','real','pw','account','secret','[]','[]',1.0,1700000000000.0);
+ INSERT INTO messages VALUES(1,'n','#a','notice','nick','test',1700000000001.0,1.0,'[]');
+ INSERT INTO channel_packs VALUES(1,'n','#a','bot',2.0,'demo','2G',2147483648.0,1700000000000.0);
+ INSERT INTO xdcc_transfers VALUES('t','n','#a','bot',2.0,'demo',2147483648.0,1073741824.0,'paused',NULL,NULL,'',NULL,NULL,NULL,0.0,NULL,1.0,1700000000000.0,1700000000001.0,NULL);`)
+	check(t, err)
+	check(t, old.Close())
+	d := open(t, c)
+	n, err := d.Network("n")
+	check(t, err)
+	if !n.SASLEnabled || n.SASLUseNickServ || !n.TLS || !n.AutoConnect || n.CreatedAt != 1700000000000 {
+		t.Fatal(n)
+	}
+	msgs, err := d.History("n", "#A", 10, 5)
+	check(t, err)
+	if len(msgs) != 1 || !msgs[0].IsMention || msgs[0].Timestamp != 1700000000001 {
+		t.Fatal(msgs)
+	}
+	results, err := d.Search("demo")
+	check(t, err)
+	if len(results) != 1 || *results[0].SizeBytes != 2147483648 {
+		t.Fatal(results)
+	}
+	transfers, err := d.Transfers()
+	check(t, err)
+	if len(transfers) != 1 || transfers[0].AutoResume || *transfers[0].TotalBytes != 2147483648 {
+		t.Fatal(transfers)
+	}
+	n, err = d.SaveNetwork("n", patch(t, `{"name":"new","id":"other"}`))
+	check(t, err)
+	if n.ID != "n" || n.Password != "pw" || n.SASLPassword != "secret" {
+		t.Fatal(n)
+	}
+}
+
+func TestSettingsAndNetworks(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	s, err := d.UpdateSettings(patch(t, `{"defaultNick":"new","debugShowPasswords":true,"defaultNickServPassword":"secret"}`))
+	check(t, err)
+	if !s.Public().HasDefaultNickServPassword {
+		t.Fatal(s)
+	}
+	n := network(t, d)
+	if n.Name != n.Host || n.Port != 6697 || n.Nick != "new" || !strings.HasPrefix(n.Username, "wirc") {
+		t.Fatal(n)
+	}
+	_, err = d.UpdateSettings(patch(t, `{"hasDefaultNickServPassword":false,"maxPerBot":5}`))
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	s = d.Settings()
+	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords {
+		t.Fatal(s)
+	}
+	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`} {
+		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
+			t.Error(body)
+		}
+	}
+}
+
+func TestHistoryAndMasking(t *testing.T) {
+	c := conf(t)
+	c.History = 2
+	d := open(t, c)
+	n := network(t, d)
+	_, err := d.UpdateSettings(patch(t, `{"defaultNickServPassword":"private"}`))
+	check(t, err)
+	for _, m := range []models.Message{
+		{Text: "gone"}, {FromNick: "me", Text: "REGISTER abc mail@example.org"}, {FromNick: "NickServ", Text: "mypass and private"},
+	} {
+		m.NetworkID = n.ID
+		m.Target = "NickServ"
+		_, err = d.Message(m)
+		check(t, err)
+	}
+	history, err := d.History(n.ID, "nickserv", 99, 10)
+	check(t, err)
+	if len(history) != 2 || history[0].Text != "REGISTER ******** mail@example.org" || history[1].Text != "******** and ********" {
+		t.Fatal(history)
+	}
+	page, err := d.History(n.ID, "NickServ", history[1].ID, 1)
+	check(t, err)
+	if len(page) != 1 || page[0].ID != history[0].ID {
+		t.Fatal(page)
+	}
+	var raw string
+	check(t, d.sql.QueryRow("SELECT text FROM messages WHERE id=?", history[1].ID).Scan(&raw))
+	if raw != "mypass and private" {
+		t.Fatal(raw)
+	}
+}
+
+func TestBatchedPruning(t *testing.T) {
+	c := conf(t)
+	c.History = 100
+	d := open(t, c)
+	m := models.Message{NetworkID: network(t, d).ID, Target: "#test"}
+	add := func(count, want int) {
+		t.Helper()
+		for range count {
+			_, err := d.Message(m)
+			check(t, err)
+		}
+		rows, err := d.History(m.NetworkID, "#TEST", 1000, 500)
+		check(t, err)
+		if len(rows) != want {
+			t.Fatalf("got %d want %d", len(rows), want)
+		}
+	}
+	add(199, 199)
+	add(1, 100)
+	add(3, 103)
+	check(t, d.Close())
+	d = open(t, c)
+	add(1, 100)
+}
+
+func TestLiteralPackSearchAndCascade(t *testing.T) {
+	d := open(t, conf(t))
+	m := models.Message{NetworkID: network(t, d).ID, Target: "#Test", DetectedPacks: []models.Pack{
+		{Bot: "Bot", PackNumber: 1, Filename: `A_100%\demo`, Size: "1.5 GiB"}, {Bot: "Bot", PackNumber: 2, Filename: "Ax100zdemo"}, {Bot: "Bot", PackNumber: 3},
+	}}
+	_, err := d.Message(m)
+	check(t, err)
+	for q, want := range map[string]int{"BOT TEST  demo demo": 2, `\`: 1, "%": 1, "_": 1, "demo absent": 0, "": 2} {
+		got, err := d.Search(q)
+		check(t, err)
+		if len(got) != want {
+			t.Error(q, got)
+		}
+	}
+	_, size, err := d.PackInfo(m.NetworkID, "BOT", 1)
+	check(t, err)
+	if *size != 1610612736 {
+		t.Fatal(size)
+	}
+	m.DetectedPacks = []models.Pack{{Bot: "bot", PackNumber: 1, Filename: "replacement"}}
+	_, err = d.Message(m)
+	check(t, err)
+	bots, err := d.ChannelBots(m.NetworkID, "#test")
+	check(t, err)
+	if len(bots) != 1 {
+		t.Fatal(bots)
+	}
+	count, err := d.PackCount()
+	check(t, err)
+	if count != 2 {
+		t.Fatal(count)
+	}
+	check(t, d.DeleteNetwork(m.NetworkID))
+	count, err = d.PackCount()
+	check(t, err)
+	if count != 0 {
+		t.Fatal(count)
+	}
+}
+
+func TestTransfersAlertsAndReset(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	v := models.Transfer{ID: "first", NetworkID: n.ID, AutoResume: true, Status: "paused"}
+	check(t, d.SaveTransfer(v))
+	v.Status = "queued"
+	check(t, d.SaveTransfer(v))
+	ts, err := d.Transfers()
+	check(t, err)
+	if len(ts) != 1 || ts[0] != v {
+		t.Fatal(ts)
+	}
+	a := models.Alert{ID: "a", Status: "active", Count: 1}
+	check(t, d.SaveAlert(a))
+	a.Count++
+	check(t, d.SaveAlert(a))
+	alerts, err := d.ActiveAlerts()
+	check(t, err)
+	if len(alerts) != 1 || alerts[0] != a {
+		t.Fatal(alerts)
+	}
+	check(t, d.DeleteAlerts([]string{"a"}))
+	check(t, d.SaveAlert(a))
+	check(t, d.Reset())
+	for _, table := range []string{"networks", "alerts", "xdcc_transfers", "settings"} {
+		var count int
+		check(t, d.sql.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
+		if table == "settings" {
+			count--
+		}
+		if count != 0 {
+			t.Fatal(table)
+		}
+	}
+}

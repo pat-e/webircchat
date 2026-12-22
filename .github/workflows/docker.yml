@@ -17,6 +17,23 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  go-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/server-go
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/server-go/go.mod
+          cache-dependency-path: packages/server-go/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build ./...
+
   docker:
     needs: ci
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))

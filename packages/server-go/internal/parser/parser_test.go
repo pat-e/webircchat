@@ -1,0 +1,120 @@
+package parser
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+
+	"webircchat/internal/models"
+)
+
+func TestURLs(t *testing.T) {
+	urls := ParseSmartPaste("irc://irc.test:7000/#one,two ircs://host/%23foo irc://[::1]/&dev,%ZZ", "").URLs
+	want := []ParsedIrcURL{{"irc.test", 7000, false, []string{"#one", "#two"}}, {"host", 6697, true, []string{"#foo"}}, {"::1", 6667, false, []string{"&dev", "#%ZZ"}}}
+	if !reflect.DeepEqual(urls, want) {
+		t.Fatal(urls)
+	}
+}
+
+func TestNIBL(t *testing.T) {
+	bot := "ASource|Gerozaemon"
+	reqs := ParseSmartPaste("/msg "+bot+" xdcc send #70,#71\nhttps://nibl.co.uk/bots/ASource%7CGerozaemon\nxdcc send 72", "").Requests
+	if len(reqs) != 3 {
+		t.Fatal(reqs)
+	}
+	for i, p := range reqs {
+		if p.Bot != bot || p.PackNumber != 70+i || p.SSL {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestBatch(t *testing.T) {
+	requests := ParseSmartPaste("/msg Bot xdcc batch 10-15\nxdcc batch 10,12,15-17", "").Requests
+	var numbers []int
+	for _, p := range requests {
+		numbers = append(numbers, p.PackNumber)
+		if p.Bot != "Bot" {
+			t.Fatal(p)
+		}
+	}
+	if !slices.Equal(numbers, []int{10, 11, 12, 13, 14, 15, 10, 12, 15, 16, 17}) {
+		t.Fatal(numbers)
+	}
+	for _, cmd := range []string{"ssend", "sbatch"} {
+		reqs := ParseSmartPaste("<Bot>: xdcc "+cmd+" #0,1-1002,2-1002,1004", "").Requests
+		if len(reqs) != 1000 || !reqs[0].SSL || reqs[0].Bot != "Bot" || reqs[999].PackNumber != 1001 {
+			t.Fatal(cmd, len(reqs))
+		}
+	}
+}
+
+func TestPacks(t *testing.T) {
+	for _, c := range []struct{ text, bot, size, name string }{
+		{"#123  4x [1.2G] Some.Release.mkv", "Bot", "1.2G", "Some.Release.mkv"},
+		{"[#123] [850M] file.zip", "Bot", "850M", "file.zip"},
+		{"!bot xdcc send #123", "bot", "", "!bot"},
+		{"\x0304[NEW] A Movie (2 GiB) :: /msg Fred xdcc ssend #123", "Fred", "2 GiB", "A Movie"},
+	} {
+		packs := ParsePackAnnouncements(c.text, "Bot")
+		if len(packs) != 1 || packs[0].Bot != c.bot || packs[0].Size != c.size || packs[0].Filename != c.name || packs[0].PackNumber != 123 {
+			t.Errorf("%q: %+v", c.text, packs)
+		}
+	}
+}
+
+func TestAnnouncements(t *testing.T) {
+	for _, text := range []string{
+		"** BEAST **", "** Welcome to the b0nez Yard **", "** (¯`·._.·[ Brought to you by #THE.SOURCE® ]·._.·´¯) **",
+		"  \x0304,01** \x02BEAST\x02 **\x0f  ", "\x02** Welcome to the \x0312b0nez Yard **\x0f",
+		"For a listing type /msg Bot xdcc list", "To stop this listing type /msg Bot xdcc stop", "To request details type /msg Bot xdcc info",
+		"Total transferred: 12 GB", "Current bandwidth: 150 KB/s", "Record bandwidth: 800 KB/s", "/msg Bot xdcc queue",
+	} {
+		t.Run(text, func(t *testing.T) {
+			for _, kind := range []string{"privmsg", "notice", "action"} {
+				if IsXdccAnnounce(models.Message{Type: kind, Text: text}) != (kind != "action") {
+					t.Fatal(kind)
+				}
+			}
+		})
+	}
+	for _, text := range []string{"**bold**", "this is **important** text", "hello **world**", "Anyone around?", "I'm looking for a listing of channels", "Search results for current bandwidth: 0 matches"} {
+		t.Run(text, func(t *testing.T) {
+			if IsXdccAnnounce(models.Message{Type: "privmsg", Text: text}) {
+				t.Fatal(text)
+			}
+		})
+	}
+	if !IsXdccAnnounce(models.Message{Type: "notice", DetectedPacks: []models.Pack{{}}}) {
+		t.Fatal("missed packs")
+	}
+}
+
+func TestWait(t *testing.T) {
+	for text, want := range map[string]*WaitDuration{
+		"You must have been using this nick for at least 30 seconds to register.":       {30, "nick"},
+		"You must be connected for at least 60 seconds before you can use this command": {60, "connect"},
+		"try again in \x02 2 mins": {120, "wait"}, "online for 3 sec": {3, "connect"}, "wait 3601 seconds": nil, "wait 0 minutes": nil, "2 mins": nil,
+	} {
+		if got := ParseWaitDurationSeconds(text); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}
+
+func TestMasks(t *testing.T) {
+	for in, want := range map[string]string{
+		" REGISTER abc test@example.net": "REGISTER ******** test@example.net", "identify foo": "identify ********", "SET PASSWORD foo": "SET PASSWORD ********", "VERIFY x": "VERIFY ********", "CONFIRM foo": "CONFIRM ********", "HELP REGISTER": "HELP REGISTER",
+	} {
+		if got := MaskNickServCommand(in); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+	for in, want := range map[string]string{
+		"Your password is \x02abc\x02.": "Your password is \x02********\x02.", "pass: foo!?": "pass: ********!?", "password has been set to abc.": "password has been set to ********.", "ok custom and xy": "ok ******** and xy",
+	} {
+		if got := MaskNickServReply(in, []string{"custom", "xy"}); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+}

@@ -1,0 +1,174 @@
+package yamlstore
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"webircchat/internal/config"
+	"webircchat/internal/models"
+)
+
+type Preferences struct {
+	mu          sync.Mutex
+	path        string
+	initialized bool
+	data        models.UiPrefs
+}
+
+func loadPreferences(dir string) *Preferences {
+	p := &Preferences{path: filepath.Join(dir, "ui.yml"), data: models.UiPrefs{
+		ShowEvents: true, UserListOpen: true, NetworkSort: "alpha", NetworkOrder: []string{}, Muted: map[string]models.MuteEntry{}, KeepUnread: []string{}, Hidden: []string{},
+	}}
+	data, err := os.ReadFile(p.path)
+	if errors.Is(err, os.ErrNotExist) {
+		alias := filepath.Join(dir, "ui-prefs.yml")
+		data, err = os.ReadFile(alias)
+		if errors.Is(err, os.ErrNotExist) {
+			return p
+		}
+		p.path = alias
+	}
+	p.initialized = true
+	var raw map[string]any
+	if err == nil {
+		err = yaml.Unmarshal(data, &raw)
+	}
+	if err == nil && raw != nil {
+		var patch config.Patch
+		patch, err = config.Fields(raw)
+		if err == nil {
+			var next models.UiPrefs
+			next, err = merge(p.data, patch)
+			if err == nil {
+				p.data = next
+				p.Get()
+				return p
+			}
+		}
+	}
+	slog.Warn("Invalid UI preferences", "path", p.path, "error", err)
+	return p
+}
+
+func unique(items []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, v := range items {
+		if v != "" && !seen[v] {
+			out = append(out, v)
+			seen[v] = true
+		}
+	}
+	return out
+}
+
+func merge(next models.UiPrefs, patch config.Patch) (models.UiPrefs, error) {
+	// Start with fresh collections. A patch replaces each supplied list or map.
+	next.Muted = maps.Clone(next.Muted)
+	if _, ok := patch["muted"]; ok {
+		next.Muted = nil
+	}
+	next.NetworkOrder = slices.Clone(next.NetworkOrder)
+	next.KeepUnread = slices.Clone(next.KeepUnread)
+	next.Hidden = slices.Clone(next.Hidden)
+	if err := patch.Apply(&next, true); err != nil {
+		return next, err
+	}
+	if next.NetworkSort != "alpha" && next.NetworkSort != "manual" {
+		return next, errors.New("invalid networkSort")
+	}
+	if raw, ok := patch["muted"]; ok {
+		var entries map[string]config.Patch
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return next, err
+		}
+		for key, m := range next.Muted {
+			fields := entries[key]
+			if _, ok := fields["until"]; !ok || m.Until != nil && *m.Until <= 0 {
+				return next, errors.New("invalid mute expiry")
+			}
+			if _, ok := fields["preset"]; !ok {
+				m.Preset = "forever"
+			}
+			switch m.Preset {
+			case "15m", "1h", "3h", "8h", "24h", "forever":
+			default:
+				return next, errors.New("invalid mute preset")
+			}
+			next.Muted[key] = m
+		}
+	}
+	next.NetworkOrder = unique(next.NetworkOrder)
+	next.KeepUnread = unique(next.KeepUnread)
+	next.Hidden = unique(next.Hidden)
+	return next, nil
+}
+
+func prune(next *models.UiPrefs) bool {
+	now := time.Now().UnixMilli()
+	kept := map[string]models.MuteEntry{}
+	for key, m := range next.Muted {
+		if m.Until == nil || *m.Until > now {
+			kept[key] = m
+		}
+	}
+	changed := len(next.Muted) != len(kept)
+	next.Muted = kept
+	return changed
+}
+
+func (p *Preferences) save(next models.UiPrefs) error {
+	data, err := yaml.Marshal(next)
+	if err != nil {
+		return err
+	}
+	const header = "# UI preferences synced across browsers and devices (updated automatically).\n# Stop the container and delete this file to reset UI preferences, or edit it directly.\n"
+	if err = atomicWrite(p.path, append([]byte(header), data...)); err != nil {
+		return err
+	}
+	if !p.initialized {
+		// Keep a single source of truth for both filenames on new installations.
+		alias := filepath.Join(filepath.Dir(p.path), "ui-prefs.yml")
+		if err = os.Symlink("ui.yml", alias); err != nil && !errors.Is(err, os.ErrExist) {
+			slog.Warn("Cannot link UI preferences", "error", err)
+		}
+	}
+	p.data = next
+	p.initialized = true
+	return nil
+}
+
+func (p *Preferences) Get() (models.UiPrefs, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := p.data
+	if prune(&next) {
+		if err := p.save(next); err != nil {
+			slog.Warn("Cannot prune expired mutes", "error", err)
+		}
+	}
+	return next, p.initialized
+}
+
+func (p *Preferences) Update(patch config.Patch) (models.UiPrefs, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next, err := merge(p.data, patch)
+	if err != nil {
+		return p.data, err
+	}
+	prune(&next)
+	if err = p.save(next); err != nil {
+		return p.data, err
+	}
+	return next, nil
+}
