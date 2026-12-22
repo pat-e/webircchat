@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bufio"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -282,5 +285,53 @@ func TestWebSocketAndUpdates(t *testing.T) {
 	state := read("init_state")
 	if !strings.Contains(state, `"target":"*status"`) || !strings.Contains(state, `"uiPrefsInitialized":true`) || strings.Contains(state, `"defaultNickServPassword"`) {
 		t.Fatal(state)
+	}
+}
+
+func TestSearchLivePresence(t *testing.T) {
+	f := setup(t, "", "", "")
+	must(t, f.irc.Start(f.files, irc.Hooks{}))
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	must(t, err)
+	defer listener.Close()
+	network := f.request("POST", "/api/networks", fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"nick":"me","autoConnect":true}`, listener.Addr().(*net.TCPAddr).Port), "", 200)
+	var n models.PublicNetwork
+	must(t, json.Unmarshal([]byte(network), &n))
+	must(t, listener.SetDeadline(time.Now().Add(4*time.Second)))
+	conn, err := listener.Accept()
+	must(t, err)
+	defer conn.Close()
+	must(t, conn.SetDeadline(time.Now().Add(4*time.Second)))
+	scanner := bufio.NewScanner(conn)
+	send := func(lines string) {
+		t.Helper()
+		_, err := io.WriteString(conn, lines+"\r\nPING :sync\r\n")
+		must(t, err)
+		for scanner.Scan() {
+			if scanner.Text() == "PONG :sync" {
+				return
+			}
+		}
+		t.Fatal("no PONG", scanner.Err())
+	}
+	send(":irc.test 001 me :OK\r\n:me!u@h JOIN #ch\r\n:irc.test 353 me = #ch :me Bot\r\n:irc.test 366 me #ch :end\r\n:Bot!u@h PRIVMSG #ch :#8 2x [1G] archive.zip")
+	if !strings.Contains(f.request("GET", "/api/networks/"+n.ID+"/messages?target=%23ch", "", "", 200), "archive.zip") {
+		t.Fatal("missing history")
+	}
+	search := func() string { return f.request("GET", "/api/xdcc/search?q=archive", "", "", 200) }
+	if got := search(); !strings.Contains(got, "archive.zip") {
+		t.Fatal(got)
+	}
+	send(":Bot!u@h PART #ch")
+	if got := search(); strings.Contains(got, "archive.zip") || !strings.Contains(got, `"totalIndexed":1`) {
+		t.Fatal(got)
+	}
+	send(":Bot!u@h JOIN #ch")
+	if got := search(); !strings.Contains(got, "archive.zip") {
+		t.Fatal(got)
+	}
+	f.request("POST", "/api/reset", "", "", 200)
+	if _, err = os.Stat(filepath.Join(f.files.Dir, "session.yml")); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }

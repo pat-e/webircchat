@@ -65,6 +65,9 @@ func run() error {
 	}
 	defer downloads.Close()
 	chat.Request = downloads.Request
+	if err := chat.Start(files, irc.Hooks{Transfers: downloads.Transfers, Tick: downloads.Tick}); err != nil {
+		return err
+	}
 	api := httpapi.New(httpapi.Options{Config: c, DB: d, Files: files, Hub: hub, Alerts: alertManager, IRC: chat, Queue: downloads})
 	defer api.Close()
 	srv := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}

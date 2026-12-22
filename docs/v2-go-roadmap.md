@@ -13,12 +13,12 @@ Dockerfile.
   Schema changes that make v2 simpler or faster are welcome. Opening a v1
   database works today and is a convenience, not a promise.
 - **Editable YAML stays.** `/config` keeps `presets.yml`, `presets_manual.yml`,
-  `request-rules.yml`, `ui.yml`, `downloads-queue.yml` and
+  `request-rules.yml`, `ui.yml`, `downloads-queue.yml`, `session.yml` and
   `extract-passwords.txt` as files people can edit.
 - **Built for busy announce channels.** Pack search uses SQLite FTS5, and
   incoming messages and packs are written in batches.
-- **No custom IRC wire protocol.** M3 uses `github.com/ergochat/irc-go` (MIT)
-  for connections, message parsing, SASL and capability negotiation.
+- **IRC parsing.** Use `github.com/ergochat/irc-go/ircmsg` (MIT) over Go TCP
+  and TLS dialers. The network worker owns CAP, SASL PLAIN and reconnects.
 
 ## Architecture
 
@@ -38,7 +38,10 @@ Dockerfile.
   alerts, and caps the table at 500 rows.
 - `internal/irc` holds network, buffer and unread state, parses slash commands
   and masks credentials. Its `Transport` interface opens connections and
-  writes lines. M3 supplies the transport.
+  writes lines. Each network has a worker with a bounded send queue and a
+  socket reader. Disconnect cancels the dial or retry and joins both before
+  state is cleared. Flood bans and four disconnects in two minutes pause
+  retries until a manual connect.
 - `internal/queue` holds transfers and DCC offers and persists the queue. M4
   adds the engine that requests packs and receives files.
 - `internal/httpapi` serves the client through `net/http`, authenticates API
@@ -85,11 +88,10 @@ of 50 store about 20,000 announcements per second on the same machine, against
 2. **API parity (M2), done.** Every REST route and WebSocket action of v1,
    FTS5 pack search, batched writes, alerts, archive passwords, factory reset,
    queue and offer state. See [M2 scope](#m2-scope).
-3. **IRC engine (M3).** Implement `irc.Transport` with
-   `github.com/ergochat/irc-go`. Give each network a goroutine that owns its
-   connection and channel state. Cover TLS, SASL, NickServ, CTCP, reconnect
-   and flood protection, session restore, live pack indexing through
-   `MessageBatcher` and bot presence.
+3. **IRC engine (M3), done.** Live TCP/TLS, SASL, NickServ, CTCP, channel
+   state, reconnect and flood protection, session restore, batched pack
+   indexing, live bot filtering and departure pruning. DCC SEND, SSEND and
+   ACCEPT are forwarded to an optional M4 hook.
 4. **DCC and XDCC (M4).** Implement the queue manager, persistence, limits,
    retries, passive DCC, DCC RESUME and safe archive extraction. For plain TCP
    on Linux, test the `os.File.ReadFrom(*net.TCPConn)` fast path and verify
@@ -124,13 +126,16 @@ payloads.
 `mark_read`. An invalid or failed action returns an `error` event to its sender.
 `GET /search` and `GET /history` remain as aliases from M1.
 
-What M2 does not do:
+## M3 session and queue behavior
 
-- It opens no IRC connections. Connect leaves the network disconnected and
-  raises an alert that explains why. Commands that need a connection return
-  `Network disconnected`, as in v1. `/clear`, `/query` and `/xdcc` work.
-- Queued transfers stay queued. Nothing is requested, downloaded or extracted.
-- `session.yml` is not read or written. Factory reset deletes it.
+`session.yml` records desired membership by network ID with a host fallback.
+Shutdown preserves the snapshot. An explicit disconnect overrides startup
+defaults. Networks without a saved entry connect when `autoConnect` is set or
+a transfer is queued. Registration joins the union of autojoin, restored and
+queued channels. Factory reset removes the snapshot.
+
+Queued transfers stay queued until M4 implements requests, downloads and
+extraction.
 
 Differences from v1:
 

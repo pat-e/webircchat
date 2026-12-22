@@ -63,6 +63,8 @@ type Message struct {
 	// RawText holds an unmasked NickServ message for the in-memory debug view.
 	// It is never stored or serialized.
 	RawText string `json:"-"`
+	// Silent notices stay in history without reopening a completed bot PM.
+	Silent bool `json:"-"`
 }
 
 type User struct {

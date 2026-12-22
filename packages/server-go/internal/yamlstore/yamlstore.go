@@ -55,7 +55,7 @@ func (s *Store) ResetManualPresets() error {
 	return remove(filepath.Join(s.Dir, "presets_manual.yml"))
 }
 
-// RemoveSession deletes v1's snapshot of connected networks and channels.
+// RemoveSession deletes the snapshot of connected networks and channels.
 func (s *Store) RemoveSession() error { return remove(filepath.Join(s.Dir, "session.yml")) }
 
 func atomicWrite(path string, data []byte) error {

@@ -40,6 +40,9 @@ func (s *Store) Send(id, target, text string) error {
 			return nil
 		}
 	case "xdcc":
+		if s.Request == nil {
+			return errors.New("XDCC queue unavailable")
+		}
 		pack, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(rest), "#"))
 		if err != nil {
 			return errors.New("Invalid pack")

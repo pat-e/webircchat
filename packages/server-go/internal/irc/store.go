@@ -16,6 +16,7 @@ import (
 	"webircchat/internal/db"
 	"webircchat/internal/models"
 	"webircchat/internal/parser"
+	"webircchat/internal/yamlstore"
 )
 
 const (
@@ -26,14 +27,14 @@ const (
 
 	nickServ        = "NickServ"
 	overlayLimit    = 200
-	unavailableText = "This Go build cannot open IRC connections yet. The IRC engine arrives in Milestone 3."
+	unavailableText = "IRC transport is unavailable."
 )
 
 var errDisconnected = errors.New("Network disconnected")
 
 // Transport opens connections and writes raw IRC lines without CRLF. It
 // reports progress through SetStatus, SetUsers, SetJoined and Log. Its methods
-// must not block on the network and must not call back into the Store.
+// Connect and Write enqueue work. Disconnect stops and joins the worker.
 type Transport interface {
 	Connect(models.Network) error
 	Disconnect(networkID string)
@@ -43,7 +44,8 @@ type Transport interface {
 type network struct {
 	models.NetworkState
 	// Channels with a complete user list. Presence is unknown for the others.
-	listed map[string]bool
+	listed    map[string]bool
+	completed map[string]time.Time
 }
 
 type overlay struct {
@@ -64,9 +66,13 @@ type Store struct {
 	// Request queues a pack for the /xdcc command.
 	Request func(networkID, channel, bot string, pack int) error
 
-	mu       sync.Mutex
-	networks map[string]*network
-	overlay  []overlay
+	lifecycle sync.Mutex // serialize start/stop without holding mu across worker shutdown
+	closed    bool
+	session   *yamlstore.Session
+	ui        *yamlstore.Preferences
+	mu        sync.Mutex
+	networks  map[string]*network
+	overlay   []overlay
 }
 
 // New accepts a nil transport, which leaves every network disconnected.
@@ -153,6 +159,15 @@ func (s *Store) State(id string) (models.NetworkState, error) {
 }
 
 func (s *Store) Connect(id string) error {
+	// A perform command can itself queue a request on the current network.
+	if s.Ready(id, "") {
+		return nil
+	}
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.closed {
+		return errDisconnected
+	}
 	saved, err := s.db.Network(id)
 	if err != nil {
 		return err
@@ -185,14 +200,20 @@ func (s *Store) failed(n models.Network, message string) {
 }
 
 func (s *Store) Disconnect(id string) error {
-	s.alerts.CancelPending("conn:" + id)
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	if _, err := s.State(id); err != nil {
 		return err
 	}
 	if s.transport != nil {
 		s.transport.Disconnect(id)
 	}
-	return errors.Join(s.batch.Flush(), s.SetStatus(id, Disconnected))
+	s.alerts.CancelPending("conn:" + id)
+	err := s.SetStatus(id, Disconnected)
+	if s.session != nil {
+		s.session.Update(id, false, "", false)
+	}
+	return errors.Join(s.batch.Flush(), err)
 }
 
 // SetStatus records a connection change reported by the transport.
@@ -224,6 +245,9 @@ func (s *Store) SetJoined(id, target string, joined bool) error {
 	}
 	b := n.buffer(target)
 	b.Joined = joined
+	if s.session != nil && n.Status == Connected {
+		s.session.Update(id, true, target, joined)
+	}
 	if !joined {
 		b.Users = []models.User{}
 		delete(n.listed, strings.ToLower(target))
@@ -261,16 +285,28 @@ func (s *Store) Ready(id, target string) bool {
 	return b != nil && b.Joined
 }
 
-// BotPresent reports false only if a complete user list lacks the bot.
+// BotPresent implements the HTTP service's search filter.
 func (s *Store) BotPresent(id, bot, target string) bool {
+	return s.IsBotPresent(id, bot, target)
+}
+
+// IsBotPresent treats incomplete channel lists as unknown. With no channel,
+// look for the bot in any joined channel.
+func (s *Store) IsBotPresent(id, bot, target string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.networks[id]
-	if n == nil || n.Status != Connected || !n.listed[strings.ToLower(target)] {
+	if n == nil || n.Status != Connected {
+		return true
+	}
+	if target == "" {
+		return slices.ContainsFunc(n.Buffers, func(b models.BufferState) bool { return b.Joined && userIndex(b.Users, bot) >= 0 })
+	}
+	if !n.listed[strings.ToLower(target)] {
 		return true
 	}
 	b := n.find(target)
-	return b == nil || !b.Joined || slices.ContainsFunc(b.Users, func(u models.User) bool { return strings.EqualFold(u.Nick, bot) })
+	return b == nil || !b.Joined || userIndex(b.Users, bot) >= 0
 }
 
 func (s *Store) MarkRead(id, target string) error {
@@ -298,6 +334,15 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 	if err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	if kind == "notice" && n.completed != nil {
+		key := strings.ToLower(target)
+		if time.Now().Before(n.completed[key]) && n.find(target) == nil {
+			s.mu.Unlock()
+			m.Target, m.Silent = target, true
+			return s.batch.Add(m)
+		}
+		delete(n.completed, key)
 	}
 	own := strings.EqualFold(from, n.Nick)
 	if strings.EqualFold(target, nickServ) {
@@ -341,12 +386,17 @@ func (s *Store) logOwn(id, target, kind, nick, text string) error {
 
 // committed broadcasts a saved batch and one counter update per buffer.
 func (s *Store) committed(batch []models.Message) {
-	debug := s.db.Settings().DebugShowPasswords
 	s.mu.Lock()
+	debug := s.db.Settings().DebugShowPasswords
 	defer s.mu.Unlock()
 	type key struct{ network, target string }
 	var changed []key
 	for _, m := range batch {
+		// A transfer can close its PM while the final notices are still batched.
+		n := s.networks[m.NetworkID]
+		if m.Silent || n != nil && len(n.completed) > 0 && n.find(m.Target) == nil {
+			continue
+		}
 		if debug && m.RawText != "" {
 			s.overlay = append(s.overlay, overlay{m.ID, m.NetworkID, m.Target, m.RawText, m.Text})
 			if len(s.overlay) > overlayLimit {
@@ -424,33 +474,105 @@ func (s *Store) Join(id, target string) error {
 
 // Forget drops a network's state after it was disconnected and deleted.
 func (s *Store) Forget(id string) {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	// A queued request may have raced the initial disconnect before deletion.
+	if s.transport != nil {
+		s.transport.Disconnect(id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.session != nil {
+		s.session.Forget(id)
+	}
 	delete(s.networks, id)
 	s.overlay = slices.DeleteFunc(s.overlay, func(o overlay) bool { return o.network == id })
 }
 
-// Reset drops all connections and in-memory state.
-func (s *Store) Reset() error {
+// stop joins all connection workers before flushing the last messages.
+func (s *Store) stop() error {
 	s.mu.Lock()
 	ids := []string{}
 	for id := range s.networks {
 		ids = append(ids, id)
 	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		if s.transport != nil {
+			s.transport.Disconnect(id)
+		}
+		s.alerts.CancelPending("conn:" + id)
+	}
+	err := s.batch.Flush()
+	s.mu.Lock()
 	clear(s.networks)
 	s.overlay = nil
 	s.mu.Unlock()
-	if s.transport != nil {
-		for _, id := range ids {
-			s.transport.Disconnect(id)
-		}
-	}
-	return s.batch.Flush()
+	return err
 }
 
-// Close disconnects and saves pending messages.
+func (s *Store) Reset() error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	err := s.stop()
+	if s.session != nil {
+		err = errors.Join(err, s.session.Reset())
+	}
+	return err
+}
+
+// Close preserves desired connections for restart, unlike a manual disconnect.
 func (s *Store) Close() error {
-	return errors.Join(s.Reset(), s.batch.Close())
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	s.closed = true
+	err := s.stop()
+	if s.session != nil {
+		err = errors.Join(err, s.session.Flush())
+	}
+	return errors.Join(err, s.batch.Close())
+}
+
+func (s *Store) OnTransferStarted(id, bot string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := s.networks[id]; n != nil {
+		delete(n.completed, strings.ToLower(bot))
+	}
+}
+
+func (s *Store) OnTransferCompleted(id, bot string) {
+	if bot == "" || bot == models.Status || isChannel(bot) || strings.EqualFold(bot, nickServ) {
+		return
+	}
+	key := strings.ToLower(bot)
+	if s.ui != nil {
+		prefs, _ := s.ui.Get()
+		if slices.Contains(prefs.KeepUnread, id+"/"+key) {
+			return
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.networks[id]
+	if n == nil {
+		return
+	}
+	if n.completed == nil {
+		n.completed = map[string]time.Time{}
+	}
+	now := time.Now()
+	for k, until := range n.completed {
+		if !until.After(now) {
+			delete(n.completed, k)
+		}
+	}
+	n.completed[key] = now.Add(15 * time.Second)
+	old := len(n.Buffers)
+	n.Buffers = slices.DeleteFunc(n.Buffers, func(b models.BufferState) bool { return strings.EqualFold(b.Target, bot) })
+	if len(n.Buffers) != old {
+		s.push("network_state", n.NetworkState)
+	}
 }
 
 // NickServ sends a request and logs it without the credential.
