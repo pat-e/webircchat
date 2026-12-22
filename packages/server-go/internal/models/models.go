@@ -60,6 +60,9 @@ type Message struct {
 	Timestamp     int64  `json:"timestamp"`
 	IsMention     bool   `json:"isMention"`
 	DetectedPacks []Pack `json:"detectedPacks"`
+	// RawText holds an unmasked NickServ message for the in-memory debug view.
+	// It is never stored or serialized.
+	RawText string `json:"-"`
 }
 
 type User struct {
@@ -258,9 +261,6 @@ type ServerEvent struct {
 	Data any    `json:"data"`
 }
 
-type ClientAction struct {
-	Type      string `json:"type"`
-	NetworkID string `json:"networkId"`
-	Target    string `json:"target"`
-	Text      string `json:"text,omitempty"`
-}
+// Push broadcasts an event to every connected client. It serializes data before
+// returning and never blocks on a client, so callers may hold their own locks.
+type Push func(kind string, data any)

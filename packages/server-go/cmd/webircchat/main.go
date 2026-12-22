@@ -13,9 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
 	"webircchat/internal/httpapi"
+	"webircchat/internal/irc"
+	"webircchat/internal/queue"
 	"webircchat/internal/yamlstore"
 )
 
@@ -47,7 +50,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	api := httpapi.New(c, d, files)
+	hub := httpapi.NewHub()
+	alertManager := alerts.New(d, hub.Push)
+	defer alertManager.Close()
+	chat := irc.New(d, alertManager, hub.Push, nil)
+	defer func() {
+		if err := chat.Close(); err != nil {
+			slog.Error("Cannot save pending messages", "error", err)
+		}
+	}()
+	downloads, err := queue.New(d, files, chat, alertManager, hub.Push)
+	if err != nil {
+		return err
+	}
+	defer downloads.Close()
+	chat.Request = downloads.Request
+	api := httpapi.New(httpapi.Options{Config: c, DB: d, Files: files, Hub: hub, Alerts: alertManager, IRC: chat, Queue: downloads})
 	defer api.Close()
 	srv := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

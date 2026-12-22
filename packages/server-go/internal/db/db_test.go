@@ -11,28 +11,28 @@ import (
 	"webircchat/internal/models"
 )
 
-func check(t *testing.T, err error) {
+func check(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func patch(t *testing.T, s string) config.Patch {
+func patch(t testing.TB, s string) config.Patch {
 	t.Helper()
 	var p config.Patch
 	check(t, json.Unmarshal([]byte(s), &p))
 	return p
 }
 
-func conf(t *testing.T) config.Config {
+func conf(t testing.TB) config.Config {
 	c, err := config.Load()
 	check(t, err)
 	c.ConfigDir = t.TempDir()
 	return c
 }
 
-func open(t *testing.T, c config.Config) *DB {
+func open(t testing.TB, c config.Config) *DB {
 	t.Helper()
 	d, err := Open(c)
 	check(t, err)
@@ -40,7 +40,7 @@ func open(t *testing.T, c config.Config) *DB {
 	return d
 }
 
-func network(t *testing.T, d *DB) models.Network {
+func network(t testing.TB, d *DB) models.Network {
 	n, err := d.SaveNetwork("", patch(t, `{"host":"irc.test","tls":true,"performCommands":["/msg NickServ IDENTIFY mypass"]}`))
 	check(t, err)
 	return n

@@ -1,10 +1,24 @@
 # WebIRCChat Go v2 roadmap
 
-Node v1 on `main` remains the release and the reference implementation. The
-`v2-go` branch develops a separate backend in `packages/server-go`. Both
-backends use the same React client, JSON contracts and configuration layout.
-The Go CI job runs independently. The existing publish job still builds the
-Node Dockerfile on main and version tags, with `latest` reserved for main.
+Node v1 on `main` remains the release and the behavioral reference until the
+Go backend is complete. The `v2-go` branch develops the replacement in
+`packages/server-go`. After Milestone 5 it replaces the Node server on `main`.
+Both backends serve the same React client through the same JSON contracts. The
+Go CI job runs independently, and the publish job still builds the Node
+Dockerfile.
+
+## Direction
+
+- **Clean SQLite schema.** v2 is not required to keep the v1 database schema.
+  Schema changes that make v2 simpler or faster are welcome. Opening a v1
+  database works today and is a convenience, not a promise.
+- **Editable YAML stays.** `/config` keeps `presets.yml`, `presets_manual.yml`,
+  `request-rules.yml`, `ui.yml`, `downloads-queue.yml` and
+  `extract-passwords.yml` as files people can edit.
+- **Built for busy announce channels.** Pack search uses SQLite FTS5, and
+  incoming messages and packs are written in batches.
+- **No custom IRC wire protocol.** M3 uses `github.com/ergochat/irc-go` (MIT)
+  for connections, message parsing, SASL and capability negotiation.
 
 ## Architecture
 
@@ -16,29 +30,66 @@ Node Dockerfile on main and version tags, with `latest` reserved for main.
 - `internal/parser` parses IRC URLs, XDCC requests, announcements and wait
   messages. History masks NickServ credentials when reading old messages.
 - `internal/db` uses one SQLite connection through `database/sql` and
-  `modernc.org/sqlite`. Message insertion, history pruning and pack updates
-  commit together. Queries read v1's untyped numeric columns as integers where
-  needed. `internal/yamlstore` loads editable files and saves UI changes by
-  atomic rename.
+  `modernc.org/sqlite`, without CGO. It holds the pack search index and the
+  batched message writer described below.
+- `internal/yamlstore` loads the editable files and saves changes by atomic
+  rename.
+- `internal/alerts` raises, delays, resolves, acknowledges, purges and exports
+  alerts, and caps the table at 500 rows.
+- `internal/irc` holds network, buffer and unread state, parses slash commands
+  and masks credentials. Its `Transport` interface opens connections and
+  writes lines. M3 supplies the transport.
+- `internal/queue` holds transfers and DCC offers and persists the queue. M4
+  adds the engine that requests packs and receives files.
 - `internal/httpapi` serves the client through `net/http`, authenticates API
-  and WebSocket requests, and publishes typed snapshots and updates. Each
-  WebSocket has one writer and a bounded queue. A slow client can reconnect
-  to obtain a fresh snapshot.
+  and WebSocket requests and broadcasts events. Handlers depend only on the
+  `IrcService` and `QueueService` interfaces, so M3 and M4 do not change them.
+  Each WebSocket has one writer and a bounded queue. A client that falls
+  behind is dropped and reconnects for a fresh snapshot.
+
+### Pack search
+
+`pack_search` is an FTS5 trigram index over the filename, bot and channel of
+`channel_packs`. Triggers keep it current, including network cascades, and
+skip repeated announcements that change only the timestamp. Startup builds the
+index if the database has none.
+
+A pack matches if every term is a substring of its filename, bot or channel.
+`LIKE` defines the result, with ASCII case folding and literal `%`, `_` and
+`\`. Terms of three or more characters narrow the candidates through the index
+first. Terms of one or two characters have no trigram and use `LIKE` alone. If
+the index reports 5,000 or more candidates, the search scans packs from newest
+to oldest instead, which fills the 500-result limit sooner.
+
+On a Ryzen 9 7940HS with 100,000 packs, a selective search takes about 1 ms, a
+term that matches every pack about 2 ms, and a one or two character term with
+no match about 40 ms, because it scans the table. Reproduce with
+`go test -run XXX -bench . ./internal/db`.
+
+### Batched writes
+
+`MessageBatcher` collects messages and their packs and commits them in one
+transaction every 200 ms or 50 messages. The caller that fills a batch writes
+it, so a slow disk slows producers instead of growing memory. The callback
+receives committed messages in order with their IDs. If a batch fails, its
+messages are saved one by one so that one bad row does not lose the others.
+`Flush` commits everything added so far and `Close` drains the buffer. Batches
+of 50 store about 20,000 announcements per second on the same machine, against
+3,000 with one transaction each.
 
 ## Milestones
 
-1. **Foundation (M1).** Build the Go module, config, models, parser, SQLite
-   migrations, YAML stores, static client, authentication, REST subset,
-   WebSocket initialization and separate Docker image. Check that Node can
-   reopen a v1 fixture after Go writes to it.
-2. **API parity (M2).** Complete alerts, history, network and channel actions,
-   settings, extraction passwords, reset, queue and offer routes. Cover the
-   client action and event contracts with fixture tests before attaching the
-   live engines.
-3. **IRC engine (M3).** Give each network a goroutine that owns its connection,
-   channel and user state. Implement TLS, SASL, NickServ, CTCP, reconnect and
-   flood protection, session restore, live pack indexing, bot presence, and
-   separate unread, announceUnread and mention counters.
+1. **Foundation (M1), done.** Go module, config, models, parser, SQLite, YAML
+   stores, static client, authentication, REST subset, WebSocket snapshot and
+   a separate Docker image.
+2. **API parity (M2), done.** Every REST route and WebSocket action of v1,
+   FTS5 pack search, batched writes, alerts, archive passwords, factory reset,
+   queue and offer state. See [M2 scope](#m2-scope).
+3. **IRC engine (M3).** Implement `irc.Transport` with
+   `github.com/ergochat/irc-go`. Give each network a goroutine that owns its
+   connection and channel state. Cover TLS, SASL, NickServ, CTCP, reconnect
+   and flood protection, session restore, live pack indexing through
+   `MessageBatcher` and bot presence.
 4. **DCC and XDCC (M4).** Implement the queue manager, persistence, limits,
    retries, passive DCC, DCC RESUME and safe archive extraction. For plain TCP
    on Linux, test the `os.File.ReadFrom(*net.TCPConn)` fast path and verify
@@ -46,52 +97,77 @@ Node Dockerfile on main and version tags, with `latest` reserved for main.
    throttling and cancellation. Use buffered transfers for TLS SSEND and
    where a fast path is unavailable.
 5. **Cutover (M5).** Compare both servers against shared API, WebSocket, IRC,
-   DCC and migration fixtures. Benchmark CPU, memory, throughput and latency
-   under identical workloads. Verify restore and rollback on a copied config,
-   test amd64 and arm64 images, then switch Docker and GHCR publishing after
-   parity passes.
+   and DCC fixtures. Benchmark CPU, memory, throughput and latency under
+   identical workloads. Document how to move an existing `/config`, test amd64
+   and arm64 images, then replace the Node server on `main` and switch Docker
+   and GHCR publishing.
 
-## Running M1
+## M2 scope
+
+All routes are under `${BASE_PATH}/api`. [api.md](api.md) describes the
+payloads.
+
+| Area | Routes |
+| --- | --- |
+| Server | `GET /config`, `GET /state`, `POST /reset` |
+| Files | `GET /presets`, `GET /request-rules`, `GET`/`PUT`/`PATCH` on `/ui-prefs` and `/extract-passwords` |
+| Settings | `GET`/`PUT`/`PATCH /settings` |
+| Networks | `GET`/`POST /networks`, `GET`/`PUT`/`PATCH`/`DELETE /networks/{id}` |
+| IRC actions | `POST /networks/{id}/` + `connect`, `disconnect`, `send`, `nickserv`, `read` |
+| Buffers | `GET /networks/{id}/` + `buffers`, `channels`, `messages` |
+| Alerts | `GET /alerts`, `GET /alerts/export`, `POST /alerts/{id}/ack`, `POST /alerts/ack-all`, `POST /alerts/purge` |
+| Transfers | `GET`/`POST /xdcc/transfers`, `GET`/`PATCH`/`DELETE /xdcc/transfers/{id}`, `POST /xdcc/transfers/{id}/` + `pause`, `resume`, `cancel`, `retry`, `POST /xdcc/transfers/` + `resume-all`, `auto-resume`, `clear` |
+| Offers | `GET /xdcc/offers`, `POST /xdcc/offers/{id}/accept`, `POST /xdcc/offers/{id}/reject` |
+| Smart paste and search | `POST /xdcc/parse`, `POST /xdcc/import`, `GET /xdcc/search` |
+
+`/ws` sends `init_state`, broadcasts updates and accepts `send` and
+`mark_read`. An invalid or failed action returns an `error` event to its sender.
+`GET /search` and `GET /history` remain as aliases from M1.
+
+What M2 does not do:
+
+- It opens no IRC connections. Connect leaves the network disconnected and
+  raises an alert that explains why. Commands that need a connection return
+  `Network disconnected`, as in v1. `/clear`, `/query` and `/xdcc` work.
+- Queued transfers stay queued. Nothing is requested, downloaded or extracted.
+- `session.yml` is not read or written. Factory reset deletes it.
+
+Differences from v1:
+
+- Archive passwords live in `extract-passwords.yml` as a `passwords` list. The
+  API still exchanges plain text with one password per line, without blank or
+  duplicate lines. The first start imports an existing `extract-passwords.txt`
+  and leaves that file in place. The client's settings text still names the
+  `.txt` file until the client is updated.
+- Validation errors are short messages instead of Zod issue lists.
+
+## Running the Go backend
 
 Build from the repository root. This example uses a fresh volume and binds
 only to localhost.
 
 ```sh
-docker build -f Dockerfile.go -t webircchat:go-m1 .
-docker run --rm -p 127.0.0.1:9000:9000 -v webircchat-m1:/config webircchat:go-m1
+docker build -f Dockerfile.go -t webircchat:go-v2 .
+docker run --rm -p 127.0.0.1:9000:9000 -v webircchat-v2:/config webircchat:go-v2
 ```
 
 Open `http://127.0.0.1:9000/`. Both `/healthz` and the health endpoint
 under `BASE_PATH` are public. The static client can load before login.
-`AUTH_USERNAME` and `AUTH_PASSWORD` retain their v1 behavior. The Go backend
-also accepts `WEBIRC_USERNAME` and `WEBIRC_PASSWORD` as fallbacks.
+`AUTH_USERNAME` and `AUTH_PASSWORD` behave as in v1. The Go backend also accepts
+`WEBIRC_USERNAME` and `WEBIRC_PASSWORD` as fallbacks.
 
-M1 exposes state, config, presets, request rules, settings, UI preferences,
-network CRUD, indexed search and history. The client uses `/api/xdcc/search`
-and `/api/networks/{id}/messages`. The aliases `/api/search?q=...` and
-`/api/history?networkId=...&target=...` return the same responses.
-`/ws` sends `init_state` and broadcasts network, settings and preference
-changes. Networks appear disconnected. Search includes saved packs without
-live presence filtering. IRC actions, active downloads and extraction are
-pending later milestones.
-
-For migration testing, stop v1 and copy the complete config directory,
-including any SQLite sidecar files. Mount the copy at `/config`. Run only one
-backend against a given directory at a time. Startup can upgrade database
-columns, reset debug password display and migrate legacy preset files. UI
-preferences use v1's `ui.yml` and remain uninitialized until the first save.
-Fresh saves also link `ui-prefs.yml` to that file where supported. Existing
-`ui-prefs.yml` is read if `ui.yml` is absent. M1 leaves session and queue
-snapshots untouched. Keep the original directory for rollback.
+To try v2 with existing data, stop v1 and copy the complete config directory,
+including any SQLite sidecar files. Mount the copy at `/config` and keep the
+original for rollback. Never run two backends on the same directory.
 
 ## Verification
 
-Run the following from the repository root with Docker and Node installed.
+Run the following from the repository root with Docker and Node installed. The
+race detector needs CGO, and the release build does not.
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src/packages/server-go \
-  -e CGO_ENABLED=0 golang:1-bookworm \
-  sh -ec 'go vet ./... && go test -v ./... && go build ./... && go build -o /tmp/webircchat ./cmd/webircchat'
+docker run --rm -v "$PWD:/src" -w /src/packages/server-go golang:1-bookworm \
+  sh -ec 'go vet ./... && go test -race ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/webircchat ./cmd/webircchat'
 npm ci
 npm run build && npm test
 ```

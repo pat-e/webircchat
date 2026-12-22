@@ -83,3 +83,16 @@ func (d *DB) PruneAlerts() (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// QueueSaved reports whether downloads-queue.yml has ever been written. Until
+// then a missing file means an upgrade, and afterwards that the user removed it.
+func (d *DB) QueueSaved() (bool, error) {
+	var version int
+	err := d.sql.QueryRow("PRAGMA user_version").Scan(&version)
+	return version != 0, err
+}
+
+func (d *DB) MarkQueueSaved() error {
+	_, err := d.sql.Exec("PRAGMA user_version = 1")
+	return err
+}

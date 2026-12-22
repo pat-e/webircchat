@@ -24,10 +24,14 @@ type Preferences struct {
 	data        models.UiPrefs
 }
 
-func loadPreferences(dir string) *Preferences {
-	p := &Preferences{path: filepath.Join(dir, "ui.yml"), data: models.UiPrefs{
+func defaultPreferences() models.UiPrefs {
+	return models.UiPrefs{
 		ShowEvents: true, UserListOpen: true, NetworkSort: "alpha", NetworkOrder: []string{}, Muted: map[string]models.MuteEntry{}, KeepUnread: []string{}, Hidden: []string{},
-	}}
+	}
+}
+
+func loadPreferences(dir string) *Preferences {
+	p := &Preferences{path: filepath.Join(dir, "ui.yml"), data: defaultPreferences()}
 	data, err := os.ReadFile(p.path)
 	if errors.Is(err, os.ErrNotExist) {
 		alias := filepath.Join(dir, "ui-prefs.yml")
@@ -171,4 +175,16 @@ func (p *Preferences) Update(patch config.Patch) (models.UiPrefs, error) {
 		return p.data, err
 	}
 	return next, nil
+}
+
+// Reset restores the defaults and removes both filenames, so an old
+// ui-prefs.yml cannot come back on the next start.
+func (p *Preferences) Reset() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	dir := filepath.Dir(p.path)
+	p.path = filepath.Join(dir, "ui.yml")
+	p.data = defaultPreferences()
+	p.initialized = false
+	return errors.Join(remove(p.path), remove(filepath.Join(dir, "ui-prefs.yml")))
 }

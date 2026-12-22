@@ -1,0 +1,220 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"webircchat/internal/models"
+)
+
+func addPacks(t testing.TB, d *DB, network, target, bot string, first int, names ...string) {
+	t.Helper()
+	var batch []models.Message
+	for i, name := range names {
+		batch = append(batch, models.Message{NetworkID: network, Target: target, Timestamp: int64(first + i),
+			DetectedPacks: []models.Pack{{Bot: bot, PackNumber: first + i, Filename: name, Size: "1M"}}})
+	}
+	if _, err := d.SaveMessagesBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func names(t testing.TB, d *DB, q string) []string {
+	t.Helper()
+	results, err := d.Search(q)
+	if err != nil {
+		t.Fatalf("%q: %v", q, err)
+	}
+	out := []string{}
+	for _, r := range results {
+		out = append(out, r.Filename)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func integrity(t *testing.T, d *DB) {
+	t.Helper()
+	_, err := d.sql.Exec("INSERT INTO pack_search(pack_search,rank) VALUES('integrity-check',1)")
+	check(t, err)
+}
+
+func TestSearchTerms(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	addPacks(t, d, n.ID, "#Movies", "Bot|One", 1,
+		`Show.S01E02.1080p.mkv`, `Show.S01E03.720p.mkv`, `100%_done\final "cut".zip`, `100x-done-final.zip`, `Ünïcode.Ärger.iso`, `日本語字幕.mkv`)
+	for q, want := range map[string]int{
+		"show 1080":             1,
+		"SHOW mkv s01":          2,
+		"show 02":               1, // three or more characters plus a short term
+		"e0 72":                 1, // only short terms
+		"s":                     6, // matches the channel
+		"movies bot|one e02":    1, // terms in different columns
+		"show absent":           0,
+		"show zz":               0,
+		"%":                     1,
+		"_":                     1,
+		`\`:                     1,
+		"0%_":                   1, // special characters inside a trigram
+		`_done\fin`:             1,
+		"100%":                  1,
+		"done%final":            0,
+		`"cut"`:                 1,
+		`"`:                     1,
+		"show OR done":          0, // FTS operators are plain text
+		"NEAR(show":             0,
+		"filename:show":         0,
+		"sho*":                  0,
+		"-done":                 1,
+		"日本語":                   1,
+		"本":                     1,
+		"Ünïcode":               1,
+		"ünïcode":               0, // LIKE folds ASCII only
+		"show show SHOW":        2,
+		"sho\x00w":              0,
+		"\xff\xfe\xfd":          0,
+		"":                      6,
+		" \t ":                  6,
+		"#movies":               6,
+		"show" + "\u00a0" + "e": 2,
+	} {
+		if got := names(t, d, q); len(got) != want {
+			t.Errorf("%q: got %q, want %d", q, got, want)
+		}
+	}
+	results, err := d.Search("mkv show")
+	check(t, err)
+	if results[0].PackNumber != 2 || results[1].PackNumber != 1 || results[0].Host != n.Host || *results[0].Size != "1M" {
+		t.Fatal(results)
+	}
+	if got := names(t, d, strings.Repeat("show s01 ", 30)); len(got) != 2 {
+		t.Fatal(got)
+	}
+}
+
+// Compare indexed results with a scan that applies the definition directly.
+func TestSearchMatchesScan(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	const alphabet = `aAbB1%_\". é`
+	runes := []rune(alphabet)
+	random := func(length int) string {
+		out := make([]rune, length)
+		for i := range out {
+			out[i] = runes[rand.IntN(len(runes))]
+		}
+		return string(out)
+	}
+	files := []string{}
+	for range 400 {
+		files = append(files, "x"+random(12))
+	}
+	addPacks(t, d, n.ID, "#c", "zz", 1, files...)
+	lower := func(s string) string { // ASCII only, like LIKE
+		return strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + 32
+			}
+			return r
+		}, s)
+	}
+	defer func(limit int) { broadSearch = limit }(broadSearch)
+	for i := range 200 {
+		broadSearch = []int{5000, 5}[i%2]
+		q := random(1+rand.IntN(4)) + " " + random(1+rand.IntN(4))
+		want := []string{}
+	next:
+		for _, name := range files {
+			for _, term := range strings.Fields(q) {
+				if !strings.Contains(lower(name), lower(term)) {
+					continue next
+				}
+			}
+			want = append(want, name)
+		}
+		slices.Sort(want)
+		if got := names(t, d, q); !slices.Equal(got, want) {
+			t.Fatalf("%q: got %q, want %q", q, got, want)
+		}
+	}
+}
+
+func TestSearchIndexFollowsPacks(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	addPacks(t, d, n.ID, "#a", "Bot", 1, "original.zip", "second.zip")
+	addPacks(t, d, n.ID, "#a", "bot", 1, "replaced.zip")
+	addPacks(t, d, n.ID, "#a", "Bot", 2, "second.zip") // unchanged
+	if len(names(t, d, "original")) != 0 || len(names(t, d, "replaced")) != 1 || len(names(t, d, "second")) != 1 {
+		t.Fatal(names(t, d, ""))
+	}
+	addPacks(t, d, n.ID, "#moved", "Bot", 2, "second.zip")
+	if len(names(t, d, "moved")) != 1 || len(names(t, d, "#a second")) != 0 {
+		t.Fatal(names(t, d, "moved"))
+	}
+	integrity(t, d)
+	check(t, d.PruneBotPacks(n.ID, "BOT", "#MOVED"))
+	if len(names(t, d, "second")) != 0 {
+		t.Fatal("pruned pack is indexed")
+	}
+	other := network(t, d)
+	addPacks(t, d, other.ID, "#a", "Bot", 1, "replaced.zip")
+	check(t, d.DeleteNetwork(n.ID))
+	if len(names(t, d, "replaced")) != 1 {
+		t.Fatal("cascade")
+	}
+	integrity(t, d)
+	check(t, d.Reset())
+	if len(names(t, d, "replaced")) != 0 {
+		t.Fatal("reset")
+	}
+	integrity(t, d)
+}
+
+func TestSearchIndexBackfill(t *testing.T) {
+	c := conf(t)
+	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
+	check(t, err)
+	_, err = old.Exec(schema + `INSERT INTO networks(id,name,host,port,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt)
+ VALUES('n','n','h',1,0,0,'n','','u','r','','','','[]','[]',0,0);
+ INSERT INTO channel_packs VALUES(7,'n','#a','bot',2.0,'existing.zip',NULL,NULL,1.0)`)
+	check(t, err)
+	check(t, old.Close())
+	for range 2 {
+		d := open(t, c)
+		if got := names(t, d, "existing bot"); len(got) != 1 {
+			t.Fatal(got)
+		}
+		integrity(t, d)
+		check(t, d.Close())
+	}
+}
+
+func BenchmarkSearch(b *testing.B) {
+	c := conf(b)
+	d := open(b, c)
+	n := network(b, d)
+	const total = 100_000
+	files := make([]string, total)
+	for i := range files {
+		files[i] = fmt.Sprintf("Series.%d.S%02dE%02d.1080p.WEB.x264-GRP%d.mkv", i/100, i%10, i%24, i%7)
+	}
+	for start := 0; start < total; start += 1000 {
+		addPacks(b, d, n.ID, "#packs", "Bot", start+1, files[start:start+1000]...)
+	}
+	for _, q := range []string{"series.777 s03", "1080p mkv", "absentterm", "s0 e1", "zq", ""} {
+		b.Run(q, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := d.Search(q); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

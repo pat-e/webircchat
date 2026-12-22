@@ -30,9 +30,33 @@ func Open(dir, root string) (*Store, error) {
 			slog.Warn("Cannot seed YAML", "name", name, "error", err)
 		}
 	}
+	if err := s.seedExtractPasswords(); err != nil {
+		slog.Warn("Cannot seed YAML", "name", "extract-passwords.yml", "error", err)
+	}
 	s.UI = loadPreferences(dir)
 	return s, nil
 }
+
+func remove(path string) error {
+	if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ResetManualPresets removes custom presets. It keeps presets.yml and restores
+// the shipped copy only if the file is missing.
+func (s *Store) ResetManualPresets() error {
+	if _, err := os.Stat(filepath.Join(s.Dir, "presets.yml")); errors.Is(err, os.ErrNotExist) {
+		if err = s.seed("presets.yml"); err != nil {
+			return err
+		}
+	}
+	return remove(filepath.Join(s.Dir, "presets_manual.yml"))
+}
+
+// RemoveSession deletes v1's snapshot of connected networks and channels.
+func (s *Store) RemoveSession() error { return remove(filepath.Join(s.Dir, "session.yml")) }
 
 func atomicWrite(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".webircchat-*")

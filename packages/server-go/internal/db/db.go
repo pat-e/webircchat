@@ -21,6 +21,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed search.sql
+var searchSchema string
+
 type DB struct {
 	sql *sql.DB
 	// Serialize read-modify-write operations and advance pruning only on commit.
@@ -72,6 +75,16 @@ func (d *DB) initialize() error {
 				if _, err := tx.Exec("UPDATE networks SET saslEnabled=1 WHERE COALESCE(saslUsername,'') != ''"); err != nil {
 					return err
 				}
+			}
+		}
+		// Create and fill the search index once. It is absent from v1 databases.
+		var indexed bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='pack_search')").Scan(&indexed); err != nil {
+			return err
+		}
+		if !indexed {
+			if _, err := tx.Exec(searchSchema); err != nil {
+				return err
 			}
 		}
 		rows, err := tx.Query("SELECT key,value FROM settings")

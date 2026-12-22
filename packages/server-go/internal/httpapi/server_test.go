@@ -9,14 +9,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/irc"
 	"webircchat/internal/models"
+	"webircchat/internal/queue"
 	"webircchat/internal/yamlstore"
 )
 
@@ -25,6 +29,33 @@ type fixture struct {
 	server *httptest.Server
 	db     *db.DB
 	files  *yamlstore.Store
+	alerts *alerts.Manager
+	irc    *irc.Store
+	queue  *queue.Queue
+	wire   *wire
+}
+
+// wire is a transport that records what would be sent.
+type wire struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (w *wire) Connect(models.Network) error { return nil }
+func (w *wire) Disconnect(string)            {}
+func (w *wire) Write(_, line string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lines = append(w.lines, line)
+	return nil
+}
+
+func (w *wire) take() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lines := w.lines
+	w.lines = nil
+	return lines
 }
 
 func must(t *testing.T, err error) {
@@ -55,10 +86,24 @@ func setup(t *testing.T, base, user, password string) fixture {
 	}
 	files, err := yamlstore.Open(c.ConfigDir, root)
 	must(t, err)
-	api := New(c, d, files)
+	hub := NewHub()
+	a := alerts.New(d, hub.Push)
+	line := &wire{}
+	chat := irc.New(d, a, hub.Push, line)
+	q, err := queue.New(d, files, chat, a, hub.Push)
+	must(t, err)
+	chat.Request = q.Request
+	api := New(Options{c, d, files, hub, a, chat, q})
 	server := httptest.NewServer(api)
-	t.Cleanup(func() { api.Close(); server.Close(); d.Close() })
-	return fixture{t, server, d, files}
+	t.Cleanup(func() {
+		api.Close()
+		server.Close()
+		q.Close()
+		must(t, chat.Close())
+		a.Close()
+		d.Close()
+	})
+	return fixture{t, server, d, files, a, chat, q, line}
 }
 
 func (f fixture) request(method, path, body, auth string, status int) string {

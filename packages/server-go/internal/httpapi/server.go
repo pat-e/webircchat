@@ -11,29 +11,47 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
 	"webircchat/internal/models"
 	"webircchat/internal/yamlstore"
 )
 
+// Options holds the server's dependencies. The services broadcast through
+// Hub.Push, so create the hub first.
+type Options struct {
+	Config config.Config
+	DB     *db.DB
+	Files  *yamlstore.Store
+	Hub    *Hub
+	Alerts *alerts.Manager
+	IRC    IrcService
+	Queue  QueueService
+}
+
 type Server struct {
 	cfg    config.Config
 	db     *db.DB
 	files  *yamlstore.Store
+	hub    *Hub
+	alerts *alerts.Manager
+	irc    IrcService
+	queue  QueueService
 	mux    *http.ServeMux
+	// change orders configuration updates and full snapshots.
 	change sync.Mutex
-	hub    hub
 }
 
-func New(c config.Config, d *db.DB, files *yamlstore.Store) *Server {
-	s := &Server{cfg: c, db: d, files: files, mux: http.NewServeMux()}
-	s.hub.clients = make(map[*client]bool)
+func New(o Options) *Server {
+	s := &Server{cfg: o.Config, db: o.DB, files: o.Files, hub: o.Hub, alerts: o.Alerts, irc: o.IRC, queue: o.Queue, mux: http.NewServeMux()}
 	m := s.mux
+	s.serviceRoutes()
 	m.HandleFunc("GET /ws", s.websocket)
 	m.HandleFunc("GET /api", notFound)
 	m.HandleFunc("GET /api/", notFound)
@@ -49,7 +67,7 @@ func New(c config.Config, d *db.DB, files *yamlstore.Store) *Server {
 		respond(w, n.PublicNetwork, err)
 	})
 	m.HandleFunc("POST /api/networks", s.saveNetwork)
-	m.HandleFunc("DELETE /api/networks/{id}", s.saveNetwork)
+	m.HandleFunc("DELETE /api/networks/{id}", s.deleteNetwork)
 	for _, method := range []string{"PUT ", "PATCH "} {
 		m.HandleFunc(method+"/api/networks/{id}", s.saveNetwork)
 		m.HandleFunc(method+"/api/settings", s.settings)
@@ -59,7 +77,7 @@ func New(c config.Config, d *db.DB, files *yamlstore.Store) *Server {
 	m.HandleFunc("GET /api/xdcc/search", s.search)
 	m.HandleFunc("GET /api/history", s.history)
 	m.HandleFunc("GET /api/networks/{id}/messages", s.history)
-	m.HandleFunc("GET /", static(os.DirFS(filepath.Join(files.Root, "packages", "client", "dist"))))
+	m.HandleFunc("GET /", static(os.DirFS(filepath.Join(s.files.Root, "packages", "client", "dist"))))
 	return s
 }
 
@@ -211,32 +229,36 @@ func (s *Server) state() (models.State, error) {
 	if v.Networks, err = s.networks(); err != nil {
 		return v, err
 	}
-	if v.Alerts, err = s.db.Alerts(); err != nil {
-		return v, err
-	}
-	if v.Transfers, err = s.db.Transfers(); err != nil {
+	if v.Alerts, err = s.alerts.List(); err != nil {
 		return v, err
 	}
 	v.States = make([]models.NetworkState, len(v.Networks))
 	for i, n := range v.Networks {
-		v.States[i] = models.NetworkState{
-			NetworkID: n.ID, Nick: n.Nick, Status: "disconnected",
-			Buffers: []models.BufferState{{Target: models.Status, Users: []models.User{}}},
+		if v.States[i], err = s.irc.State(n.ID); err != nil {
+			return v, err
 		}
 	}
-	v.Offers = []models.PendingDccOffer{}
+	v.Transfers = s.queue.Transfers()
+	v.Offers = s.queue.Offers()
 	v.Settings = s.db.Settings().Public()
 	v.RequestRules = s.files.Rules().Rules
 	v.UiPrefs, v.UiPrefsInitialized = s.files.UI.Get()
 	return v, nil
 }
 
-func readPatch(w http.ResponseWriter, r *http.Request) config.Patch {
+func readObject(w http.ResponseWriter, r *http.Request) (config.Patch, error) {
 	var p config.Patch
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil || json.Unmarshal(b, &p) != nil || p == nil {
-		respond(w, nil, errors.New("expected a JSON object"))
-		return nil
+		return nil, errors.New("expected a JSON object")
+	}
+	return p, nil
+}
+
+func readPatch(w http.ResponseWriter, r *http.Request) config.Patch {
+	p, err := readObject(w, r)
+	if err != nil {
+		respond(w, nil, err)
 	}
 	return p
 }
@@ -249,7 +271,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	s.change.Lock()
 	v, err := s.db.UpdateSettings(p)
 	if err == nil {
-		s.hub.push("settings_update", v.Public())
+		if !v.DebugShowPasswords {
+			s.irc.ScrubDebugOverlay()
+		}
+		s.hub.Push("settings_update", v.Public())
+		s.queue.Tick()
 	}
 	s.change.Unlock()
 	respond(w, v.Public(), err)
@@ -263,38 +289,49 @@ func (s *Server) preferences(w http.ResponseWriter, r *http.Request) {
 	s.change.Lock()
 	v, err := s.files.UI.Update(p)
 	if err == nil {
-		s.hub.push("ui_prefs_update", v)
+		s.hub.Push("ui_prefs_update", v)
 	}
 	s.change.Unlock()
 	respond(w, v, err)
 }
 
 func (s *Server) saveNetwork(w http.ResponseWriter, r *http.Request) {
-	var p config.Patch
-	if r.Method != "DELETE" {
-		p = readPatch(w, r)
-		if p == nil {
-			return
-		}
+	p := readPatch(w, r)
+	if p == nil {
+		return
 	}
 	s.change.Lock()
+	defer s.change.Unlock()
 	id := r.PathValue("id")
-	var result any = ok
-	var err error
-	if r.Method == "DELETE" {
-		err = s.db.DeleteNetwork(id)
-	} else {
-		var n models.Network
-		n, err = s.db.SaveNetwork(id, p)
-		result = n.PublicNetwork
+	n, err := s.db.SaveNetwork(id, p)
+	if err == nil && id == "" && n.AutoConnect {
+		err = s.irc.Connect(n.ID)
 	}
 	if err == nil {
-		if v, e := s.state(); e == nil {
-			s.hub.push("init_state", v)
-		}
+		s.pushState()
 	}
-	s.change.Unlock()
-	respond(w, result, err)
+	respond(w, n.PublicNetwork, err)
+}
+
+func (s *Server) deleteNetwork(w http.ResponseWriter, r *http.Request) {
+	s.change.Lock()
+	defer s.change.Unlock()
+	id := r.PathValue("id")
+	err := s.irc.Disconnect(id)
+	if err == nil {
+		err = s.alerts.ResolveMatching(func(a alerts.Details) bool { return a.NetworkID == id }, "Network removed")
+	}
+	if err == nil {
+		err = s.queue.RemoveNetwork(id)
+	}
+	if err == nil {
+		err = s.db.DeleteNetwork(id)
+	}
+	if err == nil {
+		s.irc.Forget(id)
+		s.pushState()
+	}
+	respond(w, ok, err)
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +353,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, errors.New("invalid history query"))
 		return
 	}
-	items, err := s.db.History(id, target, before, limit)
+	items, err := s.irc.History(id, target, before, limit)
 	respond(w, items, err)
 }
 
@@ -326,6 +363,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
+	items = slices.DeleteFunc(items, func(p models.SearchResult) bool { return !s.irc.BotPresent(p.NetworkID, p.Bot, p.Channel) })
 	count, err := s.db.PackCount()
 	respond(w, map[string]any{"results": items, "warnings": []string{}, "totalIndexed": count}, err)
 }
