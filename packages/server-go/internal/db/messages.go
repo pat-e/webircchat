@@ -55,9 +55,12 @@ func foldASCII(s string) string {
 	}, s)
 }
 
-// maxAnnounces caps the bot announces kept per buffer. They have their own
-// budget so that they never push out conversation.
-const maxAnnounces = 200
+const (
+	maxNoise         = 200
+	eventTypes       = "('join','part','quit','nick')"
+	noiseRows        = "(isAnnounce=1 OR type IN " + eventTypes + ")"
+	conversationRows = "(isAnnounce=0 AND type NOT IN " + eventTypes + ")"
+)
 
 // pruneChunk bounds how many rows are read and archived at once.
 const pruneChunk = 500
@@ -66,9 +69,9 @@ const pruneChunk = 500
 // which are all those with an ID up to LastID.
 type Pruned struct {
 	NetworkID, Target string
-	Announce          bool
+	Noise             bool
 	LastID            int64
-	// Messages holds the rows, oldest first. It is empty for announces.
+	// Messages holds the rows, oldest first. It is empty for noise.
 	Messages []models.Message
 }
 
@@ -100,6 +103,7 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	added := map[Buffer]int{}
+	hasNoise := map[Buffer]bool{}
 	err := d.transaction(func(tx *sql.Tx) error {
 		insert, err := tx.Prepare(saveMessage)
 		if err != nil {
@@ -123,7 +127,11 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 			if m.ID, err = res.LastInsertId(); err != nil {
 				return err
 			}
-			added[Buffer{m.NetworkID, foldASCII(m.Target)}]++
+			buffer := Buffer{m.NetworkID, foldASCII(m.Target)}
+			added[buffer]++
+			if m.IsAnnounce || m.IsChannelEvent() {
+				hasNoise[buffer] = true
+			}
 			for _, p := range m.DetectedPacks {
 				if p.Filename == "" {
 					continue
@@ -149,7 +157,7 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 		key := b.NetworkID + "\n" + b.Target
 		previous, seen := d.sincePrune[key]
 		count += previous
-		if d.history < 100 || !seen || count >= 100 {
+		if hasNoise[b] || d.history < 100 || !seen || count >= 100 {
 			due = append(due, b)
 		}
 		d.sincePrune[key] = count % 100
@@ -158,40 +166,40 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 }
 
 // prune deletes the oldest rows beyond the separate limits for conversation
-// and announces.
+// and noise (XDCC announces and channel events).
 func (d *DB) prune(id, target string) error {
-	excess := func(announce bool, keep int) (last int64, err error) {
-		err = d.sql.QueryRow("SELECT id FROM messages WHERE networkId=? AND target=? AND isAnnounce=? ORDER BY id DESC LIMIT 1 OFFSET ?", id, target, announce, keep).Scan(&last)
+	excess := func(bucket string, keep int) (last int64, err error) {
+		err = d.sql.QueryRow("SELECT id FROM messages WHERE networkId=? AND target=? AND "+bucket+" ORDER BY id DESC LIMIT 1 OFFSET ?", id, target, keep).Scan(&last)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
 		return last, err
 	}
-	remove := func(p Pruned) error {
+	remove := func(bucket string, p Pruned) error {
 		if d.OnPrune != nil {
 			if err := d.OnPrune(p); err != nil {
 				return err
 			}
 		}
-		_, err := d.sql.Exec("DELETE FROM messages WHERE networkId=? AND target=? AND isAnnounce=? AND id<=?", id, target, p.Announce, p.LastID)
+		_, err := d.sql.Exec("DELETE FROM messages WHERE networkId=? AND target=? AND "+bucket+" AND id<=?", id, target, p.LastID)
 		return err
 	}
-	last, err := excess(true, min(d.history, maxAnnounces))
+	last, err := excess(noiseRows, min(d.history, maxNoise))
 	if err == nil && last > 0 {
-		err = remove(Pruned{NetworkID: id, Target: target, Announce: true, LastID: last})
+		err = remove(noiseRows, Pruned{NetworkID: id, Target: target, Noise: true, LastID: last})
 	}
 	if err != nil {
 		return err
 	}
-	if last, err = excess(false, d.history); err != nil || last == 0 {
+	if last, err = excess(conversationRows, d.history); err != nil || last == 0 {
 		return err
 	}
 	for {
-		rows, err := d.messages(id, target, "isAnnounce=0 AND id<=? ORDER BY id LIMIT ?", last, pruneChunk)
+		rows, err := d.messages(id, target, conversationRows+" AND id<=? ORDER BY id LIMIT ?", last, pruneChunk)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
-		if err = remove(Pruned{NetworkID: id, Target: target, LastID: rows[len(rows)-1].ID, Messages: rows}); err != nil {
+		if err = remove(conversationRows, Pruned{NetworkID: id, Target: target, LastID: rows[len(rows)-1].ID, Messages: rows}); err != nil {
 			return err
 		}
 	}

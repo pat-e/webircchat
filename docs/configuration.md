@@ -159,11 +159,12 @@ on, it first saves the expiring messages of each buffer to a file ending in
 Each channel and conversation has three tiers. Scroll to the top of a chat to go
 back through them.
 
-1. **SQLite** keeps the newest `HISTORY_LIMIT` messages. XDCC bot announces in
-   channels have a separate limit of 200 (or `HISTORY_LIMIT` if lower), so they
-   never push out conversation.
-2. **Text archive:** `CHATLOG_DIR/archive/<network>/<target>.txt` receives the
-   messages that no longer fit. Bot announces are not archived. The format is the
+1. **SQLite** keeps the newest `HISTORY_LIMIT` conversation messages per buffer.
+   XDCC bot announces and `join`, `part`, `quit` and `nick` events share a separate
+   limit of 200 rows (or `HISTORY_LIMIT` if lower).
+2. **Text archive:** `CHATLOG_DIR/archive/<network>/<target>.txt` receives older
+   conversation messages. Bot announces and those four events are excluded from
+   both `.txt` and `.gz` archives. The format is the
    same as in exports, with NickServ passwords masked.
 3. **Deep archives:** at 5 MiB the text file is compressed to `<target>.1.gz` and
    older files move up to `.2.gz` and so on. The oldest of 10 is dropped.

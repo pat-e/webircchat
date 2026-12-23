@@ -52,11 +52,13 @@ func TestPrunedMessagesAreNotUnread(t *testing.T) {
 	log(1, "privmsg", "bob", "hey me")
 	log(1, "privmsg", "bob", "hello")
 	expect([3]int{2, 0, 1})
-	// Join events push both messages out of the history.
-	log(4, "join", "carol", "join")
+	// Events leave conversation unread until newer chat displaces it.
+	log(6, "join", "carol", "join")
+	expect([3]int{2, 0, 1})
+	log(4, "privmsg", "me", "own")
 	expect([3]int{1, 0, 0})
 	f.take()
-	log(1, "join", "carol", "join")
+	log(1, "privmsg", "me", "own")
 	expect([3]int{})
 	if events, _ := f.take(); !strings.Contains(strings.Join(events, "\n"), `"target":"#a","topic":"","unread":0`) {
 		t.Fatal(events)
@@ -65,8 +67,11 @@ func TestPrunedMessagesAreNotUnread(t *testing.T) {
 	// Each kind is limited separately, also when a batch exceeds the limit itself.
 	log(8, "privmsg", "Bot", announcement)
 	expect([3]int{5, 5, 0})
+	log(2, "part", "carol", "left")
+	expect([3]int{3, 3, 0})
+	log(2, "privmsg", "Bot", announcement)
 	log(3, "privmsg", "bob", "hey me")
-	expect([3]int{8, 5, 3})
+	expect([3]int{6, 3, 3})
 	log(20, "privmsg", "Bot", announcement)
 	expect([3]int{8, 5, 3})
 	log(9, "privmsg", "bob", "hello")
@@ -100,6 +105,60 @@ func TestSweptMessagesAreNotUnread(t *testing.T) {
 	}
 }
 
+func TestChannelEventsShareAnnounceLimit(t *testing.T) {
+	t.Setenv("HISTORY_LIMIT", "200")
+	s, d, _, id := setup(t, true)
+	const target = "#busy"
+	log := func(kind, text string) {
+		t.Helper()
+		check(t, s.Log(id, target, kind, "bob", text))
+	}
+	for i := range 200 {
+		log("privmsg", fmt.Sprintf("chat %d", i))
+	}
+	kinds := []string{"join", "part", "quit", "nick"}
+	for i := range 300 {
+		log(kinds[i%4], "event")
+	}
+	check(t, s.batch.Flush())
+	rows, err := d.History(id, target, 1<<50, 1000)
+	check(t, err)
+	if len(rows) != 400 {
+		t.Fatalf("got %d rows, want 200 chat and 200 events", len(rows))
+	}
+	for i, m := range rows {
+		if m.IsAnnounce || (i < 200 && m.Text != fmt.Sprintf("chat %d", i)) || (i >= 200 && m.Type != kinds[i%4]) {
+			t.Fatalf("unexpected row %d: %+v", i, m)
+		}
+	}
+	info, err := s.ArchiveInfo(id, target)
+	check(t, err)
+	if info.HasTxt || len(info.DeepArchives) != 0 {
+		t.Fatal(info)
+	}
+	for range 99 {
+		log("privmsg", announcement)
+	}
+	check(t, s.batch.Flush())
+	rows, err = d.History(id, target, 1<<50, 1000)
+	check(t, err)
+	if len(rows) != 400 || rows[300].IsAnnounce || !rows[301].IsAnnounce {
+		t.Fatal("expected 200 chat messages, 101 events and 99 announces")
+	}
+	log("privmsg", "new chat")
+	check(t, s.batch.Flush())
+	rows, err = d.History(id, target, 1<<50, 1000)
+	check(t, err)
+	if len(rows) != 400 || rows[0].Text != "chat 1" {
+		t.Fatal("expected only the oldest chat message to spill")
+	}
+	stem, err := s.archiveStem(id, target)
+	check(t, err)
+	if text := read(t, stem+".txt"); strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "] <bob> chat 0\n") {
+		t.Fatal(text)
+	}
+}
+
 func TestArchiveSpillover(t *testing.T) {
 	t.Setenv("HISTORY_LIMIT", "2")
 	s, d, _, id := setup(t, true)
@@ -113,7 +172,7 @@ func TestArchiveSpillover(t *testing.T) {
 	check(t, s.Log(id, "#Chat", "join", "carol", "join"))
 	check(t, s.batch.Flush())
 	text := read(t, filepath.Join(dir, "#chat.txt"))
-	if strings.Count(text, "\n") != 2 || !strings.Contains(text, "] <bob> one\n") || !strings.HasSuffix(text, "] <bob> two\n") {
+	if strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "] <bob> one\n") {
 		t.Fatal(text)
 	}
 
@@ -124,7 +183,7 @@ func TestArchiveSpillover(t *testing.T) {
 		check(t, s.Log(id, "#Chat", "action", "bob", "waves"))
 	}
 	check(t, s.batch.Flush())
-	if text = read(t, filepath.Join(dir, "#chat.txt")); strings.Count(text, "\n") != 3 || !strings.HasSuffix(text, "] * bob waves\n") {
+	if text = read(t, filepath.Join(dir, "#chat.txt")); strings.Count(text, "\n") != 2 || !strings.HasSuffix(text, "] * bob waves\n") {
 		t.Fatal(text)
 	}
 

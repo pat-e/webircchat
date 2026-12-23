@@ -355,10 +355,10 @@ func TestAnnouncesHaveTheirOwnLimit(t *testing.T) {
 	var pruned []models.Message
 	fail := errors.New("disk full")
 	d.OnPrune = func(p Pruned) error {
-		if p.Announce != (len(p.Messages) == 0) || len(p.Messages) > pruneChunk {
-			t.Error(p.Announce, len(p.Messages))
+		if p.Noise != (len(p.Messages) == 0) || len(p.Messages) > pruneChunk {
+			t.Error(p.Noise, len(p.Messages))
 		}
-		if p.Announce {
+		if p.Noise {
 			return nil
 		}
 		d.Settings() // must not deadlock

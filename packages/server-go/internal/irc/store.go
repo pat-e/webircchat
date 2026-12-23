@@ -467,8 +467,7 @@ func (s *Store) FilteredHistory(id, target string, before int64, limit int, filt
 		messages, err = s.db.History(id, target, before, limit)
 	} else {
 		messages, err = s.db.FilteredHistory(id, target, before, limit, func(m models.Message) bool {
-			switch m.Type {
-			case "join", "part", "quit", "nick":
+			if m.IsChannelEvent() {
 				return !filter.HideEvents
 			}
 			return !hideAnnounces || !parser.IsXdccAnnounce(m)

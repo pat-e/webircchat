@@ -81,7 +81,7 @@ func (s *Store) archive(id, target string, messages []models.Message) error {
 	secrets := s.db.NickServSecrets(id)
 	var text strings.Builder
 	for _, m := range messages {
-		if !isClearedNotice(m) {
+		if !m.IsAnnounce && !m.IsChannelEvent() && !isClearedNotice(m) {
 			text.WriteString(chatlogLine(m, secrets))
 		}
 	}

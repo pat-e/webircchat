@@ -102,7 +102,7 @@ func (s *Store) pruned(p db.Pruned) error {
 		return nil
 	}
 	if u := n.unread[strings.ToLower(p.Target)]; u != nil {
-		if p.Announce {
+		if p.Noise {
 			u.announces = p.LastID
 		} else {
 			u.chat = p.LastID

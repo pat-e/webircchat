@@ -77,6 +77,14 @@ type Message struct {
 	Silent bool `json:"-"`
 }
 
+func (m Message) IsChannelEvent() bool {
+	switch m.Type {
+	case "join", "part", "quit", "nick":
+		return true
+	}
+	return false
+}
+
 type User struct {
 	Nick   string   `json:"nick"`
 	Modes  []string `json:"modes"`
