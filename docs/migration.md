@@ -4,9 +4,8 @@ The Go server and React UI ship in one Alpine image. The entrypoint prepares
 the mounts, then `su-exec` runs the server and its extractors under a single
 `PUID:PGID`. Back up the entire private configuration directory as that user.
 
-## Upgrading from Node v1
+## Upgrading from an earlier version
 
-The previous backend is archived on [`v1-node`](https://github.com/pat-e/webircchat/tree/v1-node).
 Before replacing the container, record the old image tag or digest. Stop the
 service and copy its config, including any SQLite WAL and SHM files. For the
 repository Compose layout, run the following in the project directory with a

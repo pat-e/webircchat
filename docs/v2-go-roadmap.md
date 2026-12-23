@@ -1,9 +1,8 @@
 # WebIRCChat v1.2 Go architecture and roadmap
 
-Milestone 5 ships the Go server in `packages/server-go` with the React client
-and shared JSON contracts. The Node v1 reference is archived on
-[`v1-node`](https://github.com/pat-e/webircchat/tree/v1-node).
-See [migration](migration.md) before upgrading an existing deployment.
+WebIRCChat runs the Go backend in `packages/server-go` with the React client
+and shared JSON contracts. See [migration](migration.md) for backup and server
+migration details.
 
 ## Storage and IRC
 

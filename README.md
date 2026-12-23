@@ -4,10 +4,6 @@ WebIRCChat is a single-user IRC client and XDCC download manager for Docker.
 The Go server stays connected and downloads files to disk even when you close
 the React UI. The Alpine image is about 48 MB on Linux amd64.
 
-**Upgrading from Node v1?** Stop the old container and [back up the entire
-`/config` directory](docs/migration.md) before starting v1.2 on a copy. The
-Node backend is archived on the [`v1-node` branch](https://github.com/pat-e/webircchat/tree/v1-node).
-
 ## What it does
 
 - **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
