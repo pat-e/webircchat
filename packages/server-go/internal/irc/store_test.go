@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
@@ -390,4 +392,93 @@ func TestConcurrentUse(t *testing.T) {
 	if total != 4*63 {
 		t.Fatal(total)
 	}
+}
+
+func TestChannelUpdateUsers(t *testing.T) {
+	s, _, f, id := setup(t, true)
+	check(t, s.SetJoined(id, "#chat", true))
+	check(t, s.SetUsers(id, "#chat", []models.User{{Nick: "alice"}}))
+	f.take()
+	check(t, s.Log(id, "#chat", "privmsg", "alice", "hello"))
+	check(t, s.batch.Flush())
+	check(t, s.MarkRead(id, "#chat"))
+	check(t, s.SetJoined(id, "#chat", false))
+	events, _ := f.take()
+	var updates []map[string]json.RawMessage
+	for _, event := range events {
+		if data, ok := strings.CutPrefix(event, "channel_update "); ok {
+			var update map[string]json.RawMessage
+			check(t, json.Unmarshal([]byte(data), &update))
+			updates = append(updates, update)
+		}
+	}
+	if len(updates) != 3 || updates[0]["users"] != nil || updates[1]["users"] != nil ||
+		string(updates[0]["unread"]) != "1" || string(updates[1]["unread"]) != "0" ||
+		string(updates[2]["joined"]) != "false" || string(updates[2]["users"]) != "[]" {
+		t.Fatal(events)
+	}
+}
+
+func TestCoalesceUsers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, f, id := setup(t, true)
+		s.usersFlushDelay = 10 * time.Millisecond
+		c := &connection{
+			engine: &engine{Store: s}, Network: models.Network{PublicNetwork: models.PublicNetwork{ID: id}}, nick: "me",
+			names: map[string][]models.User{}, prune: map[departure]time.Time{},
+			prefixModes: "ov", symbols: "@+",
+		}
+		assertUpdates := func(want ...string) {
+			t.Helper()
+			events, _ := f.take()
+			var got []string
+			for _, event := range events {
+				if data, ok := strings.CutPrefix(event, "users_update "); ok {
+					var update struct{ Users []models.User }
+					check(t, json.Unmarshal([]byte(data), &update))
+					var names []string
+					for _, u := range update.Users {
+						names = append(names, u.Prefix+u.Nick)
+					}
+					got = append(got, strings.Join(names, " "))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("users_update got %q, want %q", got, want)
+			}
+		}
+		flush := func() {
+			time.Sleep(s.usersFlushDelay)
+			synctest.Wait()
+		}
+		c.membership("JOIN", "me", []string{"#chat"})
+		c.addNames("#chat", "me @alice")
+		c.endNames("#chat")
+		assertUpdates("me @alice")
+		flush()
+		assertUpdates()
+
+		for i := range 20 {
+			nick := fmt.Sprintf("guest%d", i)
+			c.membership("JOIN", nick, []string{"#CHAT"})
+			c.rename("QUIT", nick, "")
+		}
+		c.membership("JOIN", "bob", []string{"#chat"})
+		c.rename("NICK", "bob", "carol")
+		c.mode([]string{"#chat", "+v", "carol"})
+		assertUpdates()
+		flush()
+		assertUpdates("me @alice +carol")
+
+		c.membership("PART", "alice", []string{"#chat"})
+		c.membership("PART", "me", []string{"#chat"})
+		assertUpdates("")
+		flush()
+		assertUpdates()
+
+		c.membership("JOIN", "me", []string{"#chat"})
+		check(t, s.Disconnect(id))
+		flush()
+		assertUpdates()
+	})
 }

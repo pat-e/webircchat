@@ -245,9 +245,13 @@ func TestWebSocketAndUpdates(t *testing.T) {
 		t.Fatal(resp, err)
 	}
 	resp.Body.Close()
-	ws, _, err := websocket.DefaultDialer.Dial(url+"?token=admin%3Apass", nil)
+	dialer := websocket.Dialer{EnableCompression: true}
+	ws, resp, err := dialer.Dial(url+"?token=admin%3Apass", nil)
 	must(t, err)
 	defer ws.Close()
+	if ext := resp.Header.Get("Sec-WebSocket-Extensions"); !strings.Contains(ext, "permessage-deflate") {
+		t.Fatalf("compression not negotiated: %q", ext)
+	}
 	read := func(kind string) string {
 		t.Helper()
 		must(t, ws.SetReadDeadline(time.Now().Add(5*time.Second)))

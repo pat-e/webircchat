@@ -98,8 +98,52 @@ func (c *connection) topic(ch, nick, text string) {
 	c.log(ch, "topic", nick, text)
 }
 
-func (c *connection) publishUsers(b *models.BufferState) {
-	c.push("users_update", map[string]any{"networkId": c.ID, "target": b.Target, "users": b.Users})
+// All user-list scheduling and publishing runs under Store.mu.
+func (n *network) cancelUsers(key string) {
+	if timer := n.usersTimers[key]; timer != nil {
+		timer.Stop()
+		delete(n.usersTimers, key)
+	}
+}
+
+func (n *network) cancelAllUsers() {
+	for key := range n.usersTimers {
+		n.cancelUsers(key)
+	}
+}
+
+func (s *Store) publishUsers(n *network, b *models.BufferState) {
+	n.cancelUsers(strings.ToLower(b.Target))
+	s.push("users_update", map[string]any{"networkId": n.NetworkID, "target": b.Target, "users": b.Users})
+}
+
+// Start one fixed window so continuous changes cannot postpone updates forever.
+func (s *Store) scheduleUsers(n *network, b *models.BufferState) {
+	if len(b.Users) == 0 {
+		s.publishUsers(n, b)
+		return
+	}
+	target := b.Target
+	key := strings.ToLower(target)
+	if n.usersTimers[key] != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(s.usersFlushDelay, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// Stop cannot recall a callback already waiting for the lock.
+		if n.usersTimers[key] != timer {
+			return
+		}
+		// Buffers may have moved as other channels were added.
+		if b := n.find(target); b != nil {
+			s.publishUsers(n, b)
+		} else {
+			delete(n.usersTimers, key)
+		}
+	})
+	n.usersTimers[key] = timer
 }
 
 func (c *connection) membership(command, nick string, p []string) {
@@ -148,9 +192,10 @@ func (c *connection) membership(command, nick string, p []string) {
 	}
 	s := c.Store
 	s.mu.Lock()
-	b := s.networks[c.ID].buffer(ch)
+	n := s.networks[c.ID]
+	b := n.buffer(ch)
 	b.Users = update(b.Users)
-	c.publishUsers(b)
+	s.scheduleUsers(n, b)
 	s.mu.Unlock()
 	c.log(ch, kind, nick, reason)
 	if c.hooks.Tick != nil {
@@ -196,7 +241,7 @@ func (c *connection) rename(command, old, value string) {
 		b := &n.Buffers[i]
 		if j := userIndex(b.Users, old); j >= 0 {
 			b.Users = update(b.Users, j)
-			c.publishUsers(b)
+			s.scheduleUsers(n, b)
 			changed = append(changed, b.Target)
 		}
 	}
@@ -247,9 +292,10 @@ func (c *connection) mode(p []string) {
 		update(c.names[strings.ToLower(p[0])])
 		s := c.Store
 		s.mu.Lock()
-		b := s.networks[c.ID].buffer(p[0])
+		n := s.networks[c.ID]
+		b := n.buffer(p[0])
 		if update(b.Users) {
-			c.publishUsers(b)
+			s.scheduleUsers(n, b)
 		}
 		s.mu.Unlock()
 	}

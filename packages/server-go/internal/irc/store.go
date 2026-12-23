@@ -43,6 +43,7 @@ type Transport interface {
 
 type network struct {
 	models.NetworkState
+	usersTimers map[string]*time.Timer
 	// Channels with a complete user list. Presence is unknown for the others.
 	listed    map[string]bool
 	completed map[string]time.Time
@@ -68,18 +69,20 @@ type Store struct {
 	// ChatlogDir receives exported chatlogs. Set it before use.
 	ChatlogDir string
 
-	lifecycle sync.Mutex // serialize start/stop without holding mu across worker shutdown
-	closed    bool
-	session   *yamlstore.Session
-	ui        *yamlstore.Preferences
-	mu        sync.Mutex
-	networks  map[string]*network
-	overlay   []overlay
+	lifecycle       sync.Mutex // serialize start/stop without holding mu across worker shutdown
+	closed          bool
+	session         *yamlstore.Session
+	ui              *yamlstore.Preferences
+	mu              sync.Mutex
+	networks        map[string]*network
+	overlay         []overlay
+	usersFlushDelay time.Duration
 }
 
 // New accepts a nil transport, which leaves every network disconnected.
 func New(d *db.DB, a *alerts.Manager, push models.Push, transport Transport) *Store {
 	s := &Store{db: d, push: push, alerts: a, transport: transport, networks: map[string]*network{}}
+	s.usersFlushDelay = 2 * time.Second
 	s.batch = d.NewMessageBatcher(s.committed)
 	return s
 }
@@ -99,7 +102,7 @@ func (s *Store) network(id string) (*network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &network{listed: map[string]bool{}, NetworkState: models.NetworkState{
+	n := &network{usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, NetworkState: models.NetworkState{
 		NetworkID: id, Nick: saved.Nick, Status: Disconnected, Buffers: []models.BufferState{newBuffer(models.Status)},
 	}}
 	s.networks[id] = n
@@ -125,6 +128,7 @@ func (n *network) buffer(target string) *models.BufferState {
 
 func (n *network) leaveAll() {
 	n.Identified, n.ConnectedAt, n.NickSince = false, 0, 0
+	n.cancelAllUsers()
 	clear(n.listed)
 	for i := range n.Buffers {
 		n.Buffers[i].Joined = false
@@ -133,10 +137,17 @@ func (n *network) leaveAll() {
 }
 
 func (s *Store) publish(id string, b models.BufferState) {
+	// Shadow BufferState.Users so counter updates omit the list, while a
+	// departed channel explicitly clears the client's previous list.
+	var users *[]models.User
+	if !b.Joined {
+		users = &[]models.User{}
+	}
 	s.push("channel_update", struct {
 		NetworkID string `json:"networkId"`
 		models.BufferState
-	}{id, b})
+		Users *[]models.User `json:"users,omitempty"`
+	}{id, b, users})
 }
 
 func (s *Store) State(id string) (models.NetworkState, error) {
@@ -252,7 +263,9 @@ func (s *Store) SetJoined(id, target string, joined bool) error {
 	}
 	if !joined {
 		b.Users = []models.User{}
-		delete(n.listed, strings.ToLower(target))
+		key := strings.ToLower(b.Target)
+		n.cancelUsers(key)
+		delete(n.listed, key)
 	}
 	s.publish(id, *b)
 	return nil
@@ -269,7 +282,7 @@ func (s *Store) SetUsers(id, target string, users []models.User) error {
 	b := n.buffer(target)
 	b.Users = append([]models.User{}, users...)
 	n.listed[strings.ToLower(target)] = true
-	s.push("users_update", map[string]any{"networkId": id, "target": b.Target, "users": b.Users})
+	s.publishUsers(n, b)
 	return nil
 }
 
@@ -498,6 +511,9 @@ func (s *Store) Forget(id string) {
 	if s.session != nil {
 		s.session.Forget(id)
 	}
+	if n := s.networks[id]; n != nil {
+		n.cancelAllUsers()
+	}
 	delete(s.networks, id)
 	s.overlay = slices.DeleteFunc(s.overlay, func(o overlay) bool { return o.network == id })
 }
@@ -518,6 +534,9 @@ func (s *Store) stop() error {
 	}
 	err := s.batch.Flush()
 	s.mu.Lock()
+	for _, n := range s.networks {
+		n.cancelAllUsers()
+	}
 	clear(s.networks)
 	s.overlay = nil
 	s.mu.Unlock()

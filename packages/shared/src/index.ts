@@ -324,7 +324,7 @@ export function parseWaitDurationSeconds(
 export interface Events {
   init_state: State;
   network_state: NetworkState;
-  channel_update: BufferState & { networkId: string };
+  channel_update: Omit<BufferState, "users"> & { networkId: string; users?: User[] };
   channel_list: {
     networkId: string;
     status: "loading" | "done" | "cooldown";

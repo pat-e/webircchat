@@ -138,7 +138,7 @@ func (s *Server) subscribe(c *client) ([]byte, error) {
 }
 
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
-	var upgrader websocket.Upgrader
+	upgrader := websocket.Upgrader{EnableCompression: true}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

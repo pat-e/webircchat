@@ -368,7 +368,7 @@ it("mutes individual buffers via the right-click context menu with timed options
 
 it("avoids unread flicker on the active channel and excludes server-tracked announceUnread when hideAnnounces is enabled", async () => {
   const { App } = await import("./App");
-  const { handleEvent, openBuffer, setPrefs, setState } = await import("./lib/store");
+  const { getState, handleEvent, openBuffer, setPrefs, setState } = await import("./lib/store");
   setState({ view: "chat", muted: {} });
   setPrefs({ hideAnnounces: true });
   root = createRoot(host);
@@ -382,10 +382,11 @@ it("avoids unread flicker on the active channel and excludes server-tracked anno
   // Incoming announce on the active channel must not flash an unread badge or title count
   act(() => {
     handleEvent({ type: "message", data: msg(10, { target: "#chat", fromNick: "THE-SOURCE", text: "** Bandwidth Usage ** Current: 0.0KB/s" }) });
-    handleEvent({ type: "channel_update", data: { ...buf("#chat", { unread: 1, announceUnread: 1 }), networkId: "n1" } });
+    handleEvent({ type: "channel_update", data: { networkId: "n1", target: "#chat", joined: true, topic: "", unread: 1, announceUnread: 1, mentions: 0 } });
   });
   expect(document.title).toBe("webircchat");
   expect(host.textContent).not.toContain("Bandwidth Usage");
+  expect(getState().netStates.n1.buffers.find((b) => b.target === "#chat")?.users.map((u) => u.nick)).toEqual(["alice", "bob"]);
 
   // Switch to *status; server-tracked announceUnread survives reloads without showing false unread counts
   await act(async () => openBuffer("n1", "*status"));

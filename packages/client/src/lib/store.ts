@@ -522,9 +522,9 @@ export function handleEvent(ev: ServerEvent) {
           s.active.networkId === networkId &&
           s.active.target.toLowerCase() === rawBuf.target.toLowerCase() &&
           (typeof document === "undefined" || document.visibilityState === "visible");
-        let buf = rawBuf;
+        let buf = { ...rawBuf, users: rawBuf.users ?? before?.users ?? [] };
         if (isVisibleActive && (rawBuf.unread > 0 || rawBuf.mentions > 0)) {
-          buf = { ...rawBuf, unread: 0, announceUnread: 0, mentions: 0 };
+          buf = { ...buf, unread: 0, announceUnread: 0, mentions: 0 };
           needsMarkRead = true;
         }
         const patch: Partial<AppState> = { netStates: { ...s.netStates, [networkId]: upsertBuffer(s.netStates[networkId], networkId, buf) } };
