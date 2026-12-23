@@ -105,6 +105,8 @@ func (c *connection) handle(m ircmsg.Message) error {
 		c.channelList("done", "", 0)
 		c.channels = nil
 		c.listing = false
+	case "422": // ERR_NOMOTD is a normal end to registration.
+		return nil
 	case "311", "312", "313", "317", "318", "319", "330", "671":
 		if len(p) > 1 {
 			c.log(models.Status, "system", "", strings.Join(p[1:], " "))

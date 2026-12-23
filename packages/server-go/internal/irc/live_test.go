@@ -121,6 +121,18 @@ func (m *server) wait(until func() bool) {
 const userLine = "USER user 0 * :Display Name"
 const welcome = ":irc.test 001 me :Welcome"
 
+func TestLiveMissingMOTDDoesNotAlert(t *testing.T) {
+	m := mock(t, map[string]any{}, Hooks{})
+	m.connect()
+	m.expect("NICK me", userLine)
+	m.sync(welcome, ":irc.test 422 me :MOTD File is missing")
+	alerts, err := m.db.ActiveAlerts()
+	check(t, err)
+	if len(alerts) != 0 {
+		t.Fatalf("unexpected alerts after ERR_NOMOTD: %+v", alerts)
+	}
+}
+
 func TestLiveTLSAndSASL(t *testing.T) {
 	m := mock(t, map[string]any{"tls": true, "rejectUnauthorized": false, "saslEnabled": true, "saslUseNickServ": true, "password": "server", "autoJoin": []string{"#a", "#A"}, "performCommands": []string{"/msg NickServ IDENTIFY skip", "MODE me +i"}}, Hooks{})
 	_, err := m.db.UpdateSettings(patch(t, `{"defaultNickServPassword":"saved"}`))
