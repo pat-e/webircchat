@@ -8,7 +8,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 
 | Method & path | Description |
 | --- | --- |
-| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
+| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `chatlogDir`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
 | `GET /presets` | Reloads `presets.yml` and optional `presets_manual.yml` from `CONFIG_DIR`. Returns `{ presets, includeDefaults, configPath, manualPath, warning? }`. Defaults have `builtIn: true`. Manual entries have `builtIn: false` and override by case-insensitive host and port. Set `includeDefaults: false` in the manual file to hide defaults. |
 | `GET /request-rules` | Reloads `request-rules.yml` from `CONFIG_DIR`. Returns `{ rules, configPath, warning? }`. An empty list disables all helpers. State and WebSocket `init_state` expose the same list as `requestRules`. |
 | `GET /state` | Full initial snapshot: networks, live connection states, alerts, transfers, pending DCC offers, settings, and synced UI preferences. |
@@ -30,6 +30,8 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/send` | Send chat text or a slash command (`{ target, text }`). |
 | `POST /networks/:id/nickserv` | Run NickServ `register`, `verify`, or `identify` (supports using saved default password, updating Perform commands, and saving defaults). |
 | `POST /networks/:id/read` | Mark a buffer as read (`{ target }`). |
+| `POST /networks/:id/export` | Write a buffer's history to a `.txt` file in `CHATLOG_DIR` (`{ target }`). Returns `{ ok, filename, path, messageCount }`. With nothing to export, the count is `0`, the strings are empty and no file is written. |
+| `POST /networks/:id/clear` | Clear a buffer's history without leaving the channel (`{ target, export? }`). `export` overrides `chatlogAutoExportOnClear`. Returns `{ ok, exported, filename, path, messageCount }`. A failed export clears nothing. |
 | `GET /xdcc/transfers` | List queued, paused, active, extracting, and historical transfers. |
 | `POST /xdcc/transfers` | Enqueue a pack (`{ networkId, channel?, bot, packNumber }`). |
 | `GET /xdcc/transfers/:id` | Read a single transfer record. |
@@ -49,7 +51,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
 | `GET /settings` | Read current settings. |
-| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC). |
+| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatRetentionDays` 0–3650). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
@@ -81,7 +83,7 @@ Connect to `${BASE_PATH}/ws` (when `AUTH_PASSWORD` is enabled, pass `?token=<pas
 - `message` — new incoming or outgoing message
 - `messages_masked` — ephemeral debug password overlay scrubbed back to `********`
 - `nickserv_prompt` — server returned `477` (registered nick required to join channel)
-- `cleared` — buffer history cleared
+- `cleared` — buffer history cleared, followed by a `message` with the `Chat cleared` notice
 - `alert_update` / `alerts_sync` — single alert change or full alert list sync
 - `ui_prefs_update` — synced UI preference update across browser tabs/devices
 - `transfer_update` / `transfer_removed` — XDCC transfer/extraction progress change or removal

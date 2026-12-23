@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatRetentionDays: 0 },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -978,4 +978,120 @@ it("opens the manual !get/!sget helper modal for Secure #packs packs in #lounge"
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(getState().view).toBe("chat");
   expect(getState().active).toEqual({ networkId: "sp2p", target: "#lounge" });
+});
+
+it("exports and clears chats from the context menu with toast feedback", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, openBuffer, setPrefs, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {}, messages: {}, history: {}, toasts: [] });
+  setPrefs({ hideAnnounces: false, showEvents: true });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await act(async () => openBuffer("n1", "#chat"));
+  await flush();
+  act(() => handleEvent({ type: "channel_update", data: { ...buf("alice", { joined: false }), networkId: "n1" } }));
+
+  const menu = async (name: string) => {
+    await act(async () => host.querySelector<HTMLButtonElement>(`aside button[aria-label="Options for ${name}"]`)!.click());
+    return [...host.querySelectorAll('[role="menu"] > button')].map((b) => b.textContent);
+  };
+  const choose = async (label: string, body: object) => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(body));
+    await click(label);
+    await flush();
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+  };
+  expect((await menu("chat")).slice(-3)).toEqual(["Export chatlog (.txt)", "Clear chat", "Leave channel"]);
+  await choose("Export chatlog (.txt)", { ok: true, filename: "log.txt", path: "/irc/chatlogs/log.txt", messageCount: 3 });
+  expect(lastPayload("/networks/n1/export")).toEqual({ target: "#chat" });
+  expect(host.textContent).toContain("Exported 3 messages to log.txt");
+
+  expect((await menu("alice")).slice(-3)).toEqual(["Export chatlog (.txt)", "Clear chat", "Close conversation"]);
+  await choose("Export chatlog (.txt)", { ok: true, filename: "", path: "", messageCount: 0 });
+  expect(lastPayload("/networks/n1/export")).toEqual({ target: "alice" });
+  expect(host.textContent).toContain("No messages to export");
+
+  await menu("chat");
+  await choose("Clear chat", { ok: true, exported: true, filename: "clear.txt", path: "/irc/chatlogs/clear.txt", messageCount: 3 });
+  expect(lastPayload("/networks/n1/clear")).toEqual({ target: "#chat" });
+  expect(host.textContent).toContain("Chat cleared (exported to clear.txt)");
+  await menu("chat");
+  await choose("Clear chat", { ok: true, exported: false, filename: "", path: "", messageCount: 0 });
+  expect([...host.querySelectorAll(".toast-in")].at(-1)!.textContent).toBe("Chat cleared");
+  // Clearing never sends /part.
+  expect(calls).not.toContain("POST /api/networks/n1/send");
+
+  // The status console has both actions, but nothing to leave or close.
+  expect((await menu("*status")).slice(-2)).toEqual(["Export chatlog (.txt)", "Clear chat"]);
+  await choose("Clear chat", { ok: true, exported: false, filename: "", path: "", messageCount: 0 });
+  expect(lastPayload("/networks/n1/clear")).toEqual({ target: "*status" });
+});
+
+it("keeps the cleared notice and drops a history response from before the clear", async () => {
+  const { App } = await import("./App");
+  const { getState, handleEvent, loadHistory, openBuffer, setPrefs, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {}, messages: {}, history: {}, toasts: [] });
+  setPrefs({ hideAnnounces: false, showEvents: true });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await act(async () => openBuffer("n1", "#chat"));
+  await flush();
+  const log = () => getState().messages["n1\n#chat"].map((m) => m.text);
+  const clear = (id: number) => act(() => {
+    handleEvent({ type: "cleared", data: { networkId: "n1", target: "#chat" } });
+    handleEvent({ type: "message", data: msg(id, { type: "system", fromNick: "", text: "Chat cleared (exported 3 messages to log.txt)" }) });
+  });
+  expect(host.textContent).toContain("hello");
+  clear(4);
+  await flush();
+  expect(log()).toEqual(["Chat cleared (exported 3 messages to log.txt)"]);
+  expect(host.textContent).toContain("Chat cleared (exported 3 messages to log.txt)");
+  expect(host.textContent).not.toContain("carol joined");
+
+  // The same when older messages are still loading.
+  let respond!: (r: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((r) => (respond = r)));
+  const loading = loadHistory("n1", "#chat", true);
+  clear(5);
+  await act(async () => {
+    respond(Response.json(history));
+    await loading;
+  });
+  expect(log()).toEqual(["Chat cleared (exported 3 messages to log.txt)"]);
+  expect(getState().history["n1\n#chat"]).toEqual({ loaded: true, loading: false, more: false });
+  act(() => handleEvent({ type: "message", data: msg(6, { text: "after" }) }));
+  expect(log()).toHaveLength(2);
+});
+
+it("shows the chatlog folder and saves the chatlog and retention settings", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) =>
+    String(url).endsWith("/api/config") ? Response.json({ basePath: "", chatlogDir: "/irc/chatlogs" }) : base(url, init),
+  );
+  setState({ view: "settings", nickServModal: null, firstRunOpen: false });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const card = [...host.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Chatlogs & retention")!;
+  expect(card.textContent).toContain("/irc/chatlogs");
+  const [auto, exclude] = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  const select = card.querySelector("select")!;
+  expect([auto.checked, exclude.checked, select.value]).toEqual([true, true, "0"]);
+  expect([...select.options].map((o) => [o.value, o.text])).toEqual([["0", "Off"], ["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]]);
+  await act(async () => auto.click());
+  await act(async () => exclude.click());
+  act(() => {
+    select.value = "30";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatRetentionDays: 30 };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, ...saved, chatRetentionDays: 14 }));
+  await click("Save");
+  expect(lastPayload("/settings")).toMatchObject(saved);
+  // A value set through the API stays selectable.
+  expect(select.selectedOptions[0].text).toBe("14 days");
 });

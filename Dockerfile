@@ -28,6 +28,7 @@ COPY presets.yml presets_manual.yml request-rules.yml ./
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=9000 BASE_PATH="" \
     CONFIG_DIR=/config DOWNLOAD_DIR=/irc/downloads INCOMPLETE_DIR=/irc/incomplete \
+    CHATLOG_DIR=/irc/chatlogs \
     PUID=1000 PGID=1000 UMASK=002 TZ=UTC
 EXPOSE 9000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -qO- "http://127.0.0.1:${PORT:-9000}/healthz" || exit 1

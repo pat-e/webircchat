@@ -135,12 +135,39 @@ func (d *DB) NickServSecrets(id string) []string {
 }
 
 func (d *DB) History(id, target string, before int64, limit int) ([]models.Message, error) {
+	messages, err := d.messages(id, target, "id<? ORDER BY id DESC LIMIT ?", before, limit)
+	slices.Reverse(messages)
+	return messages, err
+}
+
+// MessagesBefore returns a buffer's messages older than cutoffMs in
+// chronological order.
+func (d *DB) MessagesBefore(id, target string, cutoffMs int64) ([]models.Message, error) {
+	return d.messages(id, target, "timestamp<? ORDER BY timestamp,id", cutoffMs)
+}
+
+// DeleteMessagesBefore keeps the messages from cutoffMs on.
+func (d *DB) DeleteMessagesBefore(id, target string, cutoffMs int64) error {
+	_, err := d.sql.Exec("DELETE FROM messages WHERE networkId=? AND target=? AND timestamp < ?", id, target, cutoffMs)
+	return err
+}
+
+type Buffer struct{ NetworkID, Target string }
+
+// BuffersBefore lists the buffers that have messages older than cutoffMs.
+func (d *DB) BuffersBefore(cutoffMs int64) ([]Buffer, error) {
+	return list(d.sql, func(r scanner) (Buffer, error) { var b Buffer; err := r.Scan(&b.NetworkID, &b.Target); return b, err },
+		"SELECT networkId,target FROM messages WHERE timestamp < ? GROUP BY networkId,target ORDER BY networkId,target", cutoffMs)
+}
+
+// messages masks NickServ credentials in every row it returns.
+func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message, error) {
 	var secrets []string
 	nickserv := strings.EqualFold(target, "NickServ")
 	if nickserv {
 		secrets = d.NickServSecrets(id)
 	}
-	messages, err := list(d.sql, func(r scanner) (models.Message, error) {
+	return list(d.sql, func(r scanner) (models.Message, error) {
 		var m models.Message
 		var packs string
 		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs)
@@ -156,9 +183,7 @@ func (d *DB) History(id, target string, before int64, limit int) ([]models.Messa
 		}
 		return m, err
 	}, `SELECT id,networkId,target,type,fromNick,text,CAST(timestamp AS INTEGER),CAST(isMention AS INTEGER),detectedPacks FROM messages
- WHERE networkId=? AND target=? AND id<? ORDER BY id DESC LIMIT ?`, id, target, before, limit)
-	slices.Reverse(messages)
-	return messages, err
+ WHERE networkId=? AND target=? AND `+filter, append([]any{id, target}, args...)...)
 }
 
 func (d *DB) PackCount() (int, error) {

@@ -169,6 +169,9 @@ func (c *connection) message(m ircmsg.Message) error {
 			}
 		}
 	}
+	if kind == "ctcp" && !dcc && !isChannel(to) {
+		target = models.Status
+	}
 	c.log(target, kind, nick, text)
 	if dcc && c.hooks.DCC != nil {
 		// Log first. A small file can finish at once and close the bot's buffer,

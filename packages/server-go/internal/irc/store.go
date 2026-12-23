@@ -65,6 +65,8 @@ type Store struct {
 	batch     *db.MessageBatcher
 	// Request queues a pack for the /xdcc command.
 	Request func(networkID, channel, bot string, pack int) error
+	// ChatlogDir receives exported chatlogs. Set it before use.
+	ChatlogDir string
 
 	lifecycle sync.Mutex // serialize start/stop without holding mu across worker shutdown
 	closed    bool

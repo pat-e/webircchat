@@ -256,6 +256,29 @@ func TestLiveNamesMessagesAndPacks(t *testing.T) {
 	}
 }
 
+func TestLiveCTCPVersionLogsToStatus(t *testing.T) {
+	m := mock(t, nil, Hooks{})
+	m.connect()
+	m.expect("NICK me", userLine)
+	m.send(welcome, ":py-ctcp!u@h PRIVMSG me :\x01VERSION\x01")
+	m.expect("NOTICE py-ctcp :\x01VERSION " + models.DefaultCTCPVersion + "\x01")
+	m.sync()
+
+	for _, buffer := range m.state().Buffers {
+		if strings.EqualFold(buffer.Target, "py-ctcp") {
+			t.Fatal("CTCP VERSION opened a private buffer")
+		}
+	}
+	history, err := m.History(m.id, models.Status, 1<<50, 100)
+	check(t, err)
+	for _, msg := range history {
+		if msg.Type == "ctcp" && msg.FromNick == "py-ctcp" && msg.Text == "VERSION" {
+			return
+		}
+	}
+	t.Fatalf("missing CTCP VERSION in status history: %+v", history)
+}
+
 func TestLiveCTCPAndDCC(t *testing.T) {
 	offers := make(chan string, 4)
 	m := mock(t, nil, Hooks{DCC: func(id, nick, text string) { offers <- id + " " + nick + " " + text }})

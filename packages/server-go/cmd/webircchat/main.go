@@ -55,6 +55,7 @@ func run() error {
 	alertManager := alerts.New(d, hub.Push)
 	defer alertManager.Close()
 	chat := irc.New(d, alertManager, hub.Push, nil)
+	chat.ChatlogDir = c.ChatlogDir
 	defer func() {
 		if err := chat.Close(); err != nil {
 			slog.Error("Cannot save pending messages", "error", err)
@@ -74,7 +75,17 @@ func run() error {
 	defer api.Close()
 	srv := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		every(ctx, time.Minute, 24*time.Hour, func() {
+			if err := chat.Sweep(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				slog.Error("Cannot clean up old messages", "error", err)
+			}
+		})
+	}()
+	// Finish the sweep before the deferred calls above close the database.
+	defer func() { stop(); <-swept }()
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
 	slog.Info("WebIRCChat listening", "address", srv.Addr, "basePath", c.BasePath)
@@ -90,5 +101,20 @@ func run() error {
 		defer cancel()
 		api.Close()
 		return srv.Shutdown(timeout)
+	}
+}
+
+// every runs fn after the first delay and then at each interval until ctx ends.
+func every(ctx context.Context, first, interval time.Duration, fn func()) {
+	timer := time.NewTimer(first)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			fn()
+			timer.Reset(interval)
+		}
 	}
 }

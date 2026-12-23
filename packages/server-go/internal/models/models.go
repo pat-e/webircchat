@@ -139,6 +139,9 @@ type SettingsFields struct {
 	CTCPVersion               string  `json:"ctcpVersion"`
 	DefaultNickServEmail      string  `json:"defaultNickServEmail"`
 	DebugShowPasswords        bool    `json:"debugShowPasswords"`
+	ChatlogAutoExportOnClear  bool    `json:"chatlogAutoExportOnClear"`
+	ChatlogExcludeAnnounces   bool    `json:"chatlogExcludeAnnounces"`
+	ChatRetentionDays         int     `json:"chatRetentionDays"`
 }
 
 type Settings struct {
@@ -153,6 +156,19 @@ type PublicSettings struct {
 
 func (s Settings) Public() PublicSettings {
 	return PublicSettings{s.SettingsFields, s.DefaultNickServPassword != ""}
+}
+
+// ChatlogExport has an empty filename and path when there was nothing to write.
+type ChatlogExport struct {
+	OK           bool   `json:"ok"`
+	Filename     string `json:"filename"`
+	Path         string `json:"path"`
+	MessageCount int    `json:"messageCount"`
+}
+
+type ClearResult struct {
+	ChatlogExport
+	Exported bool `json:"exported"`
 }
 
 type NickServRequest struct {

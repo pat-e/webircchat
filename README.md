@@ -38,6 +38,7 @@ By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webirc
 | `./config` | SQLite database, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
 | `~/irc/incomplete` | Active transfers and auto-extract staging. |
 | `~/irc/downloads` | Completed files (same mount as `incomplete` for instant atomic moves). |
+| `~/irc/chatlogs` | Exported `.txt` chatlogs. |
 
 The entrypoint runs the server and extractors as `PUID:PGID` via `su-exec`.
 Keep `/config/extract-passwords.txt` as bare UTF-8 text, one verbatim password

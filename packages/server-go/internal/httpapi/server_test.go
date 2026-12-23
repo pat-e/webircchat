@@ -73,7 +73,7 @@ func setup(t *testing.T, base, user, password string) fixture {
 	t.Helper()
 	c, err := config.Load()
 	must(t, err)
-	c.ConfigDir = t.TempDir()
+	c.ConfigDir, c.ChatlogDir = t.TempDir(), filepath.Join(t.TempDir(), "chatlogs")
 	c.BasePath, c.Username, c.Password = base, user, password
 	d, err := db.Open(c)
 	must(t, err)
@@ -94,6 +94,7 @@ func setup(t *testing.T, base, user, password string) fixture {
 	a := alerts.New(d, hub.Push)
 	line := &wire{}
 	chat := irc.New(d, a, hub.Push, line)
+	chat.ChatlogDir = c.ChatlogDir
 	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(t.TempDir(), t.TempDir()))
 	must(t, err)
 	chat.Request = q.Request

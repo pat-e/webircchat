@@ -88,7 +88,7 @@ func TestExternalAuth(t *testing.T) {
 func TestNewRoutesNeedAuth(t *testing.T) {
 	f := setup(t, "", "", "secret")
 	for _, route := range []string{"GET /api/alerts", "GET /api/alerts/export", "GET /api/extract-passwords", "PUT /api/extract-passwords", "POST /api/reset",
-		"POST /api/networks/x/send", "GET /api/networks/x/buffers", "GET /api/xdcc/transfers", "POST /api/xdcc/import", "DELETE /api/xdcc/transfers/x"} {
+		"POST /api/networks/x/send", "POST /api/networks/x/export", "POST /api/networks/x/clear", "GET /api/networks/x/buffers", "GET /api/xdcc/transfers", "POST /api/xdcc/import", "DELETE /api/xdcc/transfers/x"} {
 		method, path, _ := strings.Cut(route, " ")
 		f.request(method, path, "", "", 401)
 	}
@@ -548,4 +548,49 @@ func TestSnapshotsDuringUpdates(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestChatlogRoutes(t *testing.T) {
+	f := setup(t, "", "", "")
+	id := f.network(false)
+	path := "/api/networks/" + id
+	dir := call[map[string]any](f, "GET", "/api/config", "")["chatlogDir"].(string)
+	if dir != f.irc.ChatlogDir {
+		t.Fatal(dir)
+	}
+	if got := f.request("POST", path+"/export", `{"target":"#a"}`, "", 200); strings.TrimSpace(got) != `{"ok":true,"filename":"","path":"","messageCount":0}` {
+		t.Fatal(got)
+	}
+	must(t, f.irc.SetStatus(id, irc.Connected))
+	must(t, f.irc.SetJoined(id, "#a", true))
+	must(t, f.irc.Log(id, "#a", "privmsg", "bob", "hello"))
+	v := call[models.ChatlogExport](f, "POST", path+"/export", `{"target":"#a"}`)
+	data, err := os.ReadFile(v.Path)
+	must(t, err)
+	if !v.OK || v.MessageCount != 1 || v.Path != filepath.Join(dir, v.Filename) || !strings.HasSuffix(string(data), "] <bob> hello\n") {
+		t.Fatal(v, string(data))
+	}
+	c := call[models.ClearResult](f, "POST", path+"/clear", `{"target":"#a"}`)
+	history := call[[]models.Message](f, "GET", path+"/messages?target=%23a", "")
+	if !c.OK || !c.Exported || c.MessageCount != 1 || c.Filename == v.Filename || len(history) != 1 || history[0].Text != "Chat cleared (exported 1 message to "+c.Filename+")" {
+		t.Fatal(c, history)
+	}
+	must(t, f.irc.Log(id, "#a", "privmsg", "bob", "again"))
+	if got := f.request("POST", path+"/clear", `{"target":"#a","export":false}`, "", 200); strings.TrimSpace(got) != `{"ok":true,"filename":"","path":"","messageCount":0,"exported":false}` {
+		t.Fatal(got)
+	}
+	channels := call[[]models.BufferState](f, "GET", path+"/channels", "")
+	if len(channels) != 1 || channels[0].Unread != 0 || len(f.wire.take()) != 0 {
+		t.Fatal(channels)
+	}
+	for _, body := range []string{"", `{}`, `{"target":""}`, `{"target":"a b"}`, `{"target":null}`} {
+		f.request("POST", path+"/export", body, "", 400)
+		f.request("POST", path+"/clear", body, "", 400)
+	}
+	for _, body := range []string{`{"target":"#a","export":null}`, `{"target":"#a","export":"no"}`} {
+		f.request("POST", path+"/clear", body, "", 400)
+	}
+	for _, verb := range []string{"/export", "/clear"} {
+		f.request("POST", "/api/networks/unknown"+verb, `{"target":"#a"}`, "", 400)
+	}
 }

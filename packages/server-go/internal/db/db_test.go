@@ -118,10 +118,13 @@ func TestSettingsAndNetworks(t *testing.T) {
 	check(t, d.Close())
 	d = open(t, c)
 	s = d.Settings()
+	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 {
+		t.Fatal(s)
+	}
 	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords {
 		t.Fatal(s)
 	}
-	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`} {
+	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`, `{"chatRetentionDays":-1}`, `{"chatRetentionDays":3651}`, `{"chatRetentionDays":1.5}`, `{"chatlogExcludeAnnounces":null}`} {
 		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
 			t.Error(body)
 		}
@@ -258,5 +261,62 @@ func TestTransfersAlertsAndReset(t *testing.T) {
 		if count != 0 {
 			t.Fatal(table)
 		}
+	}
+}
+
+func TestChatlogSettingsOnOldDatabase(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	_, err := d.UpdateSettings(patch(t, `{"chatlogAutoExportOnClear":false,"chatlogExcludeAnnounces":false,"chatRetentionDays":30}`))
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	if s := d.Settings(); s.ChatlogAutoExportOnClear || s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 30 {
+		t.Fatal(s)
+	}
+	_, err = d.sql.Exec("DELETE FROM settings WHERE key LIKE 'chat%'")
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	if s := d.Settings(); !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 {
+		t.Fatal(s)
+	}
+}
+
+func TestMessagesBefore(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	for _, m := range []models.Message{
+		{Target: "#a", FromNick: "bob", Text: "second", Timestamp: 20},
+		{Target: "#A", FromNick: "bob", Text: "first", Timestamp: 10},
+		{Target: "#a", FromNick: "bob", Text: "new", Timestamp: 30},
+		{Target: "NickServ", FromNick: "me", Text: "IDENTIFY raw", Timestamp: 5},
+		{Target: "#new", FromNick: "bob", Text: "new", Timestamp: 30},
+	} {
+		m.NetworkID, m.Type = n.ID, "privmsg"
+		_, err := d.Message(m)
+		check(t, err)
+	}
+	texts := func(target string, cutoff int64) string {
+		t.Helper()
+		messages, err := d.MessagesBefore(n.ID, target, cutoff)
+		check(t, err)
+		var texts []string
+		for _, m := range messages {
+			texts = append(texts, m.Text)
+		}
+		return strings.Join(texts, ",")
+	}
+	if got := texts("#a", 30) + "|" + texts("nickserv", 30); got != "first,second|IDENTIFY ********" {
+		t.Fatal(got)
+	}
+	buffers, err := d.BuffersBefore(30)
+	check(t, err)
+	if len(buffers) != 2 || !strings.EqualFold(buffers[0].Target, "#a") || buffers[1] != (Buffer{n.ID, "NickServ"}) {
+		t.Fatal(buffers)
+	}
+	check(t, d.DeleteMessagesBefore(n.ID, "#A", 30))
+	if got := texts("#a", 100) + "|" + texts("NickServ", 100); got != "new|IDENTIFY ********" {
+		t.Fatal(got)
 	}
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
+import { AlertTriangle, FileText, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
 import {
   CTCP_VERSION_PRESETS,
   DEFAULT_CTCP_VERSION,
@@ -32,6 +32,9 @@ interface Draft {
   defaultNickServEmail: string;
   defaultNickServPassword?: string;
   debugShowPasswords: boolean;
+  chatlogAutoExportOnClear: boolean;
+  chatlogExcludeAnnounces: boolean;
+  chatRetentionDays: number;
 }
 const toDraft = (s: PublicSettings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
@@ -54,12 +57,23 @@ const toDraft = (s: PublicSettings): Draft => ({
   ctcpVersion: s.ctcpVersion || DEFAULT_CTCP_VERSION,
   defaultNickServEmail: s.defaultNickServEmail ?? "",
   debugShowPasswords: !!s.debugShowPasswords,
+  chatlogAutoExportOnClear: s.chatlogAutoExportOnClear ?? true,
+  chatlogExcludeAnnounces: s.chatlogExcludeAnnounces ?? true,
+  chatRetentionDays: s.chatRetentionDays ?? 0,
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
   { id: "requested_only", label: "Requested packs only (Recommended)", hint: "Accept DCC offers only from packs you queued; prompt for anything else." },
   { id: "prompt", label: "Always prompt", hint: "Review every incoming DCC offer in Downloads, including requested packs." },
   { id: "all", label: "Auto-accept all", hint: "Accept every incoming DCC SEND. Only on networks you trust." },
+];
+
+const RETENTION = [
+  { days: 0, label: "Off" },
+  { days: 1, label: "1 day" },
+  { days: 7, label: "1 week" },
+  { days: 30, label: "1 month" },
+  { days: 90, label: "3 months" },
 ];
 
 export function SettingsView() {
@@ -134,6 +148,9 @@ export function SettingsView() {
       defaultNickServEmail: draft.defaultNickServEmail.trim(),
       defaultNickServPassword: draft.defaultNickServPassword,
       debugShowPasswords: draft.debugShowPasswords,
+      chatlogAutoExportOnClear: draft.chatlogAutoExportOnClear,
+      chatlogExcludeAnnounces: draft.chatlogExcludeAnnounces,
+      chatRetentionDays: draft.chatRetentionDays,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
       return toast("error", "Nick, alt nick and username must not contain spaces.");
@@ -425,6 +442,7 @@ export function SettingsView() {
               {[
                 ["DOWNLOAD_DIR", cfg?.downloadDir],
                 ["INCOMPLETE_DIR", cfg?.incompleteDir],
+                ["CHATLOG_DIR", cfg?.chatlogDir],
                 ["CONFIG_DIR", cfg?.configDir],
                 ["BASE_PATH", cfg ? cfg.basePath || "/" : BASE_PATH || "/"],
               ].map(([k, v]) => (
@@ -469,6 +487,39 @@ export function SettingsView() {
               <Btn kind="dangerGhost" className="!px-2.5 !py-1 text-xs" onClick={() => setConfirmReset(true)}>
                 <Trash2 size={13} /> Factory reset…
               </Btn>
+            </div>
+          </Card>
+
+          <Card title="Chatlogs & retention" icon={<FileText size={16} className="text-sky-400" />} className="lg:col-span-2">
+            <p className="mb-3 text-xs text-zinc-500">
+              Exported chatlogs are saved on the server in{" "}
+              <code className="break-all text-zinc-300">{cfg?.chatlogDir || "CHATLOG_DIR"}</code>.
+            </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2.5">
+                <Check
+                  checked={draft.chatlogAutoExportOnClear}
+                  onChange={(v) => set("chatlogAutoExportOnClear", v)}
+                  label="Auto-export chatlog (.txt) before clearing"
+                  hint="Applies to Clear chat, /clear and auto-clear. When off, cleared messages are gone for good."
+                />
+                <Check
+                  checked={draft.chatlogExcludeAnnounces}
+                  onChange={(v) => set("chatlogExcludeAnnounces", v)}
+                  label="Exclude XDCC bot announces from exported chatlogs"
+                />
+              </div>
+              <Field label="Auto-clear messages older than" hint="Checked every hour in all channels and conversations. You stay in your channels.">
+                <select className={inputCls} value={draft.chatRetentionDays} onChange={(e) => set("chatRetentionDays", Number(e.target.value))}>
+                  {RETENTION.map((r) => (
+                    <option key={r.days} value={r.days}>{r.label}</option>
+                  ))}
+                  {/* The API accepts any number of days. */}
+                  {!RETENTION.some((r) => r.days === draft.chatRetentionDays) && (
+                    <option value={draft.chatRetentionDays}>{draft.chatRetentionDays} days</option>
+                  )}
+                </select>
+              </Field>
             </div>
           </Card>
 

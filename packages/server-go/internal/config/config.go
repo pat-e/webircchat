@@ -20,6 +20,7 @@ type Config struct {
 	Port, History                                    int
 	Host, BasePath, Username, Password, ExternalAuth string
 	ConfigDir, DownloadDir, IncompleteDir            string
+	ChatlogDir                                       string
 	Defaults                                         models.Settings
 }
 
@@ -59,11 +60,18 @@ func Load() (Config, error) {
 		}
 		*dir.dst = path
 	}
+	// Chatlogs sit beside the downloads unless configured, on the same mount.
+	chatlogs, err := filepath.Abs(cmp.Or(env("CHATLOG_DIR"), filepath.Join(filepath.Dir(c.DownloadDir), "chatlogs")))
+	if err != nil {
+		return c, err
+	}
+	c.ChatlogDir = chatlogs
 	s := &c.Defaults
 	s.SettingsFields = models.SettingsFields{
 		MaxConcurrentDownloads: 2, MaxPerBot: 1, AutoAcceptPolicy: "requested_only",
 		PublicIP: env("DCC_PUBLIC_IP"), RetryCount: 3, RequestTimeoutSec: 90,
 		DefaultRealname: "WebIRC", CTCPVersion: models.DefaultCTCPVersion,
+		ChatlogAutoExportOnClear: true, ChatlogExcludeAnnounces: true,
 	}
 	switch strings.ToLower(env("DCC_PASSIVE_ENABLED")) {
 	case "true", "1", "yes":
@@ -98,6 +106,9 @@ func Line(s string) bool { return !strings.ContainsAny(s, "\r\n\x00") }
 func ValidateSettings(s models.Settings) error {
 	if s.MaxConcurrentDownloads < 1 || s.MaxPerBot < 1 || s.SpeedLimitKBps < 0 || s.RetryCount < 0 || s.RequestTimeoutSec < 1 || s.PassivePortMin < 1 || s.PassivePortMax > 65535 || s.PassivePortMin > s.PassivePortMax {
 		return errors.New("invalid download settings")
+	}
+	if s.ChatRetentionDays < 0 || s.ChatRetentionDays > 3650 {
+		return errors.New("invalid chatRetentionDays")
 	}
 	switch s.AutoAcceptPolicy {
 	case "requested_only", "prompt", "all":

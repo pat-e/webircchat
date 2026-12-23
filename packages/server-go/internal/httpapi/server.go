@@ -208,7 +208,7 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 	}
 	send(w, 200, map[string]any{
 		"basePath": c.BasePath, "downloadDir": c.DownloadDir,
-		"incompleteDir": c.IncompleteDir, "configDir": c.ConfigDir,
+		"incompleteDir": c.IncompleteDir, "chatlogDir": c.ChatlogDir, "configDir": c.ConfigDir,
 		"historyLimit": c.History, "authEnabled": c.Password != "",
 		"authUsernameEnabled": c.Password != "" && c.Username != "", "externalAuth": auth,
 	})

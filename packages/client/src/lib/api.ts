@@ -1,5 +1,7 @@
 import type {
   ChannelRequestRule,
+  ChatlogExport,
+  ClearResult,
   Message,
   NetworkState,
   NickServRequest,
@@ -153,6 +155,7 @@ export interface ServerConfig {
   basePath: string;
   downloadDir?: string;
   incompleteDir?: string;
+  chatlogDir?: string;
   configDir?: string;
   historyLimit?: number;
   authEnabled?: boolean;
@@ -208,6 +211,8 @@ export const api = {
   send: (id: string, target: string, text: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/send`, { target, text }),
   nickServ: (id: string, input: NickServRequest) => request<{ ok: true }>("POST", `/networks/${enc(id)}/nickserv`, input),
   read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
+  exportChatlog: (networkId: string, target: string) => request<ChatlogExport>("POST", `/networks/${enc(networkId)}/export`, { target }),
+  clearChat: (networkId: string, target: string) => request<ClearResult>("POST", `/networks/${enc(networkId)}/clear`, { target }),
   enqueue: (networkId: string, channel: string, bot: string, packNumber: number, filename?: string) =>
     request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber, ...(filename ? { filename } : {}) }),
   pause: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/pause`),

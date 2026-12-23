@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -72,6 +73,7 @@ func setup(t *testing.T, connected bool) (*Store, *db.DB, *fake, string) {
 	f := &fake{}
 	a := alerts.New(d, f.push)
 	s := New(d, a, f.push, f)
+	s.ChatlogDir = filepath.Join(t.TempDir(), "chatlogs")
 	t.Cleanup(func() { s.Close(); a.Close(); d.Close() })
 	if connected {
 		check(t, s.Connect(n.ID))
@@ -278,11 +280,11 @@ func TestCountersHistoryAndClear(t *testing.T) {
 	}
 	check(t, s.Log(id, "#a", "privmsg", "bob", "pending"))
 	check(t, s.Send(id, "#a", "/clear"))
-	if history, _ = s.History(id, "#a", 1<<50, 100); len(history) != 0 || buffer(t, s, id, "#a").Unread != 0 {
+	if history, _ = s.History(id, "#a", 1<<50, 100); len(history) != 1 || !strings.HasPrefix(history[0].Text, "Chat cleared (exported 6 messages to ") || buffer(t, s, id, "#a").Unread != 0 {
 		t.Fatal(history)
 	}
 	events, _ = f.take()
-	if events[len(events)-1] != `cleared {"networkId":"`+id+`","target":"#a"}` {
+	if events[len(events)-2] != `cleared {"networkId":"`+id+`","target":"#a"}` || !strings.HasPrefix(events[len(events)-1], "message ") {
 		t.Fatal(events)
 	}
 }

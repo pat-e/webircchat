@@ -4,6 +4,8 @@ import {
   CheckCheck,
   ChevronRight,
   Copy,
+  Eraser,
+  FileDown,
   Filter,
   LogOut,
   Pin,
@@ -14,7 +16,9 @@ import {
 import type { MuteEntry } from "@webircchat/shared";
 import { isChannel } from "../lib/format";
 import {
+  clearChat,
   closeQuery,
+  exportChatlog,
   formatMuteRemaining,
   isMutedEntry,
   markRead,
@@ -327,6 +331,32 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
           </div>
         )}
       </div>
+
+      <div className="my-1 h-px bg-zinc-800" />
+      <button
+        type="button"
+        role="menuitem"
+        className={itemCls}
+        onClick={() => {
+          void exportChatlog(menu.networkId, menu.target);
+          onClose();
+        }}
+      >
+        <FileDown size={14} className="shrink-0 text-zinc-400" />
+        <span>Export chatlog (.txt)</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className={itemCls}
+        onClick={() => {
+          void clearChat(menu.networkId, menu.target);
+          onClose();
+        }}
+      >
+        <Eraser size={14} className="shrink-0 text-zinc-400" />
+        <span>Clear chat</span>
+      </button>
 
       {((chan && menu.joined) || (!chan && !isStatus)) && (
         <>

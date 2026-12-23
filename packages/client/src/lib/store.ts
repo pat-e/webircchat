@@ -482,6 +482,8 @@ function mergeMessages(a: Message[], b: Message[]): Message[] {
 }
 
 let initialised = false;
+/** Counts clears per buffer so that older history responses can be dropped. */
+const clears = new Map<string, number>();
 export function handleEvent(ev: ServerEvent) {
   switch (ev.type) {
     case "init_state": {
@@ -584,6 +586,7 @@ export function handleEvent(ev: ServerEvent) {
     }
     case "cleared": {
       const key = bufKey(ev.data.networkId, ev.data.target);
+      clears.set(key, (clears.get(key) ?? 0) + 1);
       setState((s) => ({
         messages: { ...s.messages, [key]: [] },
         history: { ...s.history, [key]: { loaded: true, loading: false, more: false } },
@@ -704,8 +707,11 @@ export async function loadHistory(networkId: string, target: string, older = fal
   const existing = state.messages[key] || [];
   const before = older && existing.length ? existing[0].id : undefined;
   const limit = 100;
+  const cleared = clears.get(key);
   try {
     const rows = await api.messages(networkId, target, before, limit);
+    // The buffer was cleared while loading: live events already show what is left.
+    if (clears.get(key) !== cleared) return;
     setState((s) => ({
       messages: { ...s.messages, [key]: mergeMessages(s.messages[key] || [], rows) },
       history: {
@@ -714,6 +720,7 @@ export async function loadHistory(networkId: string, target: string, older = fal
       },
     }));
   } catch (e) {
+    if (clears.get(key) !== cleared) return;
     setState((s) => ({ history: { ...s.history, [key]: { loaded: !!h?.loaded, more: h?.more ?? true, loading: false } } }));
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
   }
@@ -841,6 +848,18 @@ export async function sendText(networkId: string, target: string, text: string):
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
     return false;
   }
+}
+
+const messageCount = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
+export async function exportChatlog(networkId: string, target: string) {
+  const r = await guard(api.exportChatlog(networkId, target));
+  if (!r) return;
+  if (r.filename) toast("success", `Exported ${messageCount(r.messageCount)} to ${r.filename}`);
+  else toast("info", "No messages to export");
+}
+export async function clearChat(networkId: string, target: string) {
+  const r = await guard(api.clearChat(networkId, target));
+  if (r) toast("success", r.exported ? `Chat cleared (exported to ${r.filename})` : "Chat cleared");
 }
 
 export function openNickServ(networkId: string) {

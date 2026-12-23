@@ -153,10 +153,24 @@ export interface Settings {
   defaultNickServEmail: string;
   defaultNickServPassword: string;
   debugShowPasswords: boolean;
+  chatlogAutoExportOnClear: boolean;
+  chatlogExcludeAnnounces: boolean;
+  /** 0 keeps messages until HISTORY_LIMIT. */
+  chatRetentionDays: number;
 }
 export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
   hasDefaultNickServPassword: boolean;
 };
+/** filename and path are empty when there was nothing to export. */
+export interface ChatlogExport {
+  ok: true;
+  filename: string;
+  path: string;
+  messageCount: number;
+}
+export interface ClearResult extends ChatlogExport {
+  exported: boolean;
+}
 export const nickServCredential = /^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY|CONFIRM)\s+/i;
 export interface NickServRequest {
   action: "register" | "identify" | "verify";

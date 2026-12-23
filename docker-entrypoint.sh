@@ -5,9 +5,9 @@ set -eu
 export TZ
 umask "$UMASK"
 
-mkdir -p "$CONFIG_DIR" "$DOWNLOAD_DIR" "$INCOMPLETE_DIR"
+mkdir -p "$CONFIG_DIR" "$DOWNLOAD_DIR" "$INCOMPLETE_DIR" "$CHATLOG_DIR"
 chown -R "$PUID:$PGID" "$CONFIG_DIR"
-for dir in /irc "$DOWNLOAD_DIR" "$INCOMPLETE_DIR"; do
+for dir in /irc "$DOWNLOAD_DIR" "$INCOMPLETE_DIR" "$CHATLOG_DIR"; do
     if [ -d "$dir" ] && [ "$(stat -c '%u:%g' "$dir")" != "$PUID:$PGID" ]; then
         chown "$PUID:$PGID" "$dir"
     fi

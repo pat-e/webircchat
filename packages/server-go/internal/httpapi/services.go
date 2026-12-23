@@ -26,6 +26,11 @@ type IrcService interface {
 	NickServ(networkID string, r models.NickServRequest, password string) error
 	MarkRead(networkID, target string) error
 	History(networkID, target string, before int64, limit int) ([]models.Message, error)
+	// Export writes a buffer's saved history to a text file.
+	Export(networkID, target string) (models.ChatlogExport, error)
+	// Clear deletes a buffer's history without leaving the channel. A nil
+	// export follows the chatlogAutoExportOnClear setting.
+	Clear(networkID, target string, export *bool) (models.ClearResult, error)
 	// BotPresent is true unless a complete user list shows the bot left.
 	BotPresent(networkID, bot, channel string) bool
 	ScrubDebugOverlay()
@@ -120,6 +125,31 @@ func (s *Server) serviceRoutes() {
 			return nil, invalid("target")
 		}
 		return ok, s.irc.MarkRead(r.PathValue("id"), p.Target)
+	})
+	route("POST /api/networks/{id}/export", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var p struct {
+			Target string `json:"target"`
+		}
+		if err := body(w, r, &p, "target"); err != nil {
+			return nil, err
+		}
+		if !config.Atom(p.Target) {
+			return nil, invalid("target")
+		}
+		return s.irc.Export(r.PathValue("id"), p.Target)
+	})
+	route("POST /api/networks/{id}/clear", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var p struct {
+			Target string `json:"target"`
+			Export *bool  `json:"export"`
+		}
+		if err := body(w, r, &p, "target"); err != nil {
+			return nil, err
+		}
+		if !config.Atom(p.Target) {
+			return nil, invalid("target")
+		}
+		return s.irc.Clear(r.PathValue("id"), p.Target, p.Export)
 	})
 	route("POST /api/networks/{id}/nickserv", s.nickServ)
 

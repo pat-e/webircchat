@@ -61,8 +61,22 @@ func (b *MessageBatcher) Add(m models.Message) error {
 
 // Flush returns after everything added before the call is committed.
 func (b *MessageBatcher) Flush() error {
+	return b.Exclusive(func() error { return nil })
+}
+
+// Exclusive flushes, then runs fn while no message can be committed. Messages
+// added meanwhile wait, so fn can read and delete history without losing any.
+// Like the committed callback, fn must not use the batcher.
+func (b *MessageBatcher) Exclusive(fn func() error) error {
 	b.flushing.Lock()
 	defer b.flushing.Unlock()
+	if err := b.flush(); err != nil {
+		return err
+	}
+	return fn()
+}
+
+func (b *MessageBatcher) flush() error {
 	b.mu.Lock()
 	batch := b.pending
 	b.pending = nil

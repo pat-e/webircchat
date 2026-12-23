@@ -30,7 +30,8 @@ func (s *Store) Send(id, target, text string) error {
 
 	switch cmd {
 	case "clear":
-		return s.clear(id, target)
+		_, err := s.Clear(id, target, nil)
+		return err
 	case "query":
 		if !config.Atom(first) {
 			return errArgument
@@ -144,19 +145,4 @@ func (s *Store) open(id, target string) {
 	if n := s.networks[id]; n != nil {
 		s.publish(id, *n.buffer(target))
 	}
-}
-
-func (s *Store) clear(id, target string) error {
-	// Save pending messages first so they cannot reappear after the delete.
-	if err := s.batch.Flush(); err != nil {
-		return err
-	}
-	if err := s.db.ClearMessages(id, target); err != nil {
-		return err
-	}
-	if err := s.MarkRead(id, target); err != nil {
-		return err
-	}
-	s.push("cleared", map[string]string{"networkId": id, "target": target})
-	return nil
 }
