@@ -1,5 +1,10 @@
 # Configuration & Development
 
+The v1.2 Alpine image runs a Go server that serves the React bundle. The
+entrypoint prepares the mounts, applies the umask and runs the server as
+`PUID:PGID` via `su-exec`. Keep the whole [config directory](migration.md)
+together when upgrading or moving hosts.
+
 ## Environment variables
 
 | Variable | Default | Description |
@@ -44,7 +49,7 @@ Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgr
 
 ## Client identity & CTCP VERSION
 
-On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to `WebIRCChat 1.1` with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
+On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to `WebIRCChat 1.2` with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
 
 ## Manual channel requests
 
@@ -85,8 +90,22 @@ presets:
 
 As you connect to networks and join or part channels, `webircchat` automatically keeps `${CONFIG_DIR}/session.yml` (normally `/config/session.yml`) up to date. On container restart or reboot, it reconnects to the networks and channels listed there so you pick up right where you left off.
 
-- **Clean start:** Stop the container and delete `/config/session.yml` — on next start, `webircchat` uses only each network's saved `Auto-connect` and `Auto-join` settings.
+- **Clean start:** Stop the container and delete `/config/session.yml` — on next start, `webircchat` uses each network's saved `Auto-connect` and `Auto-join` settings and any queued transfers.
 - **Manual edits:** Stop the container and edit `/config/session.yml` (e.g. with `nano`) to add/remove channels or set `connected: false` for a network before starting it back up.
+
+## Incoming DCC offers
+
+Choose a policy in **Settings**. Review pending offers under **Downloads**.
+
+| Policy | Behavior |
+| --- | --- |
+| Requested packs only (default) | Automatically accepts offers matching a requesting or queued transfer by network and bot. Other offers need approval. |
+| Always prompt | Requires approval for every offer, including packs you queued. Accepting continues the original transfer. Rejecting cancels it. |
+| Auto-accept all | Queues every incoming offer, subject to the download limits. |
+
+An unanswered offer expires after the request timeout (90 seconds by default).
+The matching transfer then fails and can be retried manually. On Linux, plain
+TCP transfers without a speed limit use `splice(2)` where supported.
 
 ## Download queue (`downloads-queue.yml`)
 
@@ -98,8 +117,15 @@ The queue is saved separately from the IRC session in `${CONFIG_DIR}/downloads-q
 
 Enable **Auto-extract archives on download complete** in **Settings → Downloads** to unpack `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.rar` (including multi-part & nested RAR-inside-TAR), `.zip`, and `.7z` archives automatically.
 
-- **Clean staging:** Archives stay and extract inside `INCOMPLETE_DIR` (`/irc/incomplete`); only the final extracted output (and the source archive if *Delete source archive* is off) is moved to `DOWNLOAD_DIR` (`/irc/downloads`).
-- **Password list:** On first startup, `webircchat` creates an empty `${CONFIG_DIR}/extract-passwords.txt` (one password per line; blank lines are ignored, with no comment syntax so passwords starting with `#` work literally). You can edit it from **Settings → Downloads → Archive passwords** or directly on disk — it is re-read fresh on every extraction with no restart needed.
+Extraction stages output in `INCOMPLETE_DIR` before moving it to `DOWNLOAD_DIR`.
+Multipart RAR volumes collect in the download directory until the set is complete.
+
+The server creates an empty `/config/extract-passwords.txt` on first startup.
+Keep it as bare UTF-8 text, one verbatim password per line. Leading and trailing
+spaces, quotes, backslashes and `#` are literal. There is no comment syntax.
+Edit the file directly or use **Settings → Downloads → Archive passwords**.
+Extraction reads it each time, skips blank lines and tries distinct passwords
+in file order after trying the archive without a password.
 
 ## Synced UI preferences (`ui.yml`)
 
@@ -116,7 +142,8 @@ Only enable Passive / Reverse DCC if you download from bots that sit behind NAT 
 
 ## Local development
 
-Requires Node 20 and npm 9+.
+Use Node 20.19+ and npm for the React client and shared contracts. Run these
+commands at the repository root.
 
 ```sh
 npm ci
@@ -124,16 +151,15 @@ npm run build
 npm test
 ```
 
-Run the server and Vite dev client side by side:
+Run the Go backend and built client in Docker. In a second terminal, run
+`npm run dev:client` for Vite with live updates. Vite proxies `/api` and `/ws`
+to port 9000. Rebuild the image when changing Go code.
 
 ```sh
-npm run dev        # Fastify server on :9000
-npm run dev:client # Vite dev server (proxies /api and /ws to :9000)
+docker build -t webircchat:dev .
+docker run --rm -p 127.0.0.1:9000:9000 -v webircchat-dev:/config webircchat:dev
 ```
 
-To test a production build under a subpath locally:
-
-```sh
-npm run build
-BASE_PATH=/irc npm start
-```
+To test the built client under a subpath, add `-e BASE_PATH=/irc` before
+the image name and open `http://127.0.0.1:9000/irc/`. See the [verification
+commands](v2-go-roadmap.md#verification) for Go tests and the static build.

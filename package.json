@@ -1,27 +1,21 @@
 {
   "private": true,
   "name": "webircchat",
-  "version": "1.1.0-beta",
+  "version": "1.2.0",
   "workspaces": [
-    "packages/*"
+    "packages/shared",
+    "packages/client"
   ],
   "scripts": {
-    "build": "tsc -b packages/shared packages/server && npm run build -w @webircchat/client",
+    "build": "tsc -b packages/shared && npm run build -w @webircchat/client",
     "test": "tsc -b packages/shared && vitest run",
-    "start": "node packages/server/dist/index.js",
-    "dev": "tsc -b packages/shared && tsx packages/server/src/index.ts",
-    "dev:client": "vite packages/client"
+    "dev:client": "tsc -b packages/shared && npm run dev -w @webircchat/client"
   },
   "devDependencies": {
     "@types/node": "^20",
     "prettier": "^3",
-    "tsx": "^4",
     "typescript": "~5.9.3",
     "vite": "^7",
     "vitest": "^4.1.12"
-  },
-  "overrides": {
-    "light-my-request": "6.6.0",
-    "glob": "^14.0.6"
   }
 }

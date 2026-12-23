@@ -58,7 +58,7 @@ const toDraft = (s: PublicSettings): Draft => ({
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
   { id: "requested_only", label: "Requested packs only (Recommended)", hint: "Accept DCC offers only from packs you queued; prompt for anything else." },
-  { id: "prompt", label: "Always prompt", hint: "Ask before every incoming DCC offer, including requested ones." },
+  { id: "prompt", label: "Always prompt", hint: "Review every incoming DCC offer in Downloads, including requested packs." },
   { id: "all", label: "Auto-accept all", hint: "Accept every incoming DCC SEND. Only on networks you trust." },
 ];
 

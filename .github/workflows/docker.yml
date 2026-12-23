@@ -22,8 +22,6 @@ jobs:
     defaults:
       run:
         working-directory: packages/server-go
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -31,11 +29,11 @@ jobs:
           go-version-file: packages/server-go/go.mod
           cache-dependency-path: packages/server-go/go.sum
       - run: go vet ./...
-      - run: go test ./...
-      - run: go build ./...
+      - run: go test -race ./...
+      - run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" ./cmd/webircchat
 
   docker:
-    needs: ci
+    needs: [ci, go-ci]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:

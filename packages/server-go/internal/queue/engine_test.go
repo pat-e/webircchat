@@ -400,6 +400,71 @@ func TestFailedDownloadRetries(t *testing.T) {
 	}
 }
 
+func TestPromptRequestedPack(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"autoAcceptPolicy": "prompt"})
+	id := f.add(5).ID
+	b.offer("SEND", "five.bin", 3)
+	offers := f.Offers()
+	if len(offers) != 1 || f.get(id).StatusMessage != "Awaiting DCC approval" {
+		t.Fatal(offers, f.Transfers())
+	}
+	// The offer has its own deadline. Late bot replies and the original
+	// request timeout must not trigger a retry while the user decides.
+	f.HandleNotice(f.net, "Bot", "invalid pack")
+	f.expire()
+	v, err := f.Accept(offers[0].ID)
+	check(t, err)
+	if v.ID != id || v.PackNumber != 5 || v.Retries != 0 || len(f.Transfers()) != 1 || len(f.Offers()) != 0 {
+		t.Fatal(v, f.Transfers())
+	}
+	b.accept().Write([]byte("abc"))
+	f.reach(id, "completed")
+
+	id = f.add(6).ID
+	b.offer("SEND", "six.bin", 3)
+	offer := f.Offers()[0]
+	check(t, f.Reject(offer.ID))
+	if _, err := f.Accept(offer.ID); err == nil || f.get(id).Status != "cancelled" {
+		t.Fatal(f.Transfers())
+	}
+
+	id = f.add(7).ID
+	b.offer("SEND", "seven.bin", 3)
+	f.mu.Lock()
+	f.offers[0].ExpiresAt = now() - 1
+	f.mu.Unlock()
+	f.Tick()
+	if len(f.Offers()) != 0 || f.get(id).Status != "failed" {
+		t.Fatal(f.Offers(), f.Transfers())
+	}
+}
+
+func TestPromptQueuedPack(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"autoAcceptPolicy": "prompt", "maxConcurrentDownloads": 1})
+	first := f.add(1).ID
+	second := f.add(2).ID
+	b.offer("SEND", "first.bin", 3)
+	b.offer("SEND", "second.bin", 3)
+	offers := f.Offers()
+	if len(offers) != 2 {
+		t.Fatal(offers)
+	}
+	v, err := f.Accept(offers[1].ID)
+	check(t, err)
+	if v.ID != second || v.Status != "queued" {
+		t.Fatal(v)
+	}
+	_, err = f.Pause(first)
+	check(t, err)
+	if len(f.Offers()) != 0 {
+		t.Fatal(f.Offers())
+	}
+	b.accept().Write([]byte("abc"))
+	f.reach(second, "completed")
+}
+
 func TestPendingOffers(t *testing.T) {
 	f, b := ready(t)
 	f.HandleDCC(f.net, "Bot", "DCC SEND ../.. 1 2 3") // Malformed.

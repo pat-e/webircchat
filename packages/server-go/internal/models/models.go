@@ -2,7 +2,7 @@
 package models
 
 const Status = "*status"
-const DefaultCTCPVersion = "WebIRCChat 1.1"
+const DefaultCTCPVersion = "WebIRCChat 1.2"
 
 type NetworkPreset struct {
 	ID                 string   `json:"id"`

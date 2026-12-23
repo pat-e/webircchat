@@ -439,6 +439,10 @@ func (q *Queue) stop(i int, status, message string) error {
 		return err
 	}
 	l := q.state(old.ID)
+	if l.promptID != "" {
+		q.reject(func(o models.PendingDccOffer) bool { return o.ID == l.promptID })
+		l.promptID = ""
+	}
 	if l.receive != nil {
 		l.receive()
 	}
@@ -658,22 +662,39 @@ func (q *Queue) reject(matches func(models.PendingDccOffer) bool) {
 	})
 }
 
+func (q *Queue) promptIndex(id string) int {
+	return slices.IndexFunc(q.items, func(t models.Transfer) bool {
+		l := q.live[t.ID]
+		return id != "" && l != nil && l.promptID == id
+	})
+}
+
 func (q *Queue) Reject(id string) error {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	defer q.unlock()
+	if i := q.promptIndex(id); i >= 0 {
+		err := q.stop(i, "cancelled", "Offer rejected")
+		q.tick()
+		return err
+	}
 	q.offers = slices.DeleteFunc(q.offers, func(o models.PendingDccOffer) bool { return o.ID == id })
 	q.push("offer_removed", id) // Clear a stale card even if the offer is gone.
 	return nil
 }
 
-// Accept queues an offer. Offers have no pack number, so they cannot be
-// requested again after a restart.
+// Accept reuses the matched pack or queues an unsolicited offer without a pack number.
 func (q *Queue) Accept(id string) (models.Transfer, error) {
 	q.mu.Lock()
 	defer q.unlock()
 	i := slices.IndexFunc(q.offers, func(o models.PendingDccOffer) bool { return o.ID == id && o.ExpiresAt > now() })
 	if i < 0 {
 		return models.Transfer{}, errors.New("Offer expired")
+	}
+	if match := q.promptIndex(id); match >= 0 {
+		o := q.offers[i]
+		q.reject(func(o models.PendingDccOffer) bool { return o.ID == id })
+		q.acceptMatched(match, o)
+		return q.items[match], nil
 	}
 	t, err := q.addOffered(q.offers[i])
 	if err != nil {

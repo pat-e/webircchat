@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.1", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -141,6 +141,33 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
     await flush();
     expect(text()).toContain(expected);
   }
+});
+
+it("directs incoming offers to Downloads and waits for explicit approval", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "chat" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  act(() => {
+    handleEvent({ type: "settings_update", data: { ...state.settings, autoAcceptPolicy: "prompt" } });
+    handleEvent({ type: "pending_offer", data: {
+      id: "o1", networkId: "n1", bot: "Bot", filename: "pending.bin", port: 5000,
+      ip: "127.0.0.1", totalBytes: 123, expiresAt: Date.now() + 90000,
+    } });
+  });
+  expect(host.textContent).toContain("Review the incoming DCC offer in Downloads");
+  const downloads = [...host.querySelectorAll("nav button")].find((b) => b.textContent?.includes("Downloads"))!;
+  await act(async () => downloads.click());
+  expect(host.textContent).toContain("pending.bin");
+  expect(host.textContent).toContain("awaiting approval");
+  expect(calls).not.toContain("POST /api/xdcc/offers/o1/accept");
+  await click("Accept");
+  expect(calls).toContain("POST /api/xdcc/offers/o1/accept");
+  act(() => handleEvent({ type: "offer_removed", data: "o1" }));
+  expect(host.textContent).not.toContain("pending.bin");
 });
 
 it("keeps Remove without a Download button on completed transfers", async () => {
@@ -614,7 +641,7 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 
   const versionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="CTCP VERSION preset"]')!;
-  expect(versionSelect.value).toBe("WebIRCChat 1.1");
+  expect(versionSelect.value).toBe("WebIRCChat 1.2");
   await act(async () => {
     versionSelect.value = "HexChat 2.16.1";
     versionSelect.dispatchEvent(new Event("change", { bubbles: true }));

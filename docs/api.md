@@ -1,6 +1,6 @@
 # REST API & WebSocket Reference
 
-`webircchat` is built as a decoupled backend + browser frontend: the React web UI talks to the Node/Fastify server entirely through this REST API and WebSocket stream. Documenting it also lets admins, monitoring tools, or custom scripts (health checks, seedbox installers, or XDCC automation) interact with a running container without touching SQLite directly.
+WebIRCChat v1.2 serves the React UI, REST API and WebSocket stream from the same Go process. Use these endpoints to integrate with the server without opening its SQLite database.
 
 All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON except for `GET /alerts/export`, which returns plain text. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
 
@@ -42,21 +42,31 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/transfers/:id/cancel` | Cancel an active, paused, or queued transfer. |
 | `POST /xdcc/transfers/:id/retry` | Re-queue a failed or cancelled transfer. |
 | `POST /xdcc/transfers/clear` | Clear completed transfer records. |
-| `GET /xdcc/offers` | List pending unsolicited DCC offers awaiting approval. |
-| `POST /xdcc/offers/:id/accept` | Accept a pending DCC offer and start downloading. |
-| `POST /xdcc/offers/:id/reject` | Discard a pending DCC offer. |
+| `GET /xdcc/offers` | List incoming offers awaiting approval, including matched packs under `prompt`. |
+| `POST /xdcc/offers/:id/accept` | Accept and return the matched transfer or queue a new transfer, subject to concurrency limits. |
+| `POST /xdcc/offers/:id/reject` | Discard the offer and cancel its matched transfer, if any. |
 | `POST /xdcc/parse` | Parse pasted text (`{ text, bot? }`) into `irc://` URLs and XDCC pack requests. |
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
 | `GET /settings` | Read current settings. |
 | `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
-| `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, one literal password per line). |
+| `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, streamer mode, sort order) and broadcast to connected clients. |
 | `POST /reset` | Factory Reset clears networks, history, alerts, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
 
-Health check: `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
+The `autoAcceptPolicy` setting controls which offers need approval.
+
+- `requested_only` (default) accepts offers matching an active request or queued pack by network and bot.
+- `prompt` requires approval for every offer. Accepting a match preserves the transfer ID and pack number. Expiry after `requestTimeoutSec` fails the matching transfer without an automatic retry.
+- `all` accepts every offer.
+
+Pack search uses SQLite FTS5 trigrams for terms of at least three characters.
+Every term must match a substring of the filename, bot or channel. Results
+are limited to 500 packs.
+
+`GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 
 ## WebSocket protocol
 
@@ -75,7 +85,7 @@ Connect to `${BASE_PATH}/ws` (when `AUTH_PASSWORD` is enabled, pass `?token=<pas
 - `alert_update` / `alerts_sync` — single alert change or full alert list sync
 - `ui_prefs_update` — synced UI preference update across browser tabs/devices
 - `transfer_update` / `transfer_removed` — XDCC transfer/extraction progress change or removal
-- `pending_offer` / `offer_removed` — unsolicited DCC offer awaiting decision
+- `pending_offer` / `offer_removed` — offer awaiting approval or ID of a removed offer
 - `settings_update` — settings changed
 - `error` — server error toast
 

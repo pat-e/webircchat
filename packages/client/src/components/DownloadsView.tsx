@@ -219,7 +219,7 @@ function Offers({ offers }: { offers: PendingDccOffer[] }) {
   return (
     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
       <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-200">
-        <Inbox size={16} /> Incoming DCC offers ({offers.length}) — not requested by you
+        <Inbox size={16} /> Incoming DCC offers ({offers.length}) — awaiting approval
       </div>
       <ul className="space-y-2">
         {offers.map((o) => (

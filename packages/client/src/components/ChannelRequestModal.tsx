@@ -201,11 +201,11 @@ export function ChannelRequestModal() {
           </div>
         </div>
 
-        {settings?.autoAcceptPolicy === "requested_only" && (
+        {settings && settings.autoAcceptPolicy !== "all" && (
           <div className="flex items-start gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-400">
             <Info size={14} className="mt-0.5 shrink-0 text-amber-400" />
             <span>
-              Your DCC policy is set to <strong className="text-zinc-200">Requested packs only</strong>. When{" "}
+              Your DCC policy is set to <strong className="text-zinc-200">{settings.autoAcceptPolicy === "prompt" ? "Always prompt" : "Requested packs only"}</strong>. When{" "}
               <strong className="text-zinc-200">{bot}</strong> sends the file, click{" "}
               <strong className="text-zinc-200">Accept</strong> on the incoming DCC offer in{" "}
               <strong className="text-zinc-200">Downloads</strong> (or change the policy in Settings).

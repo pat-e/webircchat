@@ -2,9 +2,13 @@
 
 This integration assumes sbox-pack already manages Docker, nginx and Authelia, and treats `webircchat` as an optional (default-off) Compose profile (`profiles: ["webircchat"]`) that users opt into in the installer or `COMPOSE_PROFILES`. Use the master account for Compose and check that loopback port 9000 is free.
 
+WebIRCChat v1.2 serves React from the Go backend in a single Alpine image.
+For an upgrade from Node v1, [back up the stopped service](migration.md)
+before recreating it with a copy of `~/docker/webircchat`.
+
 ## Compose fragment
 
-Save as `src/docker/compose.d/webircchat.yml` in the sbox-pack checkout. For a local-only deployment, merge the same service into `~/docker/docker-compose.override.yml` and skip the render and install commands. Keep one top-level `services` key. Pin to `ghcr.io/pat-e/webircchat:v1.1-beta` if you prefer fixed releases over `:latest`.
+Save as `src/docker/compose.d/webircchat.yml` in the sbox-pack checkout. For a local-only deployment, merge the same service into `~/docker/docker-compose.override.yml` and skip the render and install commands. Keep one top-level `services` key. Pin to `ghcr.io/pat-e/webircchat:v1.2` if you prefer fixed releases over `:latest`.
 
 ```yaml
 services:
@@ -46,7 +50,7 @@ docker compose up -d webircchat
 curl -fsS http://127.0.0.1:9000/irc/api/config
 ```
 
-Protect and back up `~/docker/webircchat` because SQLite stores IRC credentials and history. The single `~/irc` mount allows atomic moves from incomplete to completed downloads.
+The entrypoint runs the server and extractors as `PUID:PGID`. Keep `~/docker/webircchat` private. It includes SQLite credentials and history, editable YAML and `extract-passwords.txt` (bare UTF-8, one verbatim password per line). The single `~/irc` mount allows atomic moves from incomplete to completed downloads.
 
 ## nginx and Authelia
 

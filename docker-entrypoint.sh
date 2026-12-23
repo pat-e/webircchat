@@ -13,7 +13,4 @@ for dir in /irc "$DOWNLOAD_DIR" "$INCOMPLETE_DIR"; do
     fi
 done
 
-if [ -x /usr/local/bin/webircchat ]; then
-    exec su-exec "$PUID:$PGID" /usr/local/bin/webircchat
-fi
-exec su-exec "$PUID:$PGID" node /app/packages/server/dist/index.js
+exec su-exec "$PUID:$PGID" /usr/local/bin/webircchat

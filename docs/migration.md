@@ -1,8 +1,35 @@
-# Backup & Server Migration
+# Backup and migration for WebIRCChat v1.2
 
-`webircchat` is designed to be straightforward to back up and move between Docker hosts (home server, VPS, or seedbox). There are no machine-bound encryption keys, host IDs, mixed-UID subfolders, or hidden files outside your mounted volumes.
+The Go server and React UI ship in one Alpine image. The entrypoint prepares
+the mounts, then `su-exec` runs the server and its extractors under a single
+`PUID:PGID`. Back up the entire private configuration directory as that user.
 
-Every file created by the container belongs strictly to the single `PUID:PGID` user you configured, so plain file tools (`rsync`, `scp`, `tar`, `mc`) work as your regular user without root workarounds.
+## Upgrading from Node v1
+
+The previous backend is archived on [`v1-node`](https://github.com/pat-e/webircchat/tree/v1-node).
+Before replacing the container, record the old image tag or digest. Stop the
+service and copy its config, including any SQLite WAL and SHM files. For the
+repository Compose layout, run the following in the project directory with a
+new backup destination.
+
+```sh
+docker compose stop webircchat
+cp -a ./config ./config-before-v1.2
+```
+
+Keep the backup untouched. Change the Compose image to
+`ghcr.io/pat-e/webircchat:v1.2` and run `docker compose up -d webircchat`.
+The server opens the working copy and builds the SQLite FTS5 trigram index
+if missing. Allow extra startup time for a large pack history. Check
+`/healthz`, saved networks, history, queue and presets before resuming downloads.
+Saved CTCP replies remain in effect. Choose `WebIRCChat 1.2` in Settings
+to adopt the new default. **Always prompt** now requires approval in Downloads
+even for requested packs.
+
+For rollback, stop v1.2, set the original image, point its `/config` mount
+at a fresh copy of the pre-upgrade backup and recreate the service. Changes
+made since that backup remain only in the upgraded directory. Never share
+a writable config between running instances.
 
 ## What lives where
 
@@ -11,7 +38,7 @@ Every file created by the container belongs strictly to the single `PUID:PGID` u
 | `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, pack index, transfer history), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
 | `/irc` (`downloads/`, `incomplete/`) | Completed downloads and in-progress/staging files | **Optional** — if empty on the new host, `downloads/` and `incomplete/` are recreated automatically on startup |
 
-Back up all three YAML files before upgrading. Startup copies missing files from the image.
+Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim password per line. Preserve whitespace, punctuation and lines starting with `#`. The server saves edits by atomic rename. Startup seeds missing preset and request rule files from the image.
 
 - `presets.yml` contains the editable network defaults. If the old file has `includeBuiltIn: true` and no `presets_manual.yml` exists, startup moves any listed servers into `presets_manual.yml` with `includeDefaults: true` and installs the 15 shipped defaults. An old file with `includeBuiltIn: false` remains the complete default list.
 - `presets_manual.yml` overrides defaults by host and port. Set `includeDefaults: false` here to hide defaults. Reopen **Add network** or check `GET /api/presets` after restoring.
@@ -35,7 +62,7 @@ Factory Reset deletes `presets_manual.yml` along with saved networks, history, a
    ```sh
    docker compose up -d webircchat
    ```
-   All networks, SASL/NickServ passwords, joined channels, muted/filtered buffers, archive passwords, and chat history come back immediately without re-entering credentials.
+   Check the restored networks, channels, preferences and history. Pending transfers pause unless you enabled auto-resume. Copy partial files to resume from the previous byte offset.
 
 ## Notes & gotchas
 

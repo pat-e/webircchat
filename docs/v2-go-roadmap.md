@@ -1,20 +1,18 @@
-# WebIRCChat Go v2 roadmap
+# WebIRCChat v1.2 Go architecture and roadmap
 
-Node v1 on `main` remains the release and the behavioral reference until the
-Go backend is complete. The `v2-go` branch develops the replacement in
-`packages/server-go`. After Milestone 5 it replaces the Node server on `main`.
-Both backends serve the same React client through the same JSON contracts. The
-Go CI job runs independently, and the publish job still builds the Node
-Dockerfile.
+Milestone 5 ships the Go server in `packages/server-go` with the React client
+and shared JSON contracts. The Node v1 reference is archived on
+[`v1-node`](https://github.com/pat-e/webircchat/tree/v1-node).
+See [migration](migration.md) before upgrading an existing deployment.
 
-## Direction
+## Storage and IRC
 
-- **Clean SQLite schema.** v2 is not required to keep the v1 database schema.
-  Schema changes that make v2 simpler or faster are welcome. Opening a v1
-  database works today and is a convenience, not a promise.
-- **Editable YAML stays.** `/config` keeps `presets.yml`, `presets_manual.yml`,
-  `request-rules.yml`, `ui.yml`, `downloads-queue.yml`, `session.yml` and
-  `extract-passwords.txt` as files people can edit.
+- **SQLite with WAL.** The server creates missing columns and the FTS5 index
+  when opening a v1 database. Keep a stopped backup for rollback.
+- **Editable files.** `/config` keeps `presets.yml`, `presets_manual.yml`,
+  `request-rules.yml`, `ui.yml`, `downloads-queue.yml` and `session.yml` as
+  YAML. Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim
+  password per line. Spaces, punctuation and `#` are literal.
 - **Built for busy announce channels.** Pack search uses SQLite FTS5, and
   incoming messages and packs are written in batches.
 - **IRC parsing.** Use `github.com/ergochat/irc-go/ircmsg` (MIT) over Go TCP
@@ -43,7 +41,7 @@ Dockerfile.
   state is cleared. Flood bans and four disconnects in two minutes pause
   retries until a manual connect.
 - `internal/queue` requests packs, matches DCC offers, retries, and runs
-  extractions one at a time. It persists transfers and offers. Its lock is never
+  extractions one at a time. It persists transfers and keeps offers in memory. Its lock is never
   held while connecting, because connection workers call into the queue.
 - `internal/dcc` receives files over active TCP, TLS SSEND and passive TCP, and
   resumes partial files.
@@ -52,7 +50,7 @@ Dockerfile.
   between mounts.
 - `internal/httpapi` serves the client through `net/http`, authenticates API
   and WebSocket requests and broadcasts events. Handlers depend only on the
-  `IrcService` and `QueueService` interfaces, so M3 and M4 do not change them.
+  `IrcService` and `QueueService` interfaces.
   Each WebSocket has one writer and a bounded queue. A client that falls
   behind is dropped and reconnects for a fresh snapshot.
 
@@ -97,15 +95,15 @@ of 50 store about 20,000 announcements per second on the same machine, against
 3. **IRC engine (M3), done.** Live TCP/TLS, SASL, NickServ, CTCP, channel
    state, reconnect and flood protection, session restore, batched pack
    indexing, live bot filtering and departure pruning. DCC SEND, SSEND and
-   ACCEPT are forwarded to an optional M4 hook.
+   ACCEPT are forwarded to the queue.
 4. **DCC and XDCC (M4), done.** Request engine, active, TLS and passive DCC,
    DCC RESUME, `splice(2)` receive path, and archive extraction. See
    [M4 scope](#m4-scope).
-5. **Cutover (M5).** Compare both servers against shared API, WebSocket, IRC,
-   and DCC fixtures. Benchmark CPU, memory, throughput and latency under
-   identical workloads. Document how to move an existing `/config`, test amd64
-   and arm64 images, then replace the Node server on `main` and switch Docker
-   and GHCR publishing.
+5. **Cutover (M5), done.** The root Dockerfile builds the Go backend and
+   React client. GitHub Actions gates publication on both the npm and Go
+   checks. Pushes to `main` publish `latest` and a commit tag to GHCR.
+   Version tags such as `v1.2` publish their tag and a commit tag. The
+   supported image platform is `linux/amd64`.
 
 ## M2 scope
 
@@ -148,6 +146,10 @@ Differences from v1:
 
 ### Downloads
 
+- With `prompt`, even matched offers wait for approval in Downloads.
+  Acceptance continues the original transfer, rejection cancels it and
+  expiry fails it. The default `requested_only` policy still automatically
+  accepts matching offers.
 - Limits, timeouts, the 6 second retry delay, bot notices and the SSEND to SEND
   fallback follow v1. Adding, resuming or retrying a pack connects its network
   and joins its channel. An explicit disconnect is respected until then.
@@ -206,14 +208,14 @@ Differences from v1:
 - Removing a transfer during extraction moves its archive to the download folder
   instead of leaving it in the incomplete directory.
 
-As in v1, the server treats `prompt` like `requested_only`: offers for requested
-packs start without asking, although the settings page says otherwise.
-
 ### Image
 
-`Dockerfile.go` adds `tar`, `unzip`, `7z`, `xz`, `bzip2`, `gzip`, `zstd` and
-`unrar`. The amd64 image grows from 34.1 MB to 48.0 MB, or from 9.6 MB to 13.9 MB
-compressed. The v1 image is 360 MB, or 68 MB compressed.
+The root `Dockerfile` builds a static Go binary and the React bundle in
+separate stages. The Alpine runtime includes `tar`, `unzip`, `7z`, `xz`,
+`bzip2`, `gzip`, `zstd` and `unrar`. The amd64 image is about 48 MB
+(13.9 MB compressed). The entrypoint prepares the mounts and runs
+`su-exec "$PUID:$PGID" /usr/local/bin/webircchat` so config and downloads
+share an owner.
 
 ## Running the Go backend
 
@@ -221,8 +223,8 @@ Build from the repository root. This example uses a fresh volume and binds
 only to localhost.
 
 ```sh
-docker build -f Dockerfile.go -t webircchat:go-v2 .
-docker run --rm -p 127.0.0.1:9000:9000 -v webircchat-v2:/config webircchat:go-v2
+docker build -t webircchat:v1.2-rc .
+docker run --rm -p 127.0.0.1:9000:9000 -v webircchat-v12:/config webircchat:v1.2-rc
 ```
 
 Open `http://127.0.0.1:9000/`. Both `/healthz` and the health endpoint
@@ -230,7 +232,7 @@ under `BASE_PATH` are public. The static client can load before login.
 `AUTH_USERNAME` and `AUTH_PASSWORD` behave as in v1. The Go backend also accepts
 `WEBIRC_USERNAME` and `WEBIRC_PASSWORD` as fallbacks.
 
-To try v2 with existing data, stop v1 and copy the complete config directory,
+To upgrade from Node v1, stop the old container and copy the complete config directory,
 including any SQLite sidecar files. Mount the copy at `/config` and keep the
 original for rollback. Never run two backends on the same directory.
 
@@ -246,16 +248,16 @@ npm ci
 npm run build && npm test
 ```
 
-Extractor tests skip formats whose tool is missing, and the Go image has only
-`tar`. To cover all formats, run the compiled tests in the runtime image:
+Extractor tests skip formats whose tool is missing, and the Go image lacks some
+extractors. To cover all formats, run the compiled tests in the runtime image:
 
 ```sh
-docker build -f Dockerfile.go -t webircchat:go-v2 .
+docker build -t webircchat:v1.2-rc .
 docker run --rm -v "$PWD:/src:ro" -v webircchat-tests:/out -w /src/packages/server-go -e CGO_ENABLED=0 \
   golang:1-bookworm go test -c -o /out/ ./internal/extractor ./internal/queue
 for p in extractor queue; do
   docker run --rm --entrypoint "/out/$p.test" -v "$PWD:/src:ro" -v webircchat-tests:/out \
-    -w "/src/packages/server-go/internal/$p" webircchat:go-v2
+    -w "/src/packages/server-go/internal/$p" webircchat:v1.2-rc
 done
 docker volume rm webircchat-tests
 ```

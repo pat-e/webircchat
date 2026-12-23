@@ -612,6 +612,7 @@ export function handleEvent(ev: ServerEvent) {
       setState((s) => ({ transfers: s.transfers.filter((t) => t.id !== ev.data) }));
       break;
     case "pending_offer":
+      if (state.view !== "downloads") toast("info", "Review the incoming DCC offer in Downloads.");
       setState((s) => ({ offers: [...s.offers.filter((o) => o.id !== ev.data.id), ev.data] }));
       break;
     case "offer_removed":

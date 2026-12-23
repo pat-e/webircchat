@@ -24,12 +24,13 @@ import (
 
 // live is the state of a transfer that does not survive a restart.
 type live struct {
-	offer   *dcc.Offer         // accepted, waiting for a free slot
-	receive context.CancelFunc // set until the download has fully stopped
-	extract context.CancelFunc
-	retryAt time.Time
-	ssl     bool // the user asked for SSEND
-	plain   bool // SSEND did not work, so use SEND
+	promptID string             // pending offer reserved for this transfer
+	offer    *dcc.Offer         // accepted, waiting for a free slot
+	receive  context.CancelFunc // set until the download has fully stopped
+	extract  context.CancelFunc
+	retryAt  time.Time
+	ssl      bool // the user asked for SSEND
+	plain    bool // SSEND did not work, so use SEND
 }
 
 func (q *Queue) state(id string) *live {
@@ -43,6 +44,14 @@ func (q *Queue) state(id string) *live {
 
 func busy(t models.Transfer) bool {
 	return t.Status == "requesting" || t.Status == "waiting_bot" || t.Status == "downloading"
+}
+
+func (q *Queue) waitingForBot(t models.Transfer) bool {
+	if t.Status != "requesting" && t.Status != "waiting_bot" {
+		return false
+	}
+	l := q.state(t.ID)
+	return l.receive == nil && l.promptID == ""
 }
 
 func from(t models.Transfer, networkID, bot string) bool {
@@ -86,12 +95,21 @@ func (q *Queue) tick() {
 		return
 	}
 	s := q.db.Settings()
-	q.reject(func(o models.PendingDccOffer) bool { return o.ExpiresAt <= now() })
+	q.reject(func(o models.PendingDccOffer) bool {
+		if o.ExpiresAt > now() {
+			return false
+		}
+		if i := q.promptIndex(o.ID); i >= 0 {
+			q.state(q.items[i].ID).promptID = ""
+			q.fail(i, "Offer expired", false)
+		}
+		return true
+	})
 	active := 0
 	bots := map[string]int{}
 	bot := func(t models.Transfer) string { return t.NetworkID + " " + strings.ToLower(t.Bot) }
 	for i, t := range q.items {
-		if (t.Status == "requesting" || t.Status == "waiting_bot") && q.state(t.ID).receive == nil &&
+		if q.waitingForBot(t) &&
 			now()-t.UpdatedAt > int64(s.RequestTimeoutSec)*1000 {
 			if t.Status == "requesting" && q.usesSSL(t.ID) {
 				q.state(t.ID).plain = true // The bot may ignore unknown commands.
@@ -112,7 +130,7 @@ func (q *Queue) tick() {
 			continue
 		}
 		l := q.state(t.ID)
-		if l.receive != nil || time.Now().Before(l.retryAt) || !q.irc.Ready(t.NetworkID, t.Channel) {
+		if l.receive != nil || l.promptID != "" || time.Now().Before(l.retryAt) || !q.irc.Ready(t.NetworkID, t.Channel) {
 			continue
 		}
 		l.retryAt = time.Time{}
@@ -204,7 +222,7 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 		return
 	}
 	i := slices.IndexFunc(q.items, func(t models.Transfer) bool {
-		return (t.Status == "requesting" || t.Status == "waiting_bot") && from(t, networkID, bot) && q.state(t.ID).receive == nil
+		return from(t, networkID, bot) && q.waitingForBot(t)
 	})
 	if i < 0 {
 		return
@@ -232,8 +250,7 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 	}
 }
 
-// HandleDCC matches an incoming DCC offer to a requested transfer. Any other
-// offer waits for the user, unless the policy accepts everything.
+// HandleDCC matches a DCC offer to a transfer before applying the acceptance policy.
 func (q *Queue) HandleDCC(networkID, bot, text string) {
 	o, accept, err := dcc.ParseDcc(networkID, bot, text)
 	if err != nil {
@@ -251,28 +268,25 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 	}
 	match := -1
 	for i, t := range q.items {
-		if !from(t, networkID, bot) || q.state(t.ID).receive != nil || q.state(t.ID).offer != nil {
+		if !from(t, networkID, bot) || !busy(t) && t.Status != "queued" {
+			continue
+		}
+		if l := q.state(t.ID); l.receive != nil || l.offer != nil || l.promptID != "" {
 			continue
 		}
 		if busy(t) {
 			match = i
 			break
 		}
-		if t.Status == "queued" && match < 0 {
+		if match < 0 {
 			match = i
 		}
 	}
-	if match >= 0 {
-		if busy(q.items[match]) {
-			q.start(match, o)
-			return
-		}
-		l := q.state(q.items[match].ID)
-		l.offer, l.retryAt = &o, time.Time{}
-		q.tick()
+	s := q.db.Settings()
+	if match >= 0 && s.AutoAcceptPolicy != "prompt" {
+		q.acceptMatched(match, o)
 		return
 	}
-	s := q.db.Settings()
 	if s.AutoAcceptPolicy == "all" {
 		if _, err = q.addOffered(o); err != nil {
 			slog.Error("Cannot queue DCC offer", "error", err)
@@ -282,7 +296,30 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 	}
 	o.ID = uuid.NewString()
 	o.ExpiresAt = now() + int64(s.RequestTimeoutSec)*1000
+	if match >= 0 {
+		q.state(q.items[match].ID).promptID = o.ID
+		q.set(match, func(t *models.Transfer) {
+			t.StatusMessage = "Awaiting DCC approval"
+			t.QueuePosition = nil
+		})
+	}
 	q.addOffer(o)
+}
+
+// A requested transfer already occupies a slot. An early offer for a queued
+// transfer must wait for one, without sending a second request.
+func (q *Queue) acceptMatched(i int, o dcc.Offer) {
+	l := q.state(q.items[i].ID)
+	if l.promptID != "" {
+		l.promptID = ""
+		q.set(i, func(t *models.Transfer) { t.StatusMessage = "Offer accepted" })
+	}
+	if busy(q.items[i]) {
+		q.start(i, o)
+		return
+	}
+	l.offer, l.retryAt = &o, time.Time{}
+	q.tick()
 }
 
 // start receives a file in the background.
