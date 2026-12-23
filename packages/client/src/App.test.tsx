@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0 },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -1079,21 +1079,27 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   await flush();
   const card = [...host.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Chatlogs & retention")!;
   expect(card.textContent).toContain("/irc/chatlogs");
-  const [auto, exclude, archive] = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  expect(card.textContent).toContain("Auto-clear messages (live) older than");
+  expect(card.textContent).toContain("Checked daily in all channels and conversations. You stay in your channels.");
+  expect(card.textContent).toContain("Include archives with auto-clear");
+  const [auto, exclude, archive, include] = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
   const select = card.querySelector("select")!;
   expect([auto.checked, exclude.checked, archive.checked, select.value]).toEqual([true, true, true, "0"]);
   expect([...select.options].map((o) => [o.value, o.text])).toEqual([["0", "Off"], ["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]]);
   await act(async () => auto.click());
   await act(async () => exclude.click());
   await act(async () => archive.click());
+  expect(include.checked).toBe(false);
+  await act(async () => include.click());
   act(() => {
     select.value = "30";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatlogArchivePruned: false, chatRetentionDays: 30 };
+  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatlogArchivePruned: false, chatRetentionDays: 30, chatRetentionIncludeArchives: true };
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, ...saved, chatRetentionDays: 14 }));
   await click("Save");
   expect(lastPayload("/settings")).toMatchObject(saved);
+  expect(include.checked).toBe(true);
   // A value set through the API stays selectable.
   expect(select.selectedOptions[0].text).toBe("14 days");
 });

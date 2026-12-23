@@ -36,6 +36,7 @@ interface Draft {
   chatlogExcludeAnnounces: boolean;
   chatlogArchivePruned: boolean;
   chatRetentionDays: number;
+  chatRetentionIncludeArchives: boolean;
 }
 const toDraft = (s: PublicSettings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
@@ -62,6 +63,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   chatlogExcludeAnnounces: s.chatlogExcludeAnnounces ?? true,
   chatlogArchivePruned: s.chatlogArchivePruned ?? true,
   chatRetentionDays: s.chatRetentionDays ?? 0,
+  chatRetentionIncludeArchives: s.chatRetentionIncludeArchives ?? false,
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
@@ -154,6 +156,7 @@ export function SettingsView() {
       chatlogExcludeAnnounces: draft.chatlogExcludeAnnounces,
       chatlogArchivePruned: draft.chatlogArchivePruned,
       chatRetentionDays: draft.chatRetentionDays,
+      chatRetentionIncludeArchives: draft.chatRetentionIncludeArchives,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
       return toast("error", "Nick, alt nick and username must not contain spaces.");
@@ -518,17 +521,25 @@ export function SettingsView() {
                   hint="Keeps messages beyond the history limit in text files. Scroll to the top of a chat to read them. When off, they are deleted."
                 />
               </div>
-              <Field label="Auto-clear messages older than" hint="Checked every hour in all channels and conversations. You stay in your channels.">
-                <select className={inputCls} value={draft.chatRetentionDays} onChange={(e) => set("chatRetentionDays", Number(e.target.value))}>
-                  {RETENTION.map((r) => (
-                    <option key={r.days} value={r.days}>{r.label}</option>
-                  ))}
-                  {/* The API accepts any number of days. */}
-                  {!RETENTION.some((r) => r.days === draft.chatRetentionDays) && (
-                    <option value={draft.chatRetentionDays}>{draft.chatRetentionDays} days</option>
-                  )}
-                </select>
-              </Field>
+              <div className="space-y-3">
+                <Field label="Auto-clear messages (live) older than" hint="Checked daily in all channels and conversations. You stay in your channels.">
+                  <select className={inputCls} value={draft.chatRetentionDays} onChange={(e) => set("chatRetentionDays", Number(e.target.value))}>
+                    {RETENTION.map((r) => (
+                      <option key={r.days} value={r.days}>{r.label}</option>
+                    ))}
+                    {/* The API accepts any number of days. */}
+                    {!RETENTION.some((r) => r.days === draft.chatRetentionDays) && (
+                      <option value={draft.chatRetentionDays}>{draft.chatRetentionDays} days</option>
+                    )}
+                  </select>
+                </Field>
+                <Check
+                  checked={draft.chatRetentionIncludeArchives}
+                  onChange={(v) => set("chatRetentionIncludeArchives", v)}
+                  label="Include archives with auto-clear"
+                  hint="Also removes .txt / .gz spillover archives older than the retention window during the daily sweep. Manual exports are kept."
+                />
+              </div>
             </div>
           </Card>
 

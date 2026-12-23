@@ -148,6 +148,7 @@ Change these under **Settings → Chatlogs & retention**.
 | `chatlogExcludeAnnounces` | `true` | Leave XDCC bot announces out of channel exports. |
 | `chatlogArchivePruned` | `true` | Move messages beyond `HISTORY_LIMIT` to text archives. When off, they are deleted. |
 | `chatRetentionDays` | `0` (off) | Delete messages older than this many days (up to 3650). |
+| `chatRetentionIncludeArchives` | `false` | Apply daily auto-clear to spillover archives when `chatRetentionDays` is positive. Manual exports are kept. |
 
 Auto-clear runs one minute after startup and then every 24 hours. With auto-export
 on, it first saves the expiring messages of each buffer to a file ending in
@@ -179,8 +180,10 @@ releases the server's cached files for that chat unless it has a bookmark.
 The server caches up to two files, each for 15 minutes after its last use.
 It clears the cache after 15 seconds without a connected browser.
 
-Clear chat, auto-clear and Factory Reset keep the archives. Delete the files
-to remove them.
+Clear chat and Factory Reset keep the archives. Auto-clear also keeps them by
+default. With `chatRetentionIncludeArchives` enabled, the daily sweep deletes
+`.txt` and rotated `.gz` archives last modified before the cutoff and removes
+older timestamped lines from the remaining `.txt` archives.
 
 ## Synced UI preferences (`ui.yml`)
 

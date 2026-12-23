@@ -129,30 +129,31 @@ type Transfer struct {
 }
 
 type SettingsFields struct {
-	MaxConcurrentDownloads    int     `json:"maxConcurrentDownloads"`
-	MaxPerBot                 int     `json:"maxPerBot"`
-	AutoAcceptPolicy          string  `json:"autoAcceptPolicy"`
-	SpeedLimitKBps            float64 `json:"speedLimitKBps"`
-	AutoExtract               bool    `json:"autoExtract"`
-	DeleteArchiveAfterExtract bool    `json:"deleteArchiveAfterExtract"`
-	PreferSSLDcc              bool    `json:"preferSslDcc"`
-	PassiveDccEnabled         bool    `json:"passiveDccEnabled"`
-	PassivePortMin            int     `json:"passivePortMin"`
-	PassivePortMax            int     `json:"passivePortMax"`
-	PublicIP                  string  `json:"publicIp"`
-	RetryCount                int     `json:"retryCount"`
-	RequestTimeoutSec         int     `json:"requestTimeoutSec"`
-	DefaultNick               string  `json:"defaultNick"`
-	DefaultAltNick            string  `json:"defaultAltNick"`
-	DefaultUsername           string  `json:"defaultUsername"`
-	DefaultRealname           string  `json:"defaultRealname"`
-	CTCPVersion               string  `json:"ctcpVersion"`
-	DefaultNickServEmail      string  `json:"defaultNickServEmail"`
-	DebugShowPasswords        bool    `json:"debugShowPasswords"`
-	ChatlogAutoExportOnClear  bool    `json:"chatlogAutoExportOnClear"`
-	ChatlogExcludeAnnounces   bool    `json:"chatlogExcludeAnnounces"`
-	ChatlogArchivePruned      bool    `json:"chatlogArchivePruned"`
-	ChatRetentionDays         int     `json:"chatRetentionDays"`
+	MaxConcurrentDownloads       int     `json:"maxConcurrentDownloads"`
+	MaxPerBot                    int     `json:"maxPerBot"`
+	AutoAcceptPolicy             string  `json:"autoAcceptPolicy"`
+	SpeedLimitKBps               float64 `json:"speedLimitKBps"`
+	AutoExtract                  bool    `json:"autoExtract"`
+	DeleteArchiveAfterExtract    bool    `json:"deleteArchiveAfterExtract"`
+	PreferSSLDcc                 bool    `json:"preferSslDcc"`
+	PassiveDccEnabled            bool    `json:"passiveDccEnabled"`
+	PassivePortMin               int     `json:"passivePortMin"`
+	PassivePortMax               int     `json:"passivePortMax"`
+	PublicIP                     string  `json:"publicIp"`
+	RetryCount                   int     `json:"retryCount"`
+	RequestTimeoutSec            int     `json:"requestTimeoutSec"`
+	DefaultNick                  string  `json:"defaultNick"`
+	DefaultAltNick               string  `json:"defaultAltNick"`
+	DefaultUsername              string  `json:"defaultUsername"`
+	DefaultRealname              string  `json:"defaultRealname"`
+	CTCPVersion                  string  `json:"ctcpVersion"`
+	DefaultNickServEmail         string  `json:"defaultNickServEmail"`
+	DebugShowPasswords           bool    `json:"debugShowPasswords"`
+	ChatlogAutoExportOnClear     bool    `json:"chatlogAutoExportOnClear"`
+	ChatlogExcludeAnnounces      bool    `json:"chatlogExcludeAnnounces"`
+	ChatlogArchivePruned         bool    `json:"chatlogArchivePruned"`
+	ChatRetentionDays            int     `json:"chatRetentionDays"`
+	ChatRetentionIncludeArchives bool    `json:"chatRetentionIncludeArchives"`
 }
 
 type Settings struct {

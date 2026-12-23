@@ -72,6 +72,7 @@ func Load() (Config, error) {
 		PublicIP: env("DCC_PUBLIC_IP"), RetryCount: 3, RequestTimeoutSec: 90,
 		DefaultRealname: "WebIRC", CTCPVersion: models.DefaultCTCPVersion,
 		ChatlogAutoExportOnClear: true, ChatlogExcludeAnnounces: true, ChatlogArchivePruned: true,
+		ChatRetentionIncludeArchives: false,
 	}
 	switch strings.ToLower(env("DCC_PASSIVE_ENABLED")) {
 	case "true", "1", "yes":

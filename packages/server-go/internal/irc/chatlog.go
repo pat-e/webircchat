@@ -95,12 +95,13 @@ func count(messages int) string {
 // Sweep deletes messages older than the retention setting, archiving them
 // first if enabled. A buffer that cannot be archived keeps its messages.
 func (s *Store) Sweep(ctx context.Context, now time.Time) error {
-	days := s.db.Settings().ChatRetentionDays
+	settings := s.db.Settings()
+	days := settings.ChatRetentionDays
 	if days <= 0 {
 		return nil
 	}
-	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
-	buffers, err := s.db.BuffersBefore(cutoff)
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	buffers, err := s.db.BuffersBefore(cutoff.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -109,9 +110,12 @@ func (s *Store) Sweep(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.expire(b, cutoff); err != nil {
+		if err := s.expire(b, cutoff.UnixMilli()); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", b.Target, err))
 		}
+	}
+	if settings.ChatRetentionIncludeArchives && s.ChatlogDir != "" {
+		failures = append(failures, s.sweepArchives(ctx, cutoff))
 	}
 	return errors.Join(failures...)
 }

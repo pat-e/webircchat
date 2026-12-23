@@ -526,3 +526,76 @@ func TestUnloadArchive(t *testing.T) {
 	read("#a", "txt")
 	expect(stem + ".txt")
 }
+
+func TestSweepSpilloverArchives(t *testing.T) {
+	s, d, _, id := setup(t, true)
+	stem, err := s.archiveStem(id, "#chat")
+	check(t, err)
+	cutoff := time.Now().Add(-day).Truncate(time.Second)
+	now := cutoff.Add(day)
+	old := cutoff.Add(-time.Hour)
+	expired := "[" + old.Format(logTime) + "] old\n"
+	keep := "[" + cutoff.Format(logTime) + "] boundary\r\nhand-edited line"
+	active := stem + ".txt"
+	rotated := deepArchive(stem, 1)
+	recent := deepArchive(stem, 2)
+	manual := filepath.Join(s.ChatlogDir, "manual.txt")
+	other := filepath.Join(s.ChatlogDir, "archive", "other")
+	stale := filepath.Join(other, "stale.txt")
+	allOld := stem + "-old.txt"
+	check(t, os.MkdirAll(other, 0755))
+	_, err = appendArchive(active, expired)
+	check(t, err)
+	check(t, rotateArchive(stem, 2))
+	_, err = appendArchive(active, expired+keep)
+	check(t, err)
+	for path, data := range map[string]string{manual: expired, stale: keep, allOld: expired, recent: "recent", stem + ".other.gz": "unrelated"} {
+		check(t, os.WriteFile(path, []byte(data), 0600))
+	}
+	for _, path := range []string{manual, stale, rotated, stem + ".other.gz"} {
+		check(t, os.Chtimes(path, old, old))
+	}
+	check(t, os.Chtimes(recent, cutoff, cutoff))
+	assertText := func(path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		check(t, err)
+		if string(got) != want {
+			t.Fatalf("%s: got %q, want %q", path, got, want)
+		}
+	}
+	_, err = d.UpdateSettings(patch(t, `{"chatRetentionDays":1}`))
+	check(t, err)
+	check(t, s.Sweep(t.Context(), now))
+	assertText(active, expired+keep)
+	assertText(stale, keep)
+	if gunzip(t, rotated) != expired {
+		t.Fatal("auto-clear changed a compressed archive without opt-in")
+	}
+	for _, path := range []string{active, rotated} {
+		_, _, err := s.readArchive(stem, path)
+		check(t, err)
+	}
+	_, err = d.UpdateSettings(patch(t, `{"chatRetentionIncludeArchives":true,"chatRetentionDays":0}`))
+	check(t, err)
+	check(t, s.Sweep(t.Context(), now))
+	assertText(active, expired+keep)
+	_, err = d.UpdateSettings(patch(t, `{"chatRetentionDays":1}`))
+	check(t, err)
+	check(t, s.Sweep(t.Context(), now))
+	assertText(active, keep)
+	assertText(manual, expired)
+	assertText(recent, "recent")
+	assertText(stem+".other.gz", "unrelated")
+	for _, path := range []string{rotated, allOld, other} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed, got %v", path, err)
+		}
+	}
+	c := &s.archiveCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) != 0 || c.timer != nil {
+		t.Fatal("changed archives still cached")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -430,4 +432,122 @@ func parseArchiveLine(line string) models.Message {
 		m.Type, m.FromNick, m.Text = kind, nick, detail
 	}
 	return m
+}
+
+// sweepArchives takes the locks in the same order as readArchive.
+func (s *Store) sweepArchives(ctx context.Context, cutoff time.Time) error {
+	c := &s.archiveCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.scheduleExpiry()
+	s.archiveMu.Lock()
+	defer s.archiveMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root := filepath.Join(s.ChatlogDir, "archive")
+	networks, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, network := range networks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !network.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, network.Name())
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		remaining := len(files)
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			path := filepath.Join(dir, file.Name())
+			changed, deleted, err := pruneArchive(ctx, path, file, cutoff)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if changed {
+				c.entries = slices.DeleteFunc(c.entries, func(e archiveEntry) bool { return e.path == path })
+			}
+			if deleted {
+				remaining--
+			}
+		}
+		if remaining == 0 {
+			if err := os.Remove(dir); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func pruneArchive(ctx context.Context, path string, file fs.DirEntry, cutoff time.Time) (changed, deleted bool, err error) {
+	txt := strings.HasSuffix(path, ".txt")
+	if !txt {
+		stem, gz := strings.CutSuffix(file.Name(), ".gz")
+		index := filepath.Ext(stem)
+		n, err := strconv.ParseUint(strings.TrimPrefix(index, "."), 10, 64)
+		if !gz || err != nil || n == 0 {
+			return false, false, nil
+		}
+	}
+	info, err := file.Info()
+	if err != nil || !info.Mode().IsRegular() {
+		return false, false, err
+	}
+	if info.ModTime().Before(cutoff) {
+		return true, true, os.Remove(path)
+	}
+	if !txt {
+		return false, false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, false, err
+	}
+	kept := data[:0]
+	for line := range bytes.SplitAfterSeq(data, []byte("\n")) {
+		if err := ctx.Err(); err != nil {
+			return false, false, err
+		}
+		stamp, _, ok := bytes.Cut(line, []byte("] "))
+		if ok && bytes.HasPrefix(stamp, []byte("[")) {
+			at, err := time.ParseInLocation(logTime, string(stamp[1:]), time.Local)
+			if err == nil && at.Before(cutoff) {
+				continue
+			}
+		}
+		kept = append(kept, line...)
+	}
+	if len(kept) == len(data) {
+		return false, false, nil
+	}
+	if len(kept) == 0 {
+		return true, true, os.Remove(path)
+	}
+	temp := filepath.Join(filepath.Dir(path), ".archive-"+uuid.NewString()+".tmp")
+	out, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return false, false, err
+	}
+	defer os.Remove(temp)
+	_, err = out.Write(kept)
+	if err = errors.Join(err, out.Sync(), out.Close(), ctx.Err()); err != nil {
+		return false, false, err
+	}
+	return true, false, os.Rename(temp, path)
 }

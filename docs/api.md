@@ -54,7 +54,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
 | `GET /settings` | Read current settings. |
-| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650). |
+| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled)). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |

@@ -159,6 +159,7 @@ export interface Settings {
   chatlogArchivePruned: boolean;
   /** 0 keeps messages until HISTORY_LIMIT. */
   chatRetentionDays: number;
+  chatRetentionIncludeArchives: boolean;
 }
 export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
   hasDefaultNickServPassword: boolean;
