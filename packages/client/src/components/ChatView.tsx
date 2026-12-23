@@ -30,6 +30,7 @@ export function ChatView() {
   const [adding, setAdding] = useState(false);
   const [quickLink, setQuickLink] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
+  const offline = useStore((s) => s.offline);
   const inChat = useStore((s) => s.view === "chat");
 
   const buf = ns?.buffers.find((b) => b.target.toLowerCase() === active?.target.toLowerCase());
@@ -42,7 +43,7 @@ export function ChatView() {
     go();
     document.addEventListener("visibilitychange", go);
     return () => document.removeEventListener("visibilitychange", go);
-  }, [inChat, networkId, target, unread]);
+  }, [inChat, networkId, target, unread, offline]);
 
   useEffect(() => {
     setTopicOpen(false);

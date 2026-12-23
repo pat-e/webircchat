@@ -346,6 +346,7 @@ export interface Events {
   ui_prefs_update: UiPrefs;
   error: string;
   cleared: { networkId: string; target: string };
+  server_shutdown: { reason?: string };
 }
 export type Push = <K extends keyof Events>(type: K, data: Events[K]) => void;
 export type ServerEvent = {

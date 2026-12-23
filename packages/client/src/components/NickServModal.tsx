@@ -213,13 +213,14 @@ function NickServReplies({ networkId }: { networkId: string }) {
   const messages = useStore((s) => s.messages[key]);
   const loaded = useStore((s) => s.history[key]?.loaded);
   const unread = useStore((s) => s.netStates[networkId]?.buffers.find((b) => b.target.toLowerCase() === "nickserv")?.unread);
+  const offline = useStore((s) => s.offline);
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!loaded) void loadHistory(networkId, "NickServ");
-  }, [networkId, loaded]);
+  }, [networkId, loaded, offline]);
   useEffect(() => {
     if (unread) markRead(networkId, "NickServ");
-  }, [networkId, unread]);
+  }, [networkId, unread, offline]);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [messages]);

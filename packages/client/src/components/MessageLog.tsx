@@ -14,6 +14,7 @@ export function MessageLog({ networkId, target, ownNick }: { networkId: string; 
   const hist = useStore((s) => s.history[key]);
   const showEvents = useStore((s) => s.prefs.showEvents);
   const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
+  const offline = useStore((s) => s.offline);
   const mono = useStore((s) => s.prefs.monospace);
   const chan = isChannel(target);
   const msgs = useMemo(
@@ -33,7 +34,7 @@ export function MessageLog({ networkId, target, ownNick }: { networkId: string; 
 
   useEffect(() => {
     void loadHistory(networkId, target);
-  }, [networkId, target, hist?.loaded]);
+  }, [networkId, target, hist?.loaded, offline]);
 
   const toBottom = useCallback((smooth = false) => {
     const el = ref.current;

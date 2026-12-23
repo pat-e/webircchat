@@ -90,6 +90,7 @@ Connect to `${BASE_PATH}/ws` (when `AUTH_PASSWORD` is enabled, pass `?token=<pas
 - `pending_offer` / `offer_removed` — offer awaiting approval or ID of a removed offer
 - `settings_update` — settings changed
 - `error` — server error toast
+- `server_shutdown` — the server is stopping (`{ reason? }`), followed by close code `1001`. Poll `/healthz` before reconnecting; the bundled client checks every 10 seconds
 
 **Client → Server frames**:
 - `{ type: "send", networkId, target, text }`

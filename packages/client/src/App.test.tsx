@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Message, State } from "@webircchat/shared";
@@ -52,7 +52,7 @@ class FakeWS {
   readyState = 0;
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(public url: string) {
     FakeWS.last = this;
@@ -1095,4 +1095,187 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   expect(lastPayload("/settings")).toMatchObject(saved);
   // A value set through the API stays selectable.
   expect(select.selectedOptions[0].text).toBe("14 days");
+});
+
+/** Mounts the app on a fresh connection, with fake timers and a switchable server. */
+async function mountForOffline(up = true) {
+  const { App } = await import("./App");
+  const store = await import("./lib/store");
+  store.stopConnection();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    store.stopConnection();
+    vi.useRealTimers();
+  });
+  const server = { up, history };
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const res = await base(url, init);
+    if (!server.up) return new Response("Bad Gateway", { status: 502 });
+    return String(url).includes("/messages") ? Response.json(server.history) : res;
+  });
+  store.setState({
+    ready: false, authRequired: false, offline: false, offlineReason: null, offlineChecking: false,
+    view: "chat", active: { networkId: "n1", target: "#chat" }, messages: {}, history: {}, channelListCache: {},
+    toasts: [], nickServModal: null, firstRunOpen: false, channelList: null, channelRequestHelper: null,
+  });
+  FakeWS.last = null;
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const emit = (event: unknown) => act(async () => FakeWS.last!.onmessage!({ data: JSON.stringify(event) }));
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await wait(50);
+  return { store, server, wait, emit };
+}
+const health = "GET /healthz";
+
+it("stays calm while the server is stopped and reloads stale messages afterwards", async () => {
+  const { store, server, wait, emit } = await mountForOffline();
+  await emit({ type: "init_state", data: state });
+  await wait(50);
+  expect(host.textContent).toContain("hello");
+  store.setState({ channelListCache: { n1: [] } });
+
+  const old = FakeWS.last!;
+  server.up = false;
+  calls.length = 0;
+  await emit({ type: "server_shutdown", data: { reason: "Server shutting down" } });
+  await act(async () => old.onclose!({ code: 1001 }));
+  expect(old.readyState).toBe(3);
+  expect(host.textContent).toContain("WebIRCChat is offline (server stopped) — checking again every 10s…");
+  expect(document.title).toBe("(offline) webircchat");
+
+  // Opening another buffer, reading and changing preferences send nothing.
+  await act(async () => {
+    store.openBuffer("n1", "*status");
+    store.markRead("n1", "#chat");
+    store.setPrefs({ monospace: false });
+    await store.loadHistory("n1", "#chat", true);
+  });
+  await wait(9_900);
+  expect(calls).toEqual([]);
+  await wait(200);
+  expect(calls).toEqual([health]);
+  await wait(20_000);
+  expect(calls).toEqual([health, health, health]);
+  expect(store.getState().toasts).toEqual([]);
+  expect(FakeWS.last).toBe(old);
+
+  server.up = true;
+  server.history = [msg(50, { target: "*status", text: "fresh after restart" })];
+  await wait(10_000);
+  expect(FakeWS.last).not.toBe(old);
+  expect(calls).toEqual([health, health, health, health]);
+  await emit({ type: "init_state", data: state });
+  await wait(50);
+  expect(store.getState()).toMatchObject({ offline: false, offlineReason: null, offlineChecking: false, channelListCache: {} });
+  // The buffer first opened while offline loads now, and the old one is gone.
+  expect(host.textContent).toContain("fresh after restart");
+  expect(Object.keys(store.getState().messages)).toEqual(["n1\n*status"]);
+  expect(Object.keys(store.getState().history)).toEqual(["n1\n*status"]);
+  expect(host.textContent).not.toContain("WebIRCChat is offline");
+  expect(document.title).not.toContain("offline");
+
+  // Later snapshots on the same connection keep the cache.
+  act(() => store.setState((s) => ({ messages: { ...s.messages, "n1\n#other": history } })));
+  await emit({ type: "init_state", data: state });
+  expect(store.getState().messages["n1\n#other"]).toBe(history);
+});
+
+it("reloads the open buffer and drops a response from before the restart", async () => {
+  const { store, server, wait, emit } = await mountForOffline();
+  await emit({ type: "init_state", data: state });
+  await wait(50);
+  let respond!: (r: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((r) => (respond = r)));
+  const loading = store.loadHistory("n1", "#chat", true);
+  await act(async () => FakeWS.last!.onclose!({ code: 1001 }));
+  expect(store.getState().offlineReason).toBe("shutdown");
+  server.history = [msg(60, { text: "new log" })];
+  await wait(10_050);
+  await emit({ type: "init_state", data: state });
+  await wait(50);
+  await act(async () => {
+    respond(Response.json(history));
+    await loading;
+  });
+  expect(store.getState().messages["n1\n#chat"].map((m) => m.text)).toEqual(["new log"]);
+});
+
+it("checks at once on Retry now and restarts the 10 second timer", async () => {
+  const { store, server, wait } = await mountForOffline();
+  server.up = false;
+  calls.length = 0;
+  await act(async () => FakeWS.last!.onclose!({ code: 1006 }));
+  await wait(0);
+  expect(calls).toEqual([health]);
+  expect(host.textContent).toContain("WebIRCChat is offline — checking again every 10s…");
+
+  await wait(6_000);
+  let respond!: (r: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((r) => (respond = r)));
+  await click("Retry now");
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry now")!;
+  expect(button.disabled).toBe(true);
+  await act(async () => respond(new Response("", { status: 502 })));
+  expect(button.disabled).toBe(false);
+  await wait(9_900);
+  expect(calls).toEqual([health]);
+  await wait(200);
+  expect(calls).toEqual([health, health]);
+
+  const old = FakeWS.last;
+  server.up = true;
+  await click("Retry now");
+  await wait(0);
+  expect(calls).toEqual([health, health, health]);
+  expect(FakeWS.last).not.toBe(old);
+  expect(store.getState().toasts).toEqual([]);
+});
+
+it("does not hammer a reachable server that keeps refusing the WebSocket", async () => {
+  const { store, wait } = await mountForOffline();
+  calls.length = 0;
+  const first = FakeWS.last!;
+  await act(async () => first.onclose!({ code: 1006 }));
+  await wait(1_050);
+  expect(calls).toEqual([health, "GET /api/state"]);
+  const second = FakeWS.last!;
+  expect(second).not.toBe(first);
+  await act(async () => second.onclose!({ code: 1006 }));
+  await wait(9_000);
+  expect(FakeWS.last).toBe(second);
+  await wait(1_050);
+  expect(FakeWS.last).not.toBe(second);
+  expect(store.getState().offline).toBe(false);
+});
+
+it("shows the login after a restart that rejects the saved password", async () => {
+  const { store, wait } = await mountForOffline();
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) =>
+    String(url).endsWith("/api/state") ? Response.json({ usernameRequired: false }, { status: 401 }) : base(url, init),
+  );
+  await act(async () => FakeWS.last!.onclose!({ code: 1006 }));
+  await wait(0);
+  expect(store.getState()).toMatchObject({ authRequired: true, offline: false });
+  calls.length = 0;
+  await wait(30_000);
+  expect(calls).toEqual([]);
+});
+
+it("waits on the connecting screen when the server is offline at page load", async () => {
+  const { store, server, wait } = await mountForOffline(false);
+  expect(host.textContent).toContain("WebIRCChat is offline — checking again every 10s…");
+  expect(document.title).toBe("(offline) webircchat");
+  expect(calls).toEqual(["GET /api/state"]);
+  await wait(10_000);
+  expect(calls).toEqual(["GET /api/state", health]);
+  expect(store.getState().toasts).toEqual([]);
+  server.up = true;
+  await wait(10_050);
+  expect(host.textContent).toContain("Sample");
+  expect(host.textContent).toContain("hello");
+  expect(host.textContent).not.toContain("WebIRCChat is offline");
+  expect(FakeWS.last).not.toBeNull();
 });

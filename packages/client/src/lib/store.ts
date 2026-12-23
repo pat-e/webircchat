@@ -59,6 +59,10 @@ export interface ChannelRequestHelperState {
 export interface AppState {
   ready: boolean;
   ws: "connecting" | "open" | "closed";
+  /** The server is down. Only /healthz is polled until it is back. */
+  offline: boolean;
+  offlineReason: "shutdown" | "disconnected" | null;
+  offlineChecking: boolean;
   authRequired: boolean;
   authUsernameRequired: boolean;
   requestRules: ChannelRequestRule[];
@@ -173,6 +177,9 @@ function save(key: string, value: unknown) {
 let state: AppState = {
   ready: false,
   ws: "connecting",
+  offline: false,
+  offlineReason: null,
+  offlineChecking: false,
   authRequired: false,
   authUsernameRequired: false,
   requestRules: [],
@@ -285,7 +292,7 @@ function serializeKeys(rec: Record<string, true>): string[] {
   return Object.keys(rec).map(toServerKey);
 }
 function syncUiPrefs(patch: Partial<UiPrefs>) {
-  if (!state.ready) return;
+  if (!state.ready || state.offline) return;
   void api.saveUiPrefs(patch).catch(() => {});
 }
 function applyUiPrefs(u: UiPrefs) {
@@ -334,6 +341,7 @@ export function visibleUnread(
 
 const pendingMarkReads = new Map<string, { networkId: string; target: string; timer: ReturnType<typeof setTimeout> }>();
 function scheduleMarkRead(networkId: string, target: string) {
+  if (state.offline) return;
   const key = bufKey(networkId, target);
   if (pendingMarkReads.has(key)) return;
   const timer = setTimeout(() => {
@@ -484,12 +492,20 @@ function mergeMessages(a: Message[], b: Message[]): Message[] {
 let initialised = false;
 /** Counts clears per buffer so that older history responses can be dropped. */
 const clears = new Map<string, number>();
+/** The connection was lost: drop cached messages when the next snapshot arrives. */
+let flushCaches = false;
+/** Counts cache flushes so that older history responses can be dropped. */
+let cacheEpoch = 0;
 export function handleEvent(ev: ServerEvent) {
   switch (ev.type) {
     case "init_state": {
+      reconnected = false;
       applyState(ev.data);
       break;
     }
+    case "server_shutdown":
+      goOffline("shutdown");
+      break;
     case "network_state":
       setState((s) => {
         const patch: Partial<AppState> = { netStates: { ...s.netStates, [ev.data.networkId]: ev.data } };
@@ -657,6 +673,12 @@ export function handleEvent(ev: ServerEvent) {
 }
 
 function applyState(d: State) {
+  const flush = flushCaches;
+  flushCaches = false;
+  if (flush) {
+    clears.clear();
+    cacheEpoch++;
+  }
   let migrateLocal: Partial<UiPrefs> | null = null;
   setState((s) => {
     const netStates: Record<string, NetworkState> = {};
@@ -679,6 +701,7 @@ function applyState(d: State) {
     }
     return {
       ready: true,
+      ...ONLINE,
       requestRules: d.requestRules ?? [],
       networks: d.networks,
       nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
@@ -692,6 +715,7 @@ function applyState(d: State) {
       ...uiPatch,
       // re-sync history on (re)connect so nothing is missed while offline
       history: initialised ? Object.fromEntries(Object.entries(s.history).map(([k, h]) => [k, { ...h, loaded: false }])) : s.history,
+      ...(flush ? { messages: {}, history: {}, channelListCache: {} } : {}),
     };
   });
   initialised = true;
@@ -700,6 +724,7 @@ function applyState(d: State) {
 
 // ---------------------------------------------------------------- history
 export async function loadHistory(networkId: string, target: string, older = false) {
+  if (state.offline) return;
   const key = bufKey(networkId, target);
   const h = state.history[key];
   if (h?.loading || (!older && h?.loaded)) return;
@@ -708,10 +733,13 @@ export async function loadHistory(networkId: string, target: string, older = fal
   const before = older && existing.length ? existing[0].id : undefined;
   const limit = 100;
   const cleared = clears.get(key);
+  const epoch = cacheEpoch;
+  const outdated = () => epoch !== cacheEpoch || clears.get(key) !== cleared;
   try {
     const rows = await api.messages(networkId, target, before, limit);
     // The buffer was cleared while loading: live events already show what is left.
-    if (clears.get(key) !== cleared) return;
+    // After a cache flush, a new request replaces this one.
+    if (outdated()) return;
     setState((s) => ({
       messages: { ...s.messages, [key]: mergeMessages(s.messages[key] || [], rows) },
       history: {
@@ -720,20 +748,25 @@ export async function loadHistory(networkId: string, target: string, older = fal
       },
     }));
   } catch (e) {
-    if (clears.get(key) !== cleared) return;
+    if (outdated()) return;
     setState((s) => ({ history: { ...s.history, [key]: { loaded: !!h?.loaded, more: h?.more ?? true, loading: false } } }));
+    // With the connection lost, the offline banner reports the problem.
+    if (state.offline || state.ws === "closed") return;
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
   }
 }
 
 // ---------------------------------------------------------------- websocket
+const OFFLINE_POLL_MS = 10_000;
+const ONLINE = { offline: false, offlineReason: null, offlineChecking: false } as const;
 let socket: WebSocket | null = null;
-let retry = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
-let stopped = false;
+/** A quick reconnect was already tried since the last snapshot. */
+let reconnected = false;
+/** Changes whenever a pending server check is superseded. */
+let checkId = 0;
 
 export function startConnection() {
-  stopped = false;
   clearTimeout(retryTimer);
   if (socket && socket.readyState <= 1) return;
   setState({ ws: "connecting" });
@@ -741,54 +774,93 @@ export function startConnection() {
   try {
     ws = new WebSocket(wsUrl());
   } catch {
-    scheduleRetry();
+    scheduleReconnect();
     return;
   }
+  // Events of a socket that was replaced or closed on purpose are ignored.
   socket = ws;
   ws.onopen = () => {
-    retry = 0;
-    setState({ ws: "open", authRequired: false });
+    if (socket === ws) setState({ ws: "open", authRequired: false });
   };
   ws.onmessage = (e) => {
+    if (socket !== ws) return;
     try {
       handleEvent(JSON.parse(e.data as string) as ServerEvent);
     } catch {
       /* ignore malformed frame */
     }
   };
-  ws.onclose = () => {
-    if (socket === ws) socket = null;
+  ws.onclose = (e) => {
+    if (socket !== ws) return;
+    if (e.code === 1001) {
+      goOffline("shutdown");
+      return;
+    }
+    socket = null;
+    flushCaches = true;
     setState({ ws: "closed" });
-    if (stopped) return;
-    // A rejected upgrade gives no status code — probe REST to detect a 401.
-    api.state().then(
-      () => scheduleRetry(),
-      (e) => {
-        if (e instanceof ApiError && e.status === 401) return; // handler shows login
-        scheduleRetry();
-      },
-    );
+    void checkServer(true);
   };
   ws.onerror = () => ws.close();
 }
-function scheduleRetry() {
+/** Reconnect soon after the first failure, then at the calm polling pace. */
+function scheduleReconnect() {
   clearTimeout(retryTimer);
-  const delay = Math.min(15000, 1000 * 2 ** Math.min(retry++, 4));
-  retryTimer = setTimeout(startConnection, delay);
+  setState({ ws: "closed", offlineChecking: false });
+  retryTimer = setTimeout(startConnection, reconnected || state.offline ? OFFLINE_POLL_MS : 1000);
+  reconnected = true;
 }
-export function stopConnection() {
-  stopped = true;
+/** Drop the connection and poll /healthz until the server is back. */
+function goOffline(reason: "shutdown" | "disconnected") {
+  disconnect();
+  flushCaches = true;
+  setState((s) => ({
+    ws: "closed",
+    offline: true,
+    offlineReason: reason === "shutdown" ? reason : (s.offlineReason ?? reason),
+    offlineChecking: false,
+  }));
+  retryTimer = setTimeout(() => void checkServer(), OFFLINE_POLL_MS);
+}
+/** `probeAuth`: a rejected upgrade gives no status code, so ask REST to detect a 401. */
+async function checkServer(probeAuth = false) {
+  clearTimeout(retryTimer);
+  const id = ++checkId;
+  if (state.offline) setState({ offlineChecking: true });
+  const up = await api.healthz();
+  if (id !== checkId) return;
+  if (!up) return goOffline("disconnected");
+  if (!state.ready) return bootstrap();
+  if (!probeAuth) return startConnection();
+  try {
+    await api.state();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return; // handler shows login
+  }
+  if (id === checkId) scheduleReconnect();
+}
+/** Check right now instead of waiting for the next poll. */
+export async function retryNow() {
+  if (state.offline && !state.offlineChecking) await checkServer();
+}
+function disconnect() {
+  checkId++;
   clearTimeout(retryTimer);
   for (const item of pendingMarkReads.values()) clearTimeout(item.timer);
   pendingMarkReads.clear();
-  socket?.close();
+  const ws = socket;
   socket = null;
+  ws?.close();
+}
+export function stopConnection() {
+  disconnect();
+  setState({ ws: "closed" });
 }
 
 setUnauthorizedHandler((usernameRequired) => {
   if (!state.authRequired || state.authUsernameRequired !== usernameRequired) {
     stopConnection();
-    setState({ authRequired: true, authUsernameRequired: usernameRequired, ws: "closed" });
+    setState({ authRequired: true, authUsernameRequired: usernameRequired, ws: "closed", ...ONLINE });
   }
 });
 
@@ -813,7 +885,7 @@ export async function login(password: string, username = ""): Promise<boolean> {
 export function logout() {
   setToken("");
   stopConnection();
-  setState({ authRequired: true, ready: false });
+  setState({ authRequired: true, ready: false, ws: "closed", ...ONLINE });
 }
 export const hasToken = () => !!getToken();
 
@@ -823,18 +895,15 @@ export async function bootstrap() {
     startConnection();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return; // login modal
-    toast("error", "Cannot reach server: " + errText(e));
-    scheduleRetryBootstrap();
+    // The server answered but refused the request, so waiting may not help.
+    if (e instanceof ApiError && e.status < 500) toast("error", "Cannot load state: " + errText(e));
+    goOffline("disconnected");
   }
-}
-function scheduleRetryBootstrap() {
-  setTimeout(() => {
-    if (!state.ready && !state.authRequired) void bootstrap();
-  }, 3000);
 }
 
 // ---------------------------------------------------------------- actions
 export function markRead(networkId: string, target: string) {
+  if (state.offline) return;
   if (socket && socket.readyState === 1) socket.send(JSON.stringify({ type: "mark_read", networkId, target }));
   else void api.read(networkId, target).catch(() => {});
 }

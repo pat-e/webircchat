@@ -188,7 +188,18 @@ export interface NetworkInput {
 
 const enc = encodeURIComponent;
 
+/** Is the server up? Public endpoint, so it never triggers the login modal. */
+async function healthz(): Promise<boolean> {
+  try {
+    const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(4000) : undefined;
+    return (await fetch(`${BASE_PATH}/healthz`, { cache: "no-store", signal })).ok;
+  } catch {
+    return false;
+  }
+}
+
 export const api = {
+  healthz,
   ackAlert: (id: string) => request("POST", `/alerts/${encodeURIComponent(id)}/ack`),
   ackAllAlerts: () => request("POST", "/alerts/ack-all"),
   purgeAlerts: (body: { olderThanDays?: number | null; includeActive?: boolean }) =>

@@ -18,9 +18,16 @@ import (
 // message batches.
 const clientQueue = 4096
 
+// shutdownWait limits how long Close waits for all clients together.
+const shutdownWait = 200 * time.Millisecond
+
+const shutdownReason = "Server shutting down"
+
 type client struct {
 	conn  *websocket.Conn
 	queue chan []byte
+	bye   chan struct{} // closed when the server shuts down
+	done  chan struct{} // closed when the connection handler returns
 }
 
 // Hub broadcasts server events to WebSocket clients.
@@ -44,13 +51,55 @@ func (h *Hub) remove(c *client) {
 	}
 }
 
-func (h *Hub) close() {
+// Close tells every client that the server is stopping and disconnects it.
+// Clients that do not finish the closing handshake in time are cut off.
+func (h *Hub) Close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.closed = true
+	leaving := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
-		h.remove(c)
+		delete(h.clients, c)
+		close(c.bye)
+		leaving = append(leaving, c)
 	}
+	h.mu.Unlock()
+	timeout := time.After(shutdownWait)
+	for i, c := range leaving {
+		select {
+		case <-c.done:
+		case <-timeout:
+			for _, c := range leaving[i:] {
+				c.conn.Close()
+			}
+			return
+		}
+	}
+}
+
+// writeLoop is the connection's only data writer. On shutdown it skips the
+// queued events, which a reconnecting client reloads anyway.
+func (c *client) writeLoop(initial []byte) {
+	write := func(data []byte, limit time.Duration) bool {
+		c.conn.SetWriteDeadline(time.Now().Add(limit))
+		return c.conn.WriteMessage(websocket.TextMessage, data) == nil
+	}
+	ok := write(initial, 10*time.Second)
+	for ok {
+		select {
+		case <-c.bye:
+			deadline := time.Now().Add(shutdownWait)
+			if write(encode("server_shutdown", map[string]string{"reason": shutdownReason}), shutdownWait) &&
+				c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, shutdownReason), deadline) == nil {
+				// The reader closes the connection once the client answers.
+				// Closing it here could discard the notice in transit.
+				return
+			}
+			ok = false
+		case data, open := <-c.queue:
+			ok = open && write(data, 10*time.Second)
+		}
+	}
+	c.conn.Close()
 }
 
 func encode(kind string, data any) []byte {
@@ -94,7 +143,7 @@ func (h *Hub) send(c *client, payload []byte) {
 	}
 }
 
-func (s *Server) Close() { s.hub.close() }
+func (s *Server) Close() { s.hub.Close() }
 
 // pushState broadcasts a full snapshot. The caller holds s.change.
 func (s *Server) pushState() {
@@ -143,28 +192,15 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	c := &client{conn: conn, queue: make(chan []byte, clientQueue)}
+	c := &client{conn: conn, queue: make(chan []byte, clientQueue), bye: make(chan struct{}), done: make(chan struct{})}
+	defer close(c.done)
 	defer func() { s.hub.mu.Lock(); s.hub.remove(c); s.hub.mu.Unlock() }()
 	defer conn.Close()
 	initial, err := s.subscribe(c)
 	if err != nil {
 		return
 	}
-	go func() {
-		defer conn.Close()
-		write := func(data []byte) bool {
-			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return conn.WriteMessage(websocket.TextMessage, data) == nil
-		}
-		if !write(initial) {
-			return
-		}
-		for data := range c.queue {
-			if !write(data) {
-				return
-			}
-		}
-	}()
+	go c.writeLoop(initial)
 	conn.SetReadLimit(1 << 20)
 	for {
 		_, data, err := conn.ReadMessage()

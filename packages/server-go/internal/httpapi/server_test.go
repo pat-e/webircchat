@@ -294,6 +294,87 @@ func TestWebSocketAndUpdates(t *testing.T) {
 	}
 }
 
+func TestWebSocketShutdown(t *testing.T) {
+	f := setup(t, "", "", "")
+	hub := NewHub()
+	api := New(Options{config.Config{}, f.db, f.files, hub, f.alerts, f.irc, f.queue})
+	server := httptest.NewServer(api)
+	defer server.Close()
+	dial := func() *websocket.Conn {
+		t.Helper()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+		must(t, err)
+		t.Cleanup(func() { ws.Close() })
+		must(t, ws.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, data, err := ws.ReadMessage()
+		must(t, err)
+		if !strings.Contains(string(data), `"init_state"`) {
+			t.Fatalf("%s", data)
+		}
+		return ws
+	}
+	// finish reads until the connection ends and returns the last message.
+	finish := func(ws *websocket.Conn) (string, error) {
+		last := ""
+		for {
+			_, data, err := ws.ReadMessage()
+			if err != nil {
+				return last, err
+			}
+			last = string(data)
+		}
+	}
+	type result struct {
+		last string
+		err  error
+	}
+	results := make(chan result, 3)
+	for range cap(results) {
+		ws := dial()
+		go func() { last, err := finish(ws); results <- result{last, err} }()
+	}
+	silent := dial() // does not answer the close frame until later
+
+	// Broadcast during the shutdown to expose races and second writers.
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				hub.Push("offer_removed", "x")
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	start := time.Now()
+	api.Close()
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("shutdown took %s", took)
+	}
+	close(stop)
+	<-stopped
+	api.Close() // main closes twice
+
+	check := func(last string, err error) {
+		t.Helper()
+		if last != `{"type":"server_shutdown","data":{"reason":"Server shutting down"}}` {
+			t.Errorf("last message %q", last)
+		}
+		if !websocket.IsCloseError(err, websocket.CloseGoingAway) {
+			t.Errorf("close error %v", err)
+		}
+	}
+	for range cap(results) {
+		r := <-results
+		check(r.last, r.err)
+	}
+	check(finish(silent))
+}
+
 func TestSearchLivePresence(t *testing.T) {
 	f := setup(t, "", "", "")
 	must(t, f.irc.Start(f.files, irc.Hooks{}))
