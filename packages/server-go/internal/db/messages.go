@@ -3,7 +3,8 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
-	"maps"
+	"errors"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -38,24 +39,67 @@ func (d *DB) Message(m models.Message) (models.Message, error) {
 	return saved[0], err
 }
 
-const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks) VALUES(?,?,?,?,?,?,?,?)"
+const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce) VALUES(?,?,?,?,?,?,?,?,?)"
 
 const savePack = `INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt)
  VALUES(?,?,?,?,?,NULLIF(?,''),?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET
  channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt`
 
-// SaveMessagesBatch writes messages, their packs and any history pruning in
-// one transaction. It returns copies with their new IDs, or saves nothing.
+// foldASCII matches the NOCASE collation of targets, which leaves É alone.
+func foldASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
+// maxAnnounces caps the bot announces kept per buffer. They have their own
+// budget so that they never push out conversation.
+const maxAnnounces = 200
+
+// pruneChunk bounds how many rows are read and archived at once.
+const pruneChunk = 500
+
+// Pruned describes rows of one kind that are about to be deleted from a buffer,
+// which are all those with an ID up to LastID.
+type Pruned struct {
+	NetworkID, Target string
+	Announce          bool
+	LastID            int64
+	// Messages holds the rows, oldest first. It is empty for announces.
+	Messages []models.Message
+}
+
+// SaveMessagesBatch writes messages and their packs in one transaction, then
+// prunes their buffers when due. It returns copies with their new IDs, or saves
+// nothing.
 func (d *DB) SaveMessagesBatch(batch []models.Message) ([]models.Message, error) {
 	batch = slices.Clone(batch)
 	if len(batch) == 0 {
 		return batch, nil
 	}
+	d.pruning.Lock()
+	defer d.pruning.Unlock()
+	due, err := d.insertMessages(batch)
+	if err != nil {
+		return batch, err
+	}
+	for _, b := range due {
+		// The batch is saved, so its caller must not see an error and retry.
+		if err := d.prune(b.NetworkID, b.Target); err != nil {
+			slog.Error("Cannot prune messages", "target", b.Target, "error", err)
+		}
+	}
+	return batch, nil
+}
+
+// insertMessages sets the new IDs in batch and returns the buffers to prune.
+func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	type buffer struct{ network, target string }
-	added := map[buffer]int{}
-	pruned := map[string]int{}
+	added := map[Buffer]int{}
 	err := d.transaction(func(tx *sql.Tx) error {
 		insert, err := tx.Prepare(saveMessage)
 		if err != nil {
@@ -72,14 +116,14 @@ func (d *DB) SaveMessagesBatch(batch []models.Message) ([]models.Message, error)
 			if err != nil {
 				return err
 			}
-			res, err := insert.Exec(m.NetworkID, m.Target, m.Type, m.FromNick, m.Text, m.Timestamp, m.IsMention, string(packs))
+			res, err := insert.Exec(m.NetworkID, m.Target, m.Type, m.FromNick, m.Text, m.Timestamp, m.IsMention, string(packs), m.IsAnnounce)
 			if err != nil {
 				return err
 			}
 			if m.ID, err = res.LastInsertId(); err != nil {
 				return err
 			}
-			added[buffer{m.NetworkID, strings.ToLower(m.Target)}]++
+			added[Buffer{m.NetworkID, foldASCII(m.Target)}]++
 			for _, p := range m.DetectedPacks {
 				if p.Filename == "" {
 					continue
@@ -95,25 +139,62 @@ func (d *DB) SaveMessagesBatch(batch []models.Message) ([]models.Message, error)
 				}
 			}
 		}
-		for b, count := range added {
-			key := b.network + "\n" + b.target
-			previous, seen := d.sincePrune[key]
-			count += previous
-			if d.history < 100 || !seen || count >= 100 {
-				_, err := tx.Exec(`DELETE FROM messages WHERE networkId=? AND target=? AND id <=
- (SELECT id FROM messages WHERE networkId=? AND target=? ORDER BY id DESC LIMIT 1 OFFSET ?)`, b.network, b.target, b.network, b.target, d.history)
-				if err != nil {
-					return err
-				}
-			}
-			pruned[key] = count % 100
-		}
 		return nil
 	})
-	if err == nil {
-		maps.Copy(d.sincePrune, pruned)
+	if err != nil {
+		return nil, err
 	}
-	return batch, err
+	var due []Buffer
+	for b, count := range added {
+		key := b.NetworkID + "\n" + b.Target
+		previous, seen := d.sincePrune[key]
+		count += previous
+		if d.history < 100 || !seen || count >= 100 {
+			due = append(due, b)
+		}
+		d.sincePrune[key] = count % 100
+	}
+	return due, nil
+}
+
+// prune deletes the oldest rows beyond the separate limits for conversation
+// and announces.
+func (d *DB) prune(id, target string) error {
+	excess := func(announce bool, keep int) (last int64, err error) {
+		err = d.sql.QueryRow("SELECT id FROM messages WHERE networkId=? AND target=? AND isAnnounce=? ORDER BY id DESC LIMIT 1 OFFSET ?", id, target, announce, keep).Scan(&last)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+		return last, err
+	}
+	remove := func(p Pruned) error {
+		if d.OnPrune != nil {
+			if err := d.OnPrune(p); err != nil {
+				return err
+			}
+		}
+		_, err := d.sql.Exec("DELETE FROM messages WHERE networkId=? AND target=? AND isAnnounce=? AND id<=?", id, target, p.Announce, p.LastID)
+		return err
+	}
+	last, err := excess(true, min(d.history, maxAnnounces))
+	if err == nil && last > 0 {
+		err = remove(Pruned{NetworkID: id, Target: target, Announce: true, LastID: last})
+	}
+	if err != nil {
+		return err
+	}
+	if last, err = excess(false, d.history); err != nil || last == 0 {
+		return err
+	}
+	for {
+		rows, err := d.messages(id, target, "isAnnounce=0 AND id<=? ORDER BY id LIMIT ?", last, pruneChunk)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		if err = remove(Pruned{NetworkID: id, Target: target, LastID: rows[len(rows)-1].ID, Messages: rows}); err != nil {
+			return err
+		}
+	}
 }
 
 func (d *DB) ClearMessages(id, target string) error {
@@ -138,6 +219,32 @@ func (d *DB) History(id, target string, before int64, limit int) ([]models.Messa
 	messages, err := d.messages(id, target, "id<? ORDER BY id DESC LIMIT ?", before, limit)
 	slices.Reverse(messages)
 	return messages, err
+}
+
+// FilteredHistory counts only visible rows toward the page size.
+func (d *DB) FilteredHistory(id, target string, before int64, limit int, visible func(models.Message) bool) ([]models.Message, error) {
+	batchSize := max(200, 2*limit)
+	page := make([]models.Message, 0, limit)
+	for len(page) < limit {
+		rows, err := d.messages(id, target, "id<? ORDER BY id DESC LIMIT ?", before, batchSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range rows {
+			if visible(m) {
+				page = append(page, m)
+				if len(page) == limit {
+					break
+				}
+			}
+		}
+		if len(rows) < batchSize {
+			break
+		}
+		before = rows[len(rows)-1].ID
+	}
+	slices.Reverse(page)
+	return page, nil
 }
 
 // MessagesBefore returns a buffer's messages older than cutoffMs in
@@ -170,7 +277,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 	return list(d.sql, func(r scanner) (models.Message, error) {
 		var m models.Message
 		var packs string
-		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs)
+		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs, &m.IsAnnounce)
 		if err == nil {
 			err = json.Unmarshal([]byte(packs), &m.DetectedPacks)
 		}
@@ -182,7 +289,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 			}
 		}
 		return m, err
-	}, `SELECT id,networkId,target,type,fromNick,text,CAST(timestamp AS INTEGER),CAST(isMention AS INTEGER),detectedPacks FROM messages
+	}, `SELECT id,networkId,target,type,fromNick,text,CAST(timestamp AS INTEGER),CAST(isMention AS INTEGER),detectedPacks,isAnnounce FROM messages
  WHERE networkId=? AND target=? AND `+filter, append([]any{id, target}, args...)...)
 }
 

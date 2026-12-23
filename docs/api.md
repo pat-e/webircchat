@@ -26,7 +26,10 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/disconnect` | Disconnect from a network. |
 | `GET /networks/:id/channels` | List joined channels. |
 | `GET /networks/:id/buffers` | List all runtime buffers (including `*status` and PMs). |
-| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). |
+| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). Set `hideAnnounces=1` for channel XDCC announcements or `hideEvents=1` for join, part, quit and nick events. Both accept `true` and apply before the limit. The `GET /history` alias also takes `networkId`. |
+| `GET /networks/:id/archive/info` | List the archives of messages pruned from a buffer (`target`) without reading them. Returns `{ hasTxt, txtBytes, deepArchives: [{ index, name, bytes }] }`. Index 1 is the newest. |
+| `GET /networks/:id/archive/messages` | Read an archive backwards (`target`, `tier` `txt` or `gz`, `index` 1–10 for `gz`, `offset` in lines from the end, `limit` 1–500, default 100). Returns `{ messages, hasMore, nextOffset, totalLines, label, generation }`, oldest first. Message IDs are negative and sort before saved messages. When `generation` changes, a rotation renamed the files, so start over. |
+| `POST /networks/:id/archive/unload` | Send `{ target }` to release this buffer’s text and compressed archives from memory. Returns `{ ok: true }`. Saved messages and archive files stay intact. |
 | `POST /networks/:id/send` | Send chat text or a slash command (`{ target, text }`). |
 | `POST /networks/:id/nickserv` | Run NickServ `register`, `verify`, or `identify` (supports using saved default password, updating Perform commands, and saving defaults). |
 | `POST /networks/:id/read` | Mark a buffer as read (`{ target }`). |
@@ -51,11 +54,11 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
 | `GET /settings` | Read current settings. |
-| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatRetentionDays` 0–3650). |
+| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
-| `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, streamer mode, sort order) and broadcast to connected clients. |
+| `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, auto-scroll, streamer mode, sort order) and broadcast to connected clients. |
 | `POST /reset` | Factory Reset clears networks, history, alerts, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
 
 The `autoAcceptPolicy` setting controls which offers need approval.

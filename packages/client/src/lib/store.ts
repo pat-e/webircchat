@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_UI_PREFS,
+  isXdccAnnounce,
   type Alert,
+  type ArchiveInfo,
   type BufferState,
   type ChannelListItem,
   type ChannelRequestRule,
@@ -19,6 +21,7 @@ import {
   type UiPrefs,
 } from "@webircchat/shared";
 import { api, ApiError, getToken, setToken, setUnauthorizedHandler, wsUrl } from "./api";
+import { isChannel, stripFormat } from "./format";
 
 export const STATUS = "*status";
 export type View = "chat" | "downloads" | "search" | "settings" | "alerts";
@@ -35,6 +38,7 @@ export interface Prefs {
   monospace: boolean;
   showEvents: boolean;
   hideAnnounces: boolean;
+  autoScroll: boolean;
   streamerMode: boolean;
   onboardingDismissed: boolean;
   userListOpen: boolean;
@@ -45,6 +49,38 @@ interface HistoryState {
   loaded: boolean;
   loading: boolean;
   more: boolean;
+}
+export interface ArchiveBookmark {
+  tier: "live" | "txt" | "gz";
+  index: number;
+  /** Lines after the bookmarked message, including hidden lines. */
+  offset: number;
+  messageId: number;
+  label: string;
+  timestamp: number;
+  preview: string;
+}
+/** An archive file that the user chose to load. */
+export interface OpenArchive {
+  /** 0 is the text archive, the others are compressed. */
+  index: number;
+  /** Lines read so far, from the end of the file. */
+  offset: number;
+  hasMore: boolean;
+  label: string;
+  /** Stable IDs are consecutive, so endId - messageId gives the raw line offset. */
+  endId: number;
+  /** A direct bookmark jump can leave newer pages in this file. */
+  newerOffset: number;
+}
+export interface ArchiveState {
+  info: ArchiveInfo;
+  /** From new to old. Only the last one can have more. */
+  opened: OpenArchive[];
+  loading: boolean;
+  /** The last page failed, so loading waits for a click. */
+  failed: boolean;
+  generation?: number;
 }
 export interface ChannelRequestHelperState {
   rule: ChannelRequestRule;
@@ -76,11 +112,18 @@ export interface AppState {
   nickServModal: { networkId: string; channel?: string; reason?: string } | null;
   messages: Record<string, Message[]>;
   history: Record<string, HistoryState>;
+  /** Archives discovered after saved history or opened directly from a bookmark. */
+  archive: Record<string, ArchiveState>;
+  archiveBookmarks: Record<string, ArchiveBookmark>;
   view: View;
   active: ActiveBuffer | null;
   hidden: Record<string, true>;
   muted: Record<string, MuteEntry>;
   keepUnread: Record<string, true>;
+  /** Latest message ID per buffer when it was last left. */
+  lastReadIds: Record<string, number>;
+  /** Where the previous visit to the visible buffer ended. Stays fixed during a visit. */
+  visitReadMarker: { key: string; afterId: number } | null;
   toasts: Toast[];
   sidebarOpen: boolean;
   prefs: Prefs;
@@ -122,10 +165,15 @@ export function formatMuteRemaining(entry: MuteEntry | undefined, now = Date.now
   return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
 }
 const MAX_MESSAGES = 1500;
+/** Limit for the open buffer after the user loaded more than MAX_MESSAGES. */
+const MAX_VIEWED = 10_000;
 const PREFS_KEY = "webircchat.prefs";
 const HIDDEN_KEY = "webircchat.hidden";
 const MUTED_KEY = "webircchat.muted";
 const KEEP_UNREAD_KEY = "webircchat.keepUnread";
+const LAST_READ_KEY = "webircchat:lastReadIds";
+const MAX_LAST_READ = 500;
+const BOOKMARKS_KEY = "webircchat:archiveBookmarks";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -193,17 +241,22 @@ let state: AppState = {
   nickServModal: null,
   messages: {},
   history: {},
+  archive: {},
+  archiveBookmarks: load<Record<string, ArchiveBookmark>>(BOOKMARKS_KEY, {}),
   view: "chat",
   active: null,
   hidden: load<Record<string, true>>(HIDDEN_KEY, {}),
   muted: loadMuted(),
   keepUnread: load<Record<string, true>>(KEEP_UNREAD_KEY, {}),
+  lastReadIds: load<Record<string, number>>(LAST_READ_KEY, {}),
+  visitReadMarker: null,
   toasts: [],
   sidebarOpen: false,
   prefs: load<Prefs>(PREFS_KEY, {
     monospace: DEFAULT_UI_PREFS.monospace,
     showEvents: DEFAULT_UI_PREFS.showEvents,
     hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+    autoScroll: DEFAULT_UI_PREFS.autoScroll,
     streamerMode: DEFAULT_UI_PREFS.streamerMode,
     onboardingDismissed: false,
     userListOpen: DEFAULT_UI_PREFS.userListOpen,
@@ -217,10 +270,47 @@ let state: AppState = {
   channelRequestHelper: null,
 };
 const listeners = new Set<() => void>();
+
+const visibleKey = (s: AppState) => (s.view === "chat" && s.active ? bufKey(s.active.networkId, s.active.target) : null);
+/** Remember how far a buffer was read. Without loaded messages, the old position stays. */
+function recordLastRead(key: string) {
+  const id = state.messages[key]?.at(-1)?.id;
+  if (id === undefined || id < 0 || state.lastReadIds[key] === id) return;
+  // The key moves to the end, so the cap drops the buffers left longest ago.
+  const { [key]: _, ...rest } = state.lastReadIds;
+  const lastReadIds = Object.fromEntries([...Object.entries(rest), [key, id] as const].slice(-MAX_LAST_READ));
+  save(LAST_READ_KEY, lastReadIds);
+  state = { ...state, lastReadIds };
+}
+/** Runs inside setState, so every way of switching buffers or views is covered. */
+function changeVisit(from: string | null, to: string | null) {
+  if (from === to) return;
+  if (from) recordLastRead(from);
+  const afterId = to ? state.lastReadIds[to] : undefined;
+  state = { ...state, visitReadMarker: to && afterId !== undefined ? { key: to, afterId } : null };
+}
+if (typeof window !== "undefined") {
+  const onLeavePage = () => {
+    const key = visibleKey(state);
+    if (key) recordLastRead(key);
+  };
+  window.addEventListener("beforeunload", onLeavePage);
+  // Mobile browsers often skip beforeunload.
+  window.addEventListener("pagehide", onLeavePage);
+}
+
 export const getState = () => state;
 export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
-  const next = typeof patch === "function" ? patch(state) : patch;
-  state = { ...state, ...next };
+  const prev = state;
+  state = { ...prev, ...(typeof patch === "function" ? patch(prev) : patch) };
+  // Local edits, synced preferences and snapshots all change the same page boundaries.
+  if (state.prefs.hideAnnounces !== prev.prefs.hideAnnounces || state.prefs.showEvents !== prev.prefs.showEvents) {
+    cacheEpoch++;
+    state.history = {};
+    state.archive = {};
+    state.messages = withoutArchived(state.messages);
+  }
+  if (state.active !== prev.active || state.view !== prev.view) changeVisit(visibleKey(prev), visibleKey(state));
   listeners.forEach((l) => l());
 }
 const subscribe = (l: () => void) => {
@@ -300,6 +390,7 @@ function applyUiPrefs(u: UiPrefs) {
     monospace: u.monospace,
     showEvents: u.showEvents,
     hideAnnounces: u.hideAnnounces,
+    autoScroll: u.autoScroll ?? true,
     streamerMode: !!u.streamerMode,
     onboardingDismissed: !!u.onboardingDismissed,
     userListOpen: u.userListOpen,
@@ -481,12 +572,23 @@ function upsertBuffer(ns: NetworkState | undefined, networkId: string, b: Buffer
   return { ...base, buffers };
 }
 
-function mergeMessages(a: Message[], b: Message[]): Message[] {
+const EVENT_TYPES = new Set(["join", "part", "quit", "nick"]);
+export function messageVisible(m: Message, hideAnnounces: boolean, hideEvents: boolean) {
+  return !(hideEvents && EVENT_TYPES.has(m.type)) && !(hideAnnounces && isXdccAnnounce(m));
+}
+
+/** Archived messages have negative IDs. */
+const saved = (list: Message[]) => (list.length && list[0].id < 0 ? list.filter((m) => m.id > 0) : list);
+const withoutArchived = (messages: Record<string, Message[]>) =>
+  Object.fromEntries(Object.entries(messages).map(([k, list]) => [k, saved(list)]));
+
+/** Pages that the user asked for pass Infinity, because a cut would leave a gap to the archive. */
+function mergeMessages(a: Message[], b: Message[], max = MAX_MESSAGES): Message[] {
   const seen = new Map<number, Message>();
   for (const m of a) seen.set(m.id, m);
   for (const m of b) seen.set(m.id, m);
   const out = [...seen.values()].sort((x, y) => x.id - y.id);
-  return out.length > MAX_MESSAGES ? out.slice(out.length - MAX_MESSAGES) : out;
+  return out.length > max ? out.slice(out.length - max) : out;
 }
 
 let initialised = false;
@@ -586,8 +688,26 @@ export function handleEvent(ev: ServerEvent) {
       setState((s) => {
         const list = s.messages[key] || [];
         if (list.length && list[list.length - 1].id >= m.id) return {};
-        const next = list.length >= MAX_MESSAGES ? [...list.slice(list.length - MAX_MESSAGES + 1), m] : [...list, m];
-        const patch: Partial<AppState> = { messages: { ...s.messages, [key]: next } };
+        let next = [...list, m];
+        const patch: Partial<AppState> = {};
+        if (next.length > MAX_MESSAGES) {
+          // A burst of hidden live traffic must not evict the entire visible page.
+          const hideAnnounces = isChannel(m.target) && s.prefs.hideAnnounces;
+          if (hideAnnounces || !s.prefs.showEvents) {
+            next = next.filter((row) => messageVisible(row, hideAnnounces, !s.prefs.showEvents));
+          }
+          // Never cut below the page that the user scrolled up to.
+          const expanded = key === visibleKey(s) && (list.length > MAX_MESSAGES || list[0].id < 0);
+          if (next.length > (expanded ? MAX_VIEWED : MAX_MESSAGES)) {
+            const { [key]: _, ...archive } = s.archive;
+            patch.archive = archive;
+            next = saved(next);
+            // The server still has the rows that are cut here.
+            if (next.length > MAX_MESSAGES && s.history[key]) patch.history = { ...s.history, [key]: { ...s.history[key], more: true } };
+            next = next.slice(-MAX_MESSAGES);
+          }
+        }
+        patch.messages = { ...s.messages, [key]: next };
         if (s.hidden[key]) {
           const hidden = { ...s.hidden };
           delete hidden[key];
@@ -603,10 +723,18 @@ export function handleEvent(ev: ServerEvent) {
     case "cleared": {
       const key = bufKey(ev.data.networkId, ev.data.target);
       clears.set(key, (clears.get(key) ?? 0) + 1);
-      setState((s) => ({
-        messages: { ...s.messages, [key]: [] },
-        history: { ...s.history, [key]: { loaded: true, loading: false, more: false } },
-      }));
+      setState((s) => {
+        const { [key]: _, ...lastReadIds } = s.lastReadIds;
+        const { [key]: __, ...archive } = s.archive;
+        save(LAST_READ_KEY, lastReadIds);
+        return {
+          messages: { ...s.messages, [key]: [] },
+          history: { ...s.history, [key]: { loaded: true, loading: false, more: false } },
+          archive,
+          lastReadIds,
+          visitReadMarker: s.visitReadMarker?.key === key ? null : s.visitReadMarker,
+        };
+      });
       break;
     }
     case "alerts_sync":
@@ -715,6 +843,8 @@ function applyState(d: State) {
       ...uiPatch,
       // re-sync history on (re)connect so nothing is missed while offline
       history: initialised ? Object.fromEntries(Object.entries(s.history).map(([k, h]) => [k, { ...h, loaded: false }])) : s.history,
+      archive: {},
+      messages: withoutArchived(s.messages),
       ...(flush ? { messages: {}, history: {}, channelListCache: {} } : {}),
     };
   });
@@ -730,18 +860,26 @@ export async function loadHistory(networkId: string, target: string, older = fal
   if (h?.loading || (!older && h?.loaded)) return;
   setState((s) => ({ history: { ...s.history, [key]: { loaded: h?.loaded ?? false, more: h?.more ?? true, loading: true } } }));
   const existing = state.messages[key] || [];
-  const before = older && existing.length ? existing[0].id : undefined;
+  const before = older ? saved(existing)[0]?.id : undefined;
   const limit = 100;
   const cleared = clears.get(key);
   const epoch = cacheEpoch;
   const outdated = () => epoch !== cacheEpoch || clears.get(key) !== cleared;
   try {
-    const rows = await api.messages(networkId, target, before, limit);
+    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
+    const hideEvents = !state.prefs.showEvents;
+    const rows = await api.messages(networkId, target, before, limit, { hideAnnounces, hideEvents });
     // The buffer was cleared while loading: live events already show what is left.
     // After a cache flush, a new request replaces this one.
     if (outdated()) return;
+    // Start a fresh cursor after a filter change, preserving newer live messages.
+    // Hidden live rows must not crowd visible history out of the bounded cache.
+    const newest = !older && !h ? rows.at(-1)?.id : undefined;
+    const retained = (state.messages[key] || []).filter(
+      (m) => (newest === undefined || m.id > newest) && messageVisible(m, hideAnnounces, hideEvents),
+    );
     setState((s) => ({
-      messages: { ...s.messages, [key]: mergeMessages(s.messages[key] || [], rows) },
+      messages: { ...s.messages, [key]: mergeMessages(retained, rows, older ? Infinity : MAX_MESSAGES) },
       history: {
         ...s.history,
         [key]: { loaded: true, loading: false, more: older || !s.history[key]?.loaded ? rows.length >= limit : (s.history[key]?.more ?? false) },
@@ -751,6 +889,215 @@ export async function loadHistory(networkId: string, target: string, older = fal
     if (outdated()) return;
     setState((s) => ({ history: { ...s.history, [key]: { loaded: !!h?.loaded, more: h?.more ?? true, loading: false } } }));
     // With the connection lost, the offline banner reports the problem.
+    if (state.offline || state.ws === "closed") return;
+    if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
+  }
+}
+
+export function setArchiveBookmark(networkId: string, target: string, bookmark: ArchiveBookmark) {
+  const key = bufKey(networkId, target);
+  const previous = state.archiveBookmarks[key];
+  const archiveBookmarks = { ...state.archiveBookmarks, [key]: bookmark };
+  save(BOOKMARKS_KEY, archiveBookmarks);
+  setState({ archiveBookmarks });
+  if (bookmark.tier === "live" && previous && previous.tier !== "live" && !state.archive[key]?.opened.length) {
+    void api.unloadArchive(networkId, target).catch(() => {});
+  }
+}
+
+export function clearArchiveBookmark(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  const { [key]: _, ...archiveBookmarks } = state.archiveBookmarks;
+  save(BOOKMARKS_KEY, archiveBookmarks);
+  setState({ archiveBookmarks });
+  if (!state.archive[key]?.opened.length) unloadArchive(networkId, target);
+}
+
+export function unloadArchive(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  // Replacing the entry also invalidates any page still in flight.
+  const { [key]: _, ...archive } = state.archive;
+  setState({ archive, messages: { ...state.messages, [key]: saved(state.messages[key] ?? []) } });
+  const tier = state.archiveBookmarks[key]?.tier;
+  if (tier !== "txt" && tier !== "gz") void api.unloadArchive(networkId, target).catch(() => {});
+}
+
+/** The next archive file that the user can choose to load. */
+export function nextArchive(a: ArchiveState | undefined): number | undefined {
+  const last = a?.opened.at(-1);
+  if (!a || last?.hasMore) return undefined;
+  if (!last && a.info.hasTxt) return 0;
+  return a.info.deepArchives?.find((d) => d.index > (last?.index ?? 0))?.index;
+}
+
+/** Look for archives, unless some are already open. */
+export async function loadArchiveInfo(networkId: string, target: string) {
+  const key = bufKey(networkId, target);
+  const before = state.archive[key];
+  if (state.offline || before?.loading || before?.opened.length) return;
+  const cleared = clears.get(key);
+  const epoch = cacheEpoch;
+  // Without an answer there is nothing to offer. The next visit asks again.
+  const info = await api.archiveInfo(networkId, target).catch((): ArchiveInfo => ({ hasTxt: false, txtBytes: 0, deepArchives: [] }));
+  if (epoch !== cacheEpoch || clears.get(key) !== cleared || state.archive[key] !== before) return;
+  setState((s) => ({ archive: { ...s.archive, [key]: { info, opened: [], loading: false, failed: false } } }));
+}
+
+/** Archived lines have whole seconds and no formatting codes. */
+const lineKey = (m: Message) => `${Math.floor(m.timestamp / 1000)} ${m.fromNick} ${stripFormat(m.text)}`;
+
+/** Jump directly to a page with context on both sides, even before SQLite history is exhausted. */
+export async function jumpToArchiveBookmark(networkId: string, target: string): Promise<number | undefined> {
+  const key = bufKey(networkId, target);
+  const mark = state.archiveBookmarks[key];
+  const before = state.archive[key];
+  if (!mark || mark.tier === "live" || state.offline || before?.loading) return;
+  const list = state.messages[key] ?? [];
+  const matches = (m: Message) => m.timestamp === mark.timestamp && m.text.startsWith(mark.preview);
+  const ageDifference = (m: Message) => Math.abs(m.timestamp - mark.timestamp);
+  if (list.some((m) => m.id === mark.messageId && matches(m))) return mark.messageId;
+
+  const pending: ArchiveState = {
+    info: before?.info ?? { hasTxt: false, txtBytes: 0, deepArchives: [] },
+    opened: before?.opened ?? [], loading: true, failed: false,
+  };
+  setState((s) => ({ archive: { ...s.archive, [key]: pending } }));
+  const outdated = () => state.archive[key] !== pending;
+  try {
+    let index = mark.tier === "txt" ? 0 : mark.index;
+    let offset = Math.max(0, mark.offset - 50);
+    let page = await api.archiveMessages(networkId, target, index, offset);
+    if (outdated()) return;
+    // Appends shift offsets, but preserve IDs. Clamp to the oldest page after truncation.
+    const end = page.messages.at(-1);
+    const distance = end ? end.id + offset - mark.messageId : page.totalLines - 1;
+    const adjusted = Math.max(0, Math.min(distance, page.totalLines - 1) - 50);
+    if (adjusted !== offset && page.totalLines > 0) {
+      offset = adjusted;
+      page = await api.archiveMessages(networkId, target, index, offset);
+      if (outdated()) return;
+    }
+    const info = before?.generation === page.generation ? before.info : await api.archiveInfo(networkId, target).catch(() => pending.info);
+    if (outdated()) return;
+    // Rotation changes the file index and IDs. A compressed file keeps its line offsets.
+    const nearest = (rows: Message[]) => Math.min(...rows.map(ageDifference));
+    for (const candidate of info.deepArchives) {
+      if (page.messages.some(matches)) break;
+      if (candidate.index <= index) continue;
+      const from = Math.max(0, mark.offset - 50);
+      const rotated = await api.archiveMessages(networkId, target, candidate.index, from);
+      if (outdated()) return;
+      if (rotated.messages.some(matches) || nearest(rotated.messages) < nearest(page.messages)) {
+        index = candidate.index;
+        page = rotated;
+        offset = from;
+      }
+      // A file that ends before the bookmark cannot have moved further back.
+      if (rotated.messages.length && rotated.messages.at(-1)!.timestamp < mark.timestamp) break;
+    }
+    const held = new Set(saved(list).map(lineKey));
+    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
+    const rows = page.messages.filter((m) => !held.has(lineKey(m)) && messageVisible(m, hideAnnounces, !state.prefs.showEvents));
+    if (!rows.length) throw new Error("No visible messages near this archive bookmark.");
+    const exact = rows.find((m) => m.id === mark.messageId && matches(m)) ?? rows.find(matches);
+    const closest = exact ?? rows.reduce((a, b) => ageDifference(a) <= ageDifference(b) ? a : b);
+    const file: OpenArchive = {
+      index,
+      offset: page.nextOffset,
+      hasMore: page.hasMore,
+      endId: page.messages.at(-1)!.id + offset,
+      label: page.label,
+      newerOffset: offset,
+    };
+    setState((s) => ({
+      archive: { ...s.archive, [key]: { info, generation: page.generation, opened: [file], loading: false, failed: false } },
+      messages: { ...s.messages, [key]: mergeMessages(rows, saved(s.messages[key] ?? []), Infinity) },
+    }));
+    if (!exact) toast("info", "Archive changed. Showing the nearest visible message.");
+    return closest.id;
+  } catch (e) {
+    if (outdated()) return;
+    const { [key]: _, ...others } = state.archive;
+    setState({ archive: before ? { ...others, [key]: before } : others });
+    if (!state.offline && !(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
+  }
+}
+
+/** Only an explicit unlock can open another file. A bookmark can also page towards live messages. */
+export async function loadArchive(networkId: string, target: string, direction: "older" | "newer" | "unlock" = "older") {
+  const key = bufKey(networkId, target);
+  const a = state.archive[key];
+  if (!a || a.loading || state.offline) return;
+  const newer = direction === "newer";
+  let file = newer ? a.opened[0] : a.opened.at(-1);
+  let opened = newer ? a.opened.slice(1) : a.opened.slice(0, -1);
+  if (newer) {
+    if (!file?.newerOffset) return;
+  } else if (!file?.hasMore) {
+    const index = direction === "unlock" ? nextArchive(a) : undefined;
+    if (index === undefined) return;
+    file = { index, offset: 0, hasMore: true, endId: -Infinity, label: "", newerOffset: 0 };
+    opened = a.opened;
+  }
+  const pending: ArchiveState = { ...a, loading: true, failed: false };
+  setState((s) => ({ archive: { ...s.archive, [key]: pending } }));
+  // Every reset replaces or removes this entry.
+  const outdated = () => state.archive[key] !== pending;
+  const update = (archive: ArchiveState | undefined, messages: (list: Message[]) => Message[]) =>
+    setState((s) => {
+      const { [key]: _, ...others } = s.archive;
+      return { archive: archive ? { ...others, [key]: archive } : others, messages: { ...s.messages, [key]: messages(s.messages[key] || []) } };
+    });
+  try {
+    const list = state.messages[key] || [];
+    // Messages can have moved to the archive after they were loaded here.
+    const held = new Set(saved(list).map(lineKey));
+    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
+    let { offset, hasMore, endId, label, newerOffset } = file;
+    let { generation, info } = a;
+    let oldest = list[0]?.id < 0 ? list[0].id : 0;
+    let rows: Message[] = [];
+    // Continue past pages without a visible message. They would not move the viewport.
+    for (let limit = 100; (newer ? newerOffset > 0 : hasMore) && !rows.length; limit = 500) {
+      const from = newer ? Math.max(0, newerOffset - limit) : offset;
+      const page = await api.archiveMessages(networkId, target, file.index, from, newer ? newerOffset - from : limit);
+      if (outdated()) return;
+      if (generation !== undefined && page.generation !== generation) {
+        update(undefined, saved);
+        toast("info", "The archive files were rotated. Load them again.");
+        return;
+      }
+      generation = page.generation;
+      label = page.label;
+      const last = page.messages.at(-1);
+      const appended = last && Number.isFinite(endId) ? last.id + from - endId : 0;
+      if (last) endId = last.id + from;
+      // Lines appended meanwhile shift both offsets. Retry a newer page to avoid gaps.
+      if (newerOffset) newerOffset += appended;
+      if (newer) {
+        offset += appended;
+        if (appended > 0) continue;
+        newerOffset = from;
+      } else {
+        hasMore = page.hasMore && page.nextOffset > offset;
+        offset = page.nextOffset;
+      }
+      rows = page.messages.filter((m) => (newer || m.id < oldest) && !held.has(lineKey(m)) && messageVisible(m, hideAnnounces, !state.prefs.showEvents));
+      oldest = Math.min(oldest, page.messages[0]?.id ?? oldest);
+    }
+    if (!newer && !hasMore) {
+      // A rotation can have added files since the last look.
+      info = await api.archiveInfo(networkId, target).catch(() => info);
+      if (outdated()) return;
+    }
+    const updated = { ...file, offset, hasMore, endId, label, newerOffset };
+    update(
+      { info, generation, loading: false, failed: false, opened: newer ? [updated, ...opened] : [...opened, updated] },
+      (current) => mergeMessages(rows, current, Infinity),
+    );
+  } catch (e) {
+    if (outdated()) return;
+    setState((s) => ({ archive: { ...s.archive, [key]: { ...a, failed: true } } }));
     if (state.offline || state.ws === "closed") return;
     if (!(e instanceof ApiError && e.status === 401)) toast("error", errText(e));
   }
@@ -953,6 +1300,8 @@ export async function resetAll(): Promise<boolean> {
       localStorage.removeItem(MUTED_KEY);
       localStorage.removeItem(KEEP_UNREAD_KEY);
       localStorage.removeItem(HIDDEN_KEY);
+      localStorage.removeItem(LAST_READ_KEY);
+      localStorage.removeItem(BOOKMARKS_KEY);
     } catch {
       /* ignore */
     }
@@ -961,9 +1310,13 @@ export async function resetAll(): Promise<boolean> {
       active: null,
       messages: {},
       history: {},
+      archive: {},
+      archiveBookmarks: {},
       hidden: {},
       muted: {},
       keepUnread: {},
+      lastReadIds: {},
+      visitReadMarker: null,
       channelList: null,
       channelListCache: {},
       nickServModal: null,
@@ -973,6 +1326,7 @@ export async function resetAll(): Promise<boolean> {
         monospace: DEFAULT_UI_PREFS.monospace,
         showEvents: DEFAULT_UI_PREFS.showEvents,
         hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+        autoScroll: DEFAULT_UI_PREFS.autoScroll,
         streamerMode: DEFAULT_UI_PREFS.streamerMode,
         onboardingDismissed: false,
         userListOpen: DEFAULT_UI_PREFS.userListOpen,

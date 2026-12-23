@@ -34,6 +34,7 @@ interface Draft {
   debugShowPasswords: boolean;
   chatlogAutoExportOnClear: boolean;
   chatlogExcludeAnnounces: boolean;
+  chatlogArchivePruned: boolean;
   chatRetentionDays: number;
 }
 const toDraft = (s: PublicSettings): Draft => ({
@@ -59,6 +60,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   debugShowPasswords: !!s.debugShowPasswords,
   chatlogAutoExportOnClear: s.chatlogAutoExportOnClear ?? true,
   chatlogExcludeAnnounces: s.chatlogExcludeAnnounces ?? true,
+  chatlogArchivePruned: s.chatlogArchivePruned ?? true,
   chatRetentionDays: s.chatRetentionDays ?? 0,
 });
 
@@ -150,6 +152,7 @@ export function SettingsView() {
       debugShowPasswords: draft.debugShowPasswords,
       chatlogAutoExportOnClear: draft.chatlogAutoExportOnClear,
       chatlogExcludeAnnounces: draft.chatlogExcludeAnnounces,
+      chatlogArchivePruned: draft.chatlogArchivePruned,
       chatRetentionDays: draft.chatRetentionDays,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
@@ -507,6 +510,12 @@ export function SettingsView() {
                   checked={draft.chatlogExcludeAnnounces}
                   onChange={(v) => set("chatlogExcludeAnnounces", v)}
                   label="Exclude XDCC bot announces from exported chatlogs"
+                />
+                <Check
+                  checked={draft.chatlogArchivePruned}
+                  onChange={(v) => set("chatlogArchivePruned", v)}
+                  label="Archive pruned chat messages to .txt / .gz"
+                  hint="Keeps messages beyond the history limit in text files. Scroll to the top of a chat to read them. When off, they are deleted."
                 />
               </div>
               <Field label="Auto-clear messages older than" hint="Checked every hour in all channels and conversations. You stay in your channels.">

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Pin, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, Bookmark, Check, ChevronDown, ChevronUp, Filter, Hash, Link2, LogOut, Menu, MessageSquare, Pin, Plus, Terminal, User as UserIcon, Users, Volume2, VolumeX, X } from "lucide-react";
 import { parseSmartPaste } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { isChannel } from "../lib/format";
-import { bufKey, closeQuery, errText, formatMuteRemaining, isMutedEntry, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleKeepUnread, toggleMute, useStore } from "../lib/store";
+import { bufKey, clearArchiveBookmark, closeQuery, errText, formatMuteRemaining, isMutedEntry, markRead, openNickServ, sendText, setState, setSidebarOpen, setPrefs, STATUS, toast, toggleKeepUnread, toggleMute, useStore } from "../lib/store";
 import { Composer } from "./Composer";
 import { Formatted } from "./Formatted";
-import { MessageLog } from "./MessageLog";
+import { MessageLog, type MessageLogHandle } from "./MessageLog";
 import { NetworkModal } from "./NetworkModal";
 import { UserList } from "./UserList";
 import { Btn, cx, inputCls } from "./ui";
@@ -23,10 +23,13 @@ export function ChatView() {
   const muted = isMutedEntry(muteEntry);
   const muteRemaining = formatMuteRemaining(muteEntry);
   const keepUnread = useStore((s) => (active ? !!s.keepUnread[bufKey(active.networkId, active.target)] : false));
+  const bookmark = useStore((s) => active && s.archiveBookmarks[bufKey(active.networkId, active.target)]);
   const [topicOpen, setTopicOpen] = useState(false);
   const [usersDrawer, setUsersDrawer] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<MessageLogHandle>(null);
+  const [hasUnread, setHasUnread] = useState(false);
   const [adding, setAdding] = useState(false);
   const [quickLink, setQuickLink] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
@@ -178,7 +181,54 @@ export function ChatView() {
                 {topicOpen ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />}
               </button>
             )}
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center sm:gap-1">
+              {bookmark && (
+                <div className="flex items-center rounded bg-amber-400/10 text-amber-300">
+                  <button
+                    className="flex items-center gap-1 rounded p-1.5 text-xs hover:bg-amber-400/10"
+                    aria-label="Bookmark"
+                    title={`${bookmark.label} · ${new Date(bookmark.timestamp).toLocaleString()} — ${bookmark.preview}`}
+                    onClick={() => logRef.current?.jumpToBookmark()}
+                  >
+                    <Bookmark size={16} />
+                    <span className="hidden sm:inline">Bookmark</span>
+                  </button>
+                  <button
+                    className="rounded px-1 py-1.5 hover:bg-amber-400/10"
+                    aria-label="Clear bookmark"
+                    title="Clear bookmark"
+                    onClick={() => clearArchiveBookmark(active.networkId, active.target)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              {hasUnread && (
+                <button
+                  className="rounded p-1.5 text-amber-300 hover:bg-zinc-800"
+                  onClick={() => logRef.current?.jumpToUnread()}
+                  title="Jump to last unread message (since last visit)"
+                  aria-label="Jump to last unread"
+                >
+                  <ArrowUpToLine size={16} />
+                </button>
+              )}
+              <button
+                className={cx("rounded p-1.5 hover:bg-zinc-800", prefs.autoScroll ? "bg-emerald-500/15 text-emerald-300" : "text-zinc-400")}
+                onClick={() => {
+                  setPrefs({ autoScroll: !prefs.autoScroll });
+                  if (!prefs.autoScroll) logRef.current?.toBottom();
+                }}
+                title={
+                  prefs.autoScroll
+                    ? "Auto-scroll to latest: On — click to pause auto-scroll"
+                    : "Auto-scroll to latest: Off — click to auto-scroll on switch and new messages"
+                }
+                aria-label="Auto-scroll to latest"
+                aria-pressed={prefs.autoScroll}
+              >
+                <ArrowDownToLine size={16} />
+              </button>
               <button
                 className={cx(
                   "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",
@@ -332,7 +382,7 @@ export function ChatView() {
           )}
         </header>
 
-        <MessageLog networkId={active.networkId} target={active.target} ownNick={ns?.nick ?? net.nick} />
+        <MessageLog ref={logRef} onUnreadChange={setHasUnread} networkId={active.networkId} target={active.target} ownNick={ns?.nick ?? net.nick} />
         <Composer networkId={active.networkId} target={active.target} />
       </div>
 

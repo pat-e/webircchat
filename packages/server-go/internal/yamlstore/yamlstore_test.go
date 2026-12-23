@@ -2,6 +2,7 @@ package yamlstore
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,7 +97,7 @@ func TestPreferences(t *testing.T) {
 	dir := t.TempDir()
 	p := store(t, dir).UI
 	v, init := p.Get()
-	if init || !v.ShowEvents || !v.UserListOpen || v.NetworkSort != "alpha" {
+	if init || !v.ShowEvents || !v.AutoScroll || !v.UserListOpen || v.NetworkSort != "alpha" {
 		t.Fatal(v)
 	}
 	update := func(text string) error {
@@ -125,6 +126,14 @@ func TestPreferences(t *testing.T) {
 			t.Error(bad)
 		}
 	}
+	for _, want := range []bool{false, true} {
+		if err := update(fmt.Sprintf(`{"autoScroll":%t}`, want)); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := loadPreferences(dir).Get(); v.AutoScroll != want || !v.Monospace {
+			t.Fatal(want, v)
+		}
+	}
 	if err := update(`{"muted":{}}`); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +148,7 @@ func TestExistingPreferences(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, name, "userListOpen: false\nmuted:\n  old: {until: 1, preset: 15m}")
 			v, init := loadPreferences(dir).Get()
-			if !init || v.UserListOpen || len(v.Muted) != 0 {
+			if !init || v.UserListOpen || !v.AutoScroll || len(v.Muted) != 0 {
 				t.Fatal(v)
 			}
 		})

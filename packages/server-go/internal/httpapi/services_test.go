@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -593,4 +594,71 @@ func TestChatlogRoutes(t *testing.T) {
 	for _, verb := range []string{"/export", "/clear"} {
 		f.request("POST", "/api/networks/unknown"+verb, `{"target":"#a"}`, "", 400)
 	}
+}
+
+func TestArchiveRoutes(t *testing.T) {
+	t.Setenv("HISTORY_LIMIT", "2")
+	f := setup(t, "", "", "")
+	id := f.network(false)
+	path := "/api/networks/" + id + "/archive"
+	if got := f.request("GET", path+"/info?target=%23a", "", "", 200); strings.TrimSpace(got) != `{"hasTxt":false,"txtBytes":0,"deepArchives":[]}` {
+		t.Fatal(got)
+	}
+	log := func(from, to int) {
+		t.Helper()
+		for i := from; i < to; i++ {
+			must(t, f.irc.Log(id, "#a", "privmsg", "bob", fmt.Sprint("m", i)))
+		}
+		// Reading the history saves pending messages.
+		if rows := call[[]models.Message](f, "GET", "/api/networks/"+id+"/messages?target=%23a", ""); len(rows) != 2 || rows[0].ID < 1 {
+			t.Fatal(rows)
+		}
+	}
+	f.irc.ArchiveMaxBytes = 1
+	log(0, 5)
+	f.irc.ArchiveMaxBytes = 1 << 20
+	log(5, 12)
+	info := call[models.ArchiveInfo](f, "GET", path+"/info?target=%23A", "")
+	if !info.HasTxt || info.TxtBytes == 0 || len(info.DeepArchives) != 1 || info.DeepArchives[0].Index != 1 || info.DeepArchives[0].Name != "#a.1.gz" || info.DeepArchives[0].Bytes == 0 {
+		t.Fatal(info)
+	}
+	for _, c := range []struct {
+		query, label, texts string
+		more                bool
+		next, total         int
+	}{
+		{"tier=txt", "#a.txt", "m3 m4 m5 m6 m7 m8 m9", false, 7, 7},
+		{"tier=txt&limit=3", "#a.txt", "m7 m8 m9", true, 3, 7},
+		{"tier=txt&limit=3&offset=6", "#a.txt", "m3", false, 7, 7},
+		{"tier=gz&index=1&limit=2&offset=0", "#a.1.gz", "m1 m2", true, 2, 3},
+		{"tier=gz&index=1&limit=2&offset=2", "#a.1.gz", "m0", false, 3, 3},
+		{"tier=gz&index=2", "#a.2.gz", "", false, 0, 0},
+	} {
+		page := call[models.ArchivePage](f, "GET", path+"/messages?target=%23a&"+c.query, "")
+		var texts []string
+		for _, m := range page.Messages {
+			if m.ID >= 0 {
+				t.Fatal(m)
+			}
+			texts = append(texts, m.Text)
+		}
+		if strings.Join(texts, " ") != c.texts || page.Label != c.label || page.HasMore != c.more || page.NextOffset != c.next || page.TotalLines != c.total {
+			t.Fatalf("%s: %+v", c.query, page)
+		}
+	}
+	for _, query := range []string{"", "tier=zip", "tier=gz&index=0", "tier=gz&index=11", "tier=gz&index=x", "tier=txt&offset=-1", "tier=txt&limit=0", "tier=txt&limit=501"} {
+		f.request("GET", path+"/messages?target=%23a&"+query, "", "", 400)
+	}
+	for _, target := range []string{"", "a%20b"} {
+		f.request("GET", path+"/info?target="+target, "", "", 400)
+		f.request("GET", path+"/messages?tier=txt&target="+target, "", "", 400)
+	}
+	f.request("GET", "/api/networks/unknown/archive/info?target=%23a", "", "", 400)
+	if got := f.request("POST", path+"/unload", `{"target":"#a"}`, "", 200); strings.TrimSpace(got) != `{"ok":true}` {
+		t.Fatal(got)
+	}
+	for _, body := range []string{`{}`, `{"target":""}`, `{"target":"a b"}`} {
+		f.request("POST", path+"/unload", body, "", 400)
+	}
+	f.request("POST", "/api/networks/unknown/archive/unload", `{"target":"#a"}`, "", 400)
 }

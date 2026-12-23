@@ -56,6 +56,7 @@ func run() error {
 	defer alertManager.Close()
 	chat := irc.New(d, alertManager, hub.Push, nil)
 	chat.ChatlogDir = c.ChatlogDir
+	hub.OnAllDisconnected = chat.ClearArchiveCache
 	defer func() {
 		if err := chat.Close(); err != nil {
 			slog.Error("Cannot save pending messages", "error", err)

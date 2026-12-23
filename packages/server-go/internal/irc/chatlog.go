@@ -127,7 +127,11 @@ func (s *Store) expire(b db.Buffer, cutoff int64) error {
 				slog.Info("Archived old messages", "count", result.MessageCount, "file", result.Filename)
 			}
 		}
-		return s.db.DeleteMessagesBefore(b.NetworkID, b.Target, cutoff)
+		if err := s.db.DeleteMessagesBefore(b.NetworkID, b.Target, cutoff); err != nil {
+			return err
+		}
+		s.dropUnread(b.NetworkID, b.Target, cutoff)
+		return nil
 	})
 }
 

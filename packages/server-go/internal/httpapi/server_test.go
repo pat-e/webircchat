@@ -176,6 +176,43 @@ func TestPasswordOnly(t *testing.T) {
 	f.request("GET", "/api/state", "", "Bearer any:p:ass", 401)
 }
 
+func TestFilteredHistory(t *testing.T) {
+	f := setup(t, "", "", "")
+	var n models.PublicNetwork
+	must(t, json.Unmarshal([]byte(f.request("POST", "/api/networks", `{"host":"good"}`, "", 200)), &n))
+	const target = "#ELITEWAREZ"
+	for _, text := range []string{"first", "second"} {
+		must(t, f.irc.Log(n.ID, target, "privmsg", "alice", text))
+	}
+	for range 250 {
+		must(t, f.irc.Log(n.ID, target, "privmsg", "Bot", "** Bandwidth Usage **"))
+	}
+	for _, event := range []string{"join", "part", "quit", "nick"} {
+		must(t, f.irc.Log(n.ID, target, event, "bob", event))
+	}
+
+	get := func(url string) []models.Message {
+		t.Helper()
+		var rows []models.Message
+		must(t, json.Unmarshal([]byte(f.request("GET", url, "", "", 200)), &rows))
+		return rows
+	}
+	path := "/api/networks/" + n.ID + "/messages?target=%23ELITEWAREZ"
+	rows := get(path + "&limit=50&hideAnnounces=1&hideEvents=1")
+	if len(rows) != 2 || rows[0].Text != "first" || rows[1].Text != "second" {
+		t.Fatalf("filtered page: %+v", rows)
+	}
+	alias := "/api/history?networkId=" + n.ID + "&target=%23ELITEWAREZ"
+	if got := get(alias + "&hideAnnounces=true&hideEvents=true"); len(got) != 2 || got[0].ID != rows[0].ID || got[1].ID != rows[1].ID {
+		t.Fatalf("alias page: %+v", got)
+	}
+	for query, want := range map[string]int{"": 256, "&hideAnnounces=1": 6, "&hideEvents=true": 252} {
+		if got := len(get(path + "&limit=500" + query)); got != want {
+			t.Errorf("%s: got %d rows, want %d", query, got, want)
+		}
+	}
+}
+
 func TestNetworkHistoryAndSearch(t *testing.T) {
 	f := setup(t, "", "", "")
 	for _, body := range []string{`{}`, `{"host":"bad host"}`, `{"host":"good","nick":"bad\nnick"}`, `{"host":"good","port":0}`} {
@@ -285,6 +322,13 @@ func TestWebSocketAndUpdates(t *testing.T) {
 	f.request("PATCH", "/chat/api/ui-prefs", `{"bogus":true}`, auth, 400)
 	v = f.request("PATCH", "/chat/api/ui-prefs", `{"monospace":true}`, auth, 200)
 	if read("ui_prefs_update") != strings.TrimSpace(v) || v != f.request("GET", "/chat/api/ui-prefs", "", auth, 200) {
+		t.Fatal(v)
+	}
+	if !strings.Contains(v, `"autoScroll":true`) {
+		t.Fatal(v)
+	}
+	v = f.request("PATCH", "/chat/api/ui-prefs", `{"autoScroll":false}`, auth, 200)
+	if !strings.Contains(v, `"autoScroll":false`) || read("ui_prefs_update") != strings.TrimSpace(v) || v != f.request("GET", "/chat/api/ui-prefs", "", auth, 200) {
 		t.Fatal(v)
 	}
 	f.request("POST", "/chat/api/networks", `{"host":"irc.test","password":"secret"}`, auth, 200)
@@ -421,4 +465,68 @@ func TestSearchLivePresence(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(f.files.Dir, "session.yml")); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
+}
+
+func TestWebSocketDisconnectGrace(t *testing.T) {
+	f := setup(t, "", "", "")
+	api := f.server.Config.Handler.(*Server)
+	h := api.hub
+	if h.disconnectGrace != 15*time.Second {
+		t.Fatal(h.disconnectGrace)
+	}
+	h.disconnectGrace = 200 * time.Millisecond
+	cleared := make(chan struct{}, 3)
+	h.OnAllDisconnected = func() {
+		f.irc.ClearArchiveCache()
+		cleared <- struct{}{}
+	}
+	connect := func() *websocket.Conn {
+		t.Helper()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.server.URL, "http")+"/ws", nil)
+		must(t, err)
+		t.Cleanup(func() { ws.Close() })
+		must(t, ws.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, _, err = ws.ReadMessage()
+		must(t, err)
+		return ws
+	}
+	disconnect := func(ws *websocket.Conn, remaining int) {
+		t.Helper()
+		must(t, ws.Close())
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			h.mu.Lock()
+			count, armed := len(h.clients), h.disconnectTimer != nil
+			h.mu.Unlock()
+			if count == remaining {
+				if armed != (remaining == 0) {
+					t.Fatalf("%d clients, timer armed: %v", count, armed)
+				}
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("client still registered")
+	}
+	expectWarm := func() {
+		t.Helper()
+		select {
+		case <-cleared:
+			t.Fatal("unexpected archive cache flush")
+		case <-time.After(2 * h.disconnectGrace):
+		}
+	}
+	first, second := connect(), connect()
+	disconnect(first, 1)
+	disconnect(second, 0)
+	reconnected := connect()
+	expectWarm()
+	disconnect(reconnected, 0)
+	select {
+	case <-cleared:
+	case <-time.After(2 * time.Second):
+		t.Fatal("archive cache was not flushed")
+	}
+	disconnect(connect(), 0)
+	api.Close()
+	expectWarm()
 }

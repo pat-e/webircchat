@@ -1,4 +1,6 @@
 import type {
+  ArchiveInfo,
+  ArchivePage,
   ChannelRequestRule,
   ChatlogExport,
   ClearResult,
@@ -214,10 +216,22 @@ export const api = {
   deleteNetwork: (id: string) => request<{ ok: true }>("DELETE", `/networks/${enc(id)}`),
   connect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/connect`),
   disconnect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/disconnect`),
-  messages: (id: string, target: string, before?: number, limit = 100) => {
+  messages: (id: string, target: string, before?: number, limit = 100, opts?: { hideAnnounces?: boolean; hideEvents?: boolean }) => {
     const q = new URLSearchParams({ target, limit: String(limit) });
     if (before !== undefined) q.set("before", String(before));
+    if (opts?.hideAnnounces) q.set("hideAnnounces", "1");
+    if (opts?.hideEvents) q.set("hideEvents", "1");
     return request<Message[]>("GET", `/networks/${enc(id)}/messages?${q}`);
+  },
+  archiveInfo: (id: string, target: string) => request<ArchiveInfo>("GET", `/networks/${enc(id)}/archive/info?${new URLSearchParams({ target })}`),
+  unloadArchive: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/archive/unload`, { target }),
+  /** Index 0 is the text archive, the others are compressed. */
+  archiveMessages: (id: string, target: string, index: number, offset = 0, limit = 100) => {
+    const q = new URLSearchParams({ target, tier: index ? "gz" : "txt" });
+    if (index) q.set("index", String(index));
+    q.set("offset", String(offset));
+    q.set("limit", String(limit));
+    return request<ArchivePage>("GET", `/networks/${enc(id)}/archive/messages?${q}`);
   },
   send: (id: string, target: string, text: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/send`, { target, text }),
   nickServ: (id: string, input: NickServRequest) => request<{ ok: true }>("POST", `/networks/${enc(id)}/nickserv`, input),

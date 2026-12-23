@@ -32,6 +32,11 @@ type client struct {
 
 // Hub broadcasts server events to WebSocket clients.
 type Hub struct {
+	// Set before serving. Runs under mu, so it must not call back into the hub.
+	OnAllDisconnected func()
+	disconnectGrace   time.Duration
+	disconnectTimer   *time.Timer
+
 	mu      sync.Mutex
 	clients map[*client]bool
 	closed  bool
@@ -41,13 +46,35 @@ type Hub struct {
 	held    [][]byte
 }
 
-func NewHub() *Hub { return &Hub{clients: map[*client]bool{}} }
+func NewHub() *Hub {
+	return &Hub{clients: map[*client]bool{}, disconnectGrace: 15 * time.Second}
+}
+
+func (h *Hub) cancelDisconnect() {
+	if h.disconnectTimer != nil {
+		h.disconnectTimer.Stop()
+		h.disconnectTimer = nil
+	}
+}
 
 func (h *Hub) remove(c *client) {
 	if h.clients[c] {
 		delete(h.clients, c)
 		close(c.queue)
 		c.conn.Close()
+		if len(h.clients) == 0 && h.OnAllDisconnected != nil {
+			var timer *time.Timer
+			timer = time.AfterFunc(h.disconnectGrace, func() {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				// A reconnect may have cancelled this timer while it waited for mu.
+				if h.disconnectTimer == timer {
+					h.disconnectTimer = nil
+					h.OnAllDisconnected()
+				}
+			})
+			h.disconnectTimer = timer
+		}
 	}
 }
 
@@ -56,6 +83,7 @@ func (h *Hub) remove(c *client) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
+	h.cancelDisconnect()
 	leaving := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
 		delete(h.clients, c)
@@ -180,6 +208,7 @@ func (s *Server) subscribe(c *client) ([]byte, error) {
 		h.mu.Unlock()
 		return nil, errors.New("server is closing")
 	}
+	h.cancelDisconnect()
 	h.clients[c] = true
 	h.mu.Unlock()
 	state, err := s.state()

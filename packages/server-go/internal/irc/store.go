@@ -47,6 +47,9 @@ type network struct {
 	// Channels with a complete user list. Presence is unknown for the others.
 	listed    map[string]bool
 	completed map[string]time.Time
+	// Unread messages by lowercase target. The counters of a buffer always
+	// match its rows here.
+	unread map[string]*unreadRows
 }
 
 type overlay struct {
@@ -68,6 +71,16 @@ type Store struct {
 	Request func(networkID, channel, bot string, pack int) error
 	// ChatlogDir receives exported chatlogs. Set it before use.
 	ChatlogDir string
+	// Pruned messages move to a text archive in ChatlogDir. At ArchiveMaxBytes
+	// it is compressed, and ArchiveMaxRotations compressed files are kept. Set
+	// both before use.
+	ArchiveMaxBytes     int64
+	ArchiveMaxRotations int
+	// archiveMu serializes changes to archive files. Take no other lock while
+	// holding it.
+	archiveMu       sync.Mutex
+	archiveCache    archiveCache
+	archiveCacheTTL time.Duration
 
 	lifecycle       sync.Mutex // serialize start/stop without holding mu across worker shutdown
 	closed          bool
@@ -76,13 +89,17 @@ type Store struct {
 	mu              sync.Mutex
 	networks        map[string]*network
 	overlay         []overlay
+	unreadSeq       int64
 	usersFlushDelay time.Duration
 }
 
 // New accepts a nil transport, which leaves every network disconnected.
 func New(d *db.DB, a *alerts.Manager, push models.Push, transport Transport) *Store {
-	s := &Store{db: d, push: push, alerts: a, transport: transport, networks: map[string]*network{}}
+	s := &Store{db: d, push: push, alerts: a, transport: transport, networks: map[string]*network{},
+		archiveCacheTTL: defaultArchiveCacheTTL,
+		ArchiveMaxBytes: defaultArchiveBytes, ArchiveMaxRotations: defaultArchiveRotations}
 	s.usersFlushDelay = 2 * time.Second
+	d.OnPrune = s.pruned
 	s.batch = d.NewMessageBatcher(s.committed)
 	return s
 }
@@ -102,7 +119,7 @@ func (s *Store) network(id string) (*network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &network{usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, NetworkState: models.NetworkState{
+	n := &network{usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
 		NetworkID: id, Nick: saved.Nick, Status: Disconnected, Buffers: []models.BufferState{newBuffer(models.Status)},
 	}}
 	s.networks[id] = n
@@ -333,6 +350,7 @@ func (s *Store) MarkRead(id, target string) error {
 	}
 	b := n.buffer(target)
 	b.Unread, b.AnnounceUnread, b.Mentions = 0, 0, 0
+	delete(n.unread, strings.ToLower(b.Target))
 	s.publish(id, *b)
 	return nil
 }
@@ -377,18 +395,15 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 		m.DetectedPacks = parser.ParsePackAnnouncements(m.Text, from)
 		announce = parser.IsXdccAnnounce(m)
 	}
+	m.IsAnnounce = announce
 	m.IsMention = incoming && !announce && kind != "notice" &&
 		(target != models.Status && !channel || strings.Contains(strings.ToLower(m.Text), strings.ToLower(n.Nick)))
 	b := n.buffer(target)
 	m.Target = b.Target
 	if incoming && (target != models.Status || kind != "notice") {
-		b.Unread++
-	}
-	if announce {
-		b.AnnounceUnread++
-	}
-	if m.IsMention {
-		b.Mentions++
+		s.unreadSeq++
+		m.UnreadSeq = s.unreadSeq
+		n.addUnread(b, m)
 	}
 	s.mu.Unlock()
 	return s.batch.Add(m)
@@ -411,6 +426,9 @@ func (s *Store) committed(batch []models.Message) {
 		n := s.networks[m.NetworkID]
 		if m.Silent || n != nil && len(n.completed) > 0 && n.find(m.Target) == nil {
 			continue
+		}
+		if n != nil && m.UnreadSeq != 0 {
+			n.savedUnread(m)
 		}
 		if debug && m.RawText != "" {
 			s.overlay = append(s.overlay, overlay{m.ID, m.NetworkID, m.Target, m.RawText, m.Text})
@@ -435,10 +453,27 @@ func (s *Store) committed(batch []models.Message) {
 
 // History includes messages that are still waiting for a batch.
 func (s *Store) History(id, target string, before int64, limit int) ([]models.Message, error) {
+	return s.FilteredHistory(id, target, before, limit, models.HistoryFilter{})
+}
+
+func (s *Store) FilteredHistory(id, target string, before int64, limit int, filter models.HistoryFilter) ([]models.Message, error) {
 	if err := s.batch.Flush(); err != nil {
 		slog.Error("Cannot save messages", "error", err)
 	}
-	messages, err := s.db.History(id, target, before, limit)
+	var messages []models.Message
+	var err error
+	hideAnnounces := filter.HideAnnounces && isChannel(target)
+	if !hideAnnounces && !filter.HideEvents {
+		messages, err = s.db.History(id, target, before, limit)
+	} else {
+		messages, err = s.db.FilteredHistory(id, target, before, limit, func(m models.Message) bool {
+			switch m.Type {
+			case "join", "part", "quit", "nick":
+				return !filter.HideEvents
+			}
+			return !hideAnnounces || !parser.IsXdccAnnounce(m)
+		})
+	}
 	if err != nil || !s.db.Settings().DebugShowPasswords {
 		return messages, err
 	}
@@ -520,6 +555,7 @@ func (s *Store) Forget(id string) {
 
 // stop joins all connection workers before flushing the last messages.
 func (s *Store) stop() error {
+	defer s.archiveCache.clear(s.closed)
 	s.mu.Lock()
 	ids := []string{}
 	for id := range s.networks {
@@ -600,6 +636,7 @@ func (s *Store) OnTransferCompleted(id, bot string) {
 		}
 	}
 	n.completed[key] = now.Add(15 * time.Second)
+	delete(n.unread, key)
 	old := len(n.Buffers)
 	n.Buffers = slices.DeleteFunc(n.Buffers, func(b models.BufferState) bool { return strings.EqualFold(b.Target, bot) })
 	if len(n.Buffers) != old {

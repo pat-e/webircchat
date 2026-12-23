@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 	"webircchat/internal/config"
 	"webircchat/internal/models"
+	"webircchat/internal/parser"
 )
 
 //go:embed schema.sql
@@ -31,6 +32,13 @@ type DB struct {
 	settings, defaults models.Settings
 	history            int
 	sincePrune         map[string]int
+	// pruning serializes reading, archiving and deleting expired rows. Always
+	// take it before mu.
+	pruning sync.Mutex
+	// OnPrune runs before rows beyond the history limit are deleted. An error
+	// keeps them until the buffer is pruned again. It runs without a transaction
+	// but must not save or prune messages. Set it before use.
+	OnPrune func(Pruned) error
 }
 
 func Open(c config.Config) (*DB, error) {
@@ -58,8 +66,9 @@ func (d *DB) initialize() error {
 		return err
 	}
 	return d.transaction(func(tx *sql.Tx) error {
-		for _, m := range []struct{ table, column string }{
-			{"xdcc_transfers", "autoResume"}, {"networks", "saslEnabled"}, {"networks", "saslUseNickServ"},
+		for _, m := range []struct{ table, column, kind string }{
+			{"xdcc_transfers", "autoResume", "INTEGER"}, {"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
+			{"messages", "isAnnounce", "INTEGER NOT NULL"},
 		} {
 			var exists bool
 			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", m.table, m.column).Scan(&exists); err != nil {
@@ -68,7 +77,7 @@ func (d *DB) initialize() error {
 			if exists {
 				continue
 			}
-			if _, err := tx.Exec("ALTER TABLE " + m.table + " ADD COLUMN " + m.column + " INTEGER DEFAULT 0"); err != nil {
+			if _, err := tx.Exec("ALTER TABLE " + m.table + " ADD COLUMN " + m.column + " " + m.kind + " DEFAULT 0"); err != nil {
 				return err
 			}
 			if m.column == "saslEnabled" {
@@ -76,6 +85,15 @@ func (d *DB) initialize() error {
 					return err
 				}
 			}
+			if m.column == "isAnnounce" {
+				if err := markAnnounces(tx); err != nil {
+					return err
+				}
+			}
+		}
+		// Upgraded databases have the column only now, so this is not in the schema.
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS messages_prune ON messages(networkId,target,isAnnounce,id)"); err != nil {
+			return err
 		}
 		// Create and fill the search index once. It is absent from v1 databases.
 		var indexed bool
@@ -121,6 +139,36 @@ func (d *DB) initialize() error {
 		}
 		return saveFields(tx, changed)
 	})
+}
+
+// markAnnounces classifies the rows of a database from before isAnnounce, so
+// that old bot announces do not count, and get archived, as chat.
+func markAnnounces(tx *sql.Tx) error {
+	rows, err := tx.Query("SELECT id,type,COALESCE(text,''),COALESCE(detectedPacks,'[]') FROM messages WHERE type IN ('privmsg','notice') AND substr(target,1,1) IN ('#','&')")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var m models.Message
+		var packs string
+		if err = rows.Scan(&m.ID, &m.Type, &m.Text, &packs); err != nil {
+			return err
+		}
+		if json.Unmarshal([]byte(packs), &m.DetectedPacks); parser.IsXdccAnnounce(m) {
+			ids = append(ids, m.ID)
+		}
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err = tx.Exec("UPDATE messages SET isAnnounce=1 WHERE id=?", id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *DB) transaction(fn func(*sql.Tx) error) error {

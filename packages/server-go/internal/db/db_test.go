@@ -3,7 +3,10 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +68,7 @@ func TestLegacyMigrationAndNodeNumericTypes(t *testing.T) {
 	c := conf(t)
 	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
 	check(t, err)
-	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "").Replace(schema)
+	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "", ",isAnnounce INTEGER NOT NULL DEFAULT 0", "").Replace(schema)
 	_, err = old.Exec(legacy + `
  INSERT INTO networks VALUES('n','name','host',6697,1.0,0.0,'nick','','user','real','pw','account','secret','[]','[]',1.0,1700000000000.0);
  INSERT INTO messages VALUES(1,'n','#a','notice','nick','test',1700000000001.0,1.0,'[]');
@@ -318,5 +321,127 @@ func TestMessagesBefore(t *testing.T) {
 	check(t, d.DeleteMessagesBefore(n.ID, "#A", 30))
 	if got := texts("#a", 100) + "|" + texts("NickServ", 100); got != "new|IDENTIFY ********" {
 		t.Fatal(got)
+	}
+}
+
+func TestAnnouncesHaveTheirOwnLimit(t *testing.T) {
+	c := conf(t)
+	c.History = 2000
+	d := open(t, c)
+	id := network(t, d).ID
+	add := func(count int, announce bool, text string) {
+		t.Helper()
+		batch := make([]models.Message, count)
+		for i := range batch {
+			batch[i] = models.Message{NetworkID: id, Target: "#Chat", Type: "privmsg", Text: fmt.Sprintf("%s%d", text, i), IsAnnounce: announce}
+		}
+		_, err := d.SaveMessagesBatch(batch)
+		check(t, err)
+	}
+	kept := func(announce bool) []models.Message {
+		t.Helper()
+		all, err := d.History(id, "#chat", 1<<50, 1<<20)
+		check(t, err)
+		return slices.DeleteFunc(all, func(m models.Message) bool { return m.IsAnnounce != announce })
+	}
+	add(2000, false, "human")
+	for range 10 {
+		add(50, true, "bot")
+	}
+	if human, bots := kept(false), kept(true); len(human) != 2000 || human[0].Text != "human0" || len(bots) != 200 {
+		t.Fatal(len(human), len(bots))
+	}
+	// Conversation has its own limit, reported in order and in bounded chunks.
+	var pruned []models.Message
+	fail := errors.New("disk full")
+	d.OnPrune = func(p Pruned) error {
+		if p.Announce != (len(p.Messages) == 0) || len(p.Messages) > pruneChunk {
+			t.Error(p.Announce, len(p.Messages))
+		}
+		if p.Announce {
+			return nil
+		}
+		d.Settings() // must not deadlock
+		if p.Target != "#chat" || p.LastID != p.Messages[len(p.Messages)-1].ID {
+			t.Error(p.Target, p.LastID)
+		}
+		if fail != nil {
+			return fail
+		}
+		pruned = append(pruned, p.Messages...)
+		return nil
+	}
+	add(1100, false, "new")
+	if len(kept(false)) != 3100 {
+		t.Fatal("deleted messages that were not archived")
+	}
+	fail = nil
+	add(100, false, "newer")
+	if human := kept(false); len(human) != 2000 || len(pruned) != 1200 || human[0].ID <= pruned[1199].ID || len(kept(true)) != 200 {
+		t.Fatal(len(human), len(pruned))
+	}
+	for i, m := range pruned {
+		if m.Text != fmt.Sprintf("human%d", i) {
+			t.Fatal(i, m.Text)
+		}
+	}
+}
+
+func TestSmallHistoryAlsoCapsAnnounces(t *testing.T) {
+	c := conf(t)
+	c.History = 3
+	d := open(t, c)
+	id := network(t, d).ID
+	for i := range 10 {
+		_, err := d.Message(models.Message{NetworkID: id, Target: "#a", IsAnnounce: i%2 == 0})
+		check(t, err)
+	}
+	all, err := d.History(id, "#a", 1<<50, 100)
+	check(t, err)
+	announces := 0
+	for _, m := range all {
+		if m.IsAnnounce {
+			announces++
+		}
+	}
+	if len(all) != 6 || announces != 3 {
+		t.Fatal(len(all), announces)
+	}
+}
+
+func TestAnnounceMigration(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	id := network(t, d).ID
+	pack := []models.Pack{{Bot: "Bot", PackNumber: 5}}
+	for _, m := range []models.Message{
+		{Target: "#a", Type: "privmsg", Text: "hello"},
+		{Target: "#a", Type: "privmsg", Text: "pack", DetectedPacks: pack},
+		{Target: "&a", Type: "notice", Text: "250 packs offered"},
+		{Target: "Bot", Type: "privmsg", Text: "pack", DetectedPacks: pack},
+	} {
+		m.NetworkID = id
+		_, err := d.Message(m)
+		check(t, err)
+	}
+	_, err := d.sql.Exec("DROP INDEX messages_prune; ALTER TABLE messages DROP COLUMN isAnnounce")
+	check(t, err)
+	check(t, d.Close())
+	for range 2 {
+		d = open(t, c)
+		got := ""
+		for _, target := range []string{"#a", "&a", "Bot"} {
+			rows, err := d.History(id, target, 1<<50, 10)
+			check(t, err)
+			for _, m := range rows {
+				got += fmt.Sprint(m.IsAnnounce, " ")
+			}
+		}
+		if got != "false true true false " {
+			t.Fatal(got)
+		}
+		var name string
+		check(t, d.sql.QueryRow("SELECT name FROM sqlite_master WHERE type='index' AND name='messages_prune'").Scan(&name))
+		check(t, d.Close())
 	}
 }

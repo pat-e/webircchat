@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatRetentionDays: 0 },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0 },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -1079,22 +1079,519 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   await flush();
   const card = [...host.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Chatlogs & retention")!;
   expect(card.textContent).toContain("/irc/chatlogs");
-  const [auto, exclude] = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  const [auto, exclude, archive] = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
   const select = card.querySelector("select")!;
-  expect([auto.checked, exclude.checked, select.value]).toEqual([true, true, "0"]);
+  expect([auto.checked, exclude.checked, archive.checked, select.value]).toEqual([true, true, true, "0"]);
   expect([...select.options].map((o) => [o.value, o.text])).toEqual([["0", "Off"], ["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]]);
   await act(async () => auto.click());
   await act(async () => exclude.click());
+  await act(async () => archive.click());
   act(() => {
     select.value = "30";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatRetentionDays: 30 };
+  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatlogArchivePruned: false, chatRetentionDays: 30 };
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, ...saved, chatRetentionDays: 14 }));
   await click("Save");
   expect(lastPayload("/settings")).toMatchObject(saved);
   // A value set through the API stays selectable.
   expect(select.selectedOptions[0].text).toBe("14 days");
+});
+
+const ROW = 20;
+const VIEWPORT = 100;
+/** happy-dom has no layout: every child of the message log is one 20px row in a 100px viewport. */
+function fakeLayout() {
+  const proto = HTMLElement.prototype;
+  const tops = new WeakMap<Element, number>();
+  const visible = (el: Element) => !el.closest(".hidden");
+  const height = (el: Element) => (visible(el) ? el.children.length * ROW : 0);
+  const props: PropertyDescriptorMap = {
+    scrollHeight: { configurable: true, get(this: Element) { return height(this); } },
+    clientHeight: { configurable: true, get(this: Element) { return visible(this) ? VIEWPORT : 0; } },
+    scrollTop: {
+      configurable: true,
+      get(this: Element) { return Math.min(tops.get(this) ?? 0, Math.max(0, height(this) - VIEWPORT)); },
+      set(this: Element, v: number) { tops.set(this, Math.max(0, Math.min(v, height(this) - VIEWPORT))); },
+    },
+    scrollTo: {
+      configurable: true,
+      value(this: Element, o: ScrollToOptions) {
+        this.scrollTop = o.top!;
+        this.dispatchEvent(new Event("scroll"));
+      },
+    },
+    getBoundingClientRect: {
+      configurable: true,
+      value(this: Element) {
+        const log = this.parentElement;
+        const row = this.matches("[data-unread-marker], [data-message-id], [data-newer-archive]") ? [...log!.children].indexOf(this) : 0;
+        const top = row ? row * ROW - log!.scrollTop : 0;
+        return { top, bottom: top + ROW } as DOMRect;
+      },
+    },
+  };
+  const saved = Object.keys(props).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
+  Object.defineProperties(proto, props);
+  onTestFinished(() => {
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(proto, k, d);
+      else delete (proto as unknown as Record<string, unknown>)[k];
+    }
+  });
+}
+
+/** Mounts the app in *status with a message server that pages like the real one. */
+async function mountForScroll(autoScroll: boolean) {
+  fakeLayout();
+  const { App } = await import("./App");
+  const store = await import("./lib/store");
+  const rows: Record<string, Message[]> = { "#chat": Array.from({ length: 30 }, (_, i) => msg(i + 1, { text: `m${i + 1}` })) };
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const res = await base(url, init);
+    if (!String(url).includes("/messages")) return res;
+    const q = new URL(String(url), "http://x").searchParams;
+    const before = Number(q.get("before") ?? Infinity);
+    return Response.json((rows[q.get("target")!] ?? []).filter((m) => m.id < before).slice(-100));
+  });
+  store.setState({
+    view: "chat", active: { networkId: "n1", target: "*status" }, messages: {}, history: {}, muted: {}, toasts: [],
+    lastReadIds: {}, visitReadMarker: null, nickServModal: null, firstRunOpen: false, archive: {}, archiveBookmarks: {},
+  });
+  store.setPrefs({ autoScroll, hideAnnounces: false, showEvents: true });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const open = async (target: string) => {
+    await act(async () => store.openBuffer("n1", target));
+    await flush();
+  };
+  const receive = (from: number, to = from) => act(() => {
+    for (let id = from; id <= to; id++) {
+      const m = msg(id, { text: `m${id}` });
+      rows["#chat"].push(m);
+      store.handleEvent({ type: "message", data: m });
+    }
+  });
+  const log = () => host.querySelector<HTMLElement>(".overflow-x-hidden.py-2")!;
+  const fromBottom = () => log().scrollHeight - log().scrollTop - VIEWPORT;
+  const scroll = (top: number) => act(() => log().scrollTo({ top }));
+  const divider = () => host.querySelector("[data-unread-marker]");
+  const jump = () => host.querySelector<HTMLButtonElement>('header button[aria-label="Jump to last unread"]');
+  const toggle = () => host.querySelector<HTMLButtonElement>('header button[aria-label="Auto-scroll to latest"]')!;
+  /** Where the divider shows inside the viewport. */
+  const dividerTop = () => [...log().children].indexOf(divider()!) * ROW - log().scrollTop;
+  return { store, rows, open, receive, log, fromBottom, scroll, divider, jump, toggle, dividerTop };
+}
+
+it("toggles and syncs auto-scroll, and jumps to the bottom when it is turned on", async () => {
+  const { store, open, scroll, fromBottom, toggle } = await mountForScroll(true);
+  await open("#chat");
+  expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  expect(toggle().title).toBe("Auto-scroll to latest: On — click to pause auto-scroll");
+  await act(async () => toggle().click());
+  expect(lastPayload("/ui-prefs")).toEqual({ autoScroll: false });
+  expect(JSON.parse(localStorage.getItem("webircchat.prefs")!).autoScroll).toBe(false);
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  expect(toggle().title).toBe("Auto-scroll to latest: Off — click to auto-scroll on switch and new messages");
+  scroll(0);
+  await act(async () => toggle().click());
+  expect(lastPayload("/ui-prefs")).toEqual({ autoScroll: true });
+  expect(fromBottom()).toBe(0);
+
+  const { DEFAULT_UI_PREFS } = await import("@webircchat/shared");
+  act(() => store.handleEvent({ type: "ui_prefs_update", data: { ...DEFAULT_UI_PREFS, autoScroll: false } }));
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+});
+
+it("marks where the last visit ended, jumps there and resets the marker on every visit", async () => {
+  const { store, open, receive, divider, jump, dividerTop, fromBottom } = await mountForScroll(true);
+  const key = "n1\n#chat";
+  const saved = () => JSON.parse(localStorage.getItem("webircchat:lastReadIds")!)[key];
+  await open("#chat");
+  expect(divider()).toBeNull();
+  expect(jump()).toBeNull();
+  await open("*status");
+  expect(saved()).toBe(30);
+  receive(31, 40);
+  await open("#chat");
+  expect(divider()!.textContent).toBe("New since last visit");
+  expect(divider()!.previousElementSibling!.textContent).toContain("m30");
+  expect(divider()!.nextElementSibling!.textContent).toContain("m31");
+  expect(fromBottom()).toBe(0);
+  await act(async () => jump()!.click());
+  expect(dividerTop()).toBe(40);
+
+  // The marker stays fixed during the visit, also when the open buffer is opened again.
+  receive(41);
+  await open("#chat");
+  expect(divider()!.nextElementSibling!.textContent).toContain("m31");
+  expect(dividerTop()).toBe(40);
+
+  // Nothing new on the next visit.
+  await open("*status");
+  expect(saved()).toBe(41);
+  await open("#chat");
+  expect(divider()).toBeNull();
+  expect(jump()).toBeNull();
+
+  // Leaving for another view ends the visit too.
+  await act(async () => store.setView("downloads"));
+  receive(42, 60);
+  await act(async () => store.setView("chat"));
+  expect(divider()!.nextElementSibling!.textContent).toContain("m42");
+  expect(fromBottom()).toBe(0);
+
+  window.dispatchEvent(new Event("beforeunload"));
+  expect(saved()).toBe(60);
+  act(() => store.handleEvent({ type: "cleared", data: { networkId: "n1", target: "#chat" } }));
+  expect(saved()).toBeUndefined();
+  expect(store.getState().visitReadMarker).toBeNull();
+  expect(divider()).toBeNull();
+});
+
+it("keeps visible history through a full cache of hidden live announcements", async () => {
+  const { store, open, rows, log } = await mountForScroll(true);
+  rows["#chat"] = [msg(1, { text: "still visible" })];
+  act(() => store.setPrefs({ hideAnnounces: true }));
+  await open("#chat");
+  const count = calls.filter((c) => c.includes("/messages")).length;
+  act(() => {
+    for (let id = 2; id <= 1502; id++) {
+      store.handleEvent({ type: "message", data: msg(id, { text: "250 packs offered" }) });
+    }
+  });
+  expect(log().textContent).toContain("still visible");
+  expect(log().textContent).not.toContain("packs offered");
+  expect(calls.filter((c) => c.includes("/messages"))).toHaveLength(count);
+});
+
+it("reloads visible history on filter changes and ignores stale pages", async () => {
+  const { store, open, rows, log } = await mountForScroll(true);
+  const key = "n1\n#chat";
+  const queries = () => calls.filter((c) => c.includes("/messages?target=%23chat"));
+  rows["#chat"] = [msg(1, { text: "buried message" })];
+  act(() => store.setPrefs({ hideAnnounces: true, showEvents: false }));
+  await open("#chat");
+  expect(queries().at(-1)).toContain("hideAnnounces=1&hideEvents=1");
+  expect(log().textContent).toContain("buried message");
+  expect(log().textContent).not.toContain("Load older messages");
+
+  let respond!: (r: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((r) => (respond = r)));
+  let pending!: Promise<void>;
+  act(() => { pending = store.loadHistory("n1", "#chat", true); });
+  rows["#chat"] = Array.from({ length: 150 }, (_, i) => msg(i + 2, { text: "250 packs offered" }));
+  await act(async () => store.setPrefs({ hideAnnounces: false, showEvents: true }));
+  expect(queries().at(-1)).toMatch(/target=%23chat&limit=100$/);
+  expect(log().textContent).toContain("250 packs offered");
+  await act(async () => {
+    respond(Response.json([msg(1, { text: "stale page" })]));
+    await pending;
+  });
+  expect(store.getState().messages[key][0].id).toBe(52);
+  await act(async () => store.loadHistory("n1", "#chat", true));
+  expect(queries().at(-1)).toContain("before=52");
+  expect(store.getState().messages[key]).toHaveLength(150);
+});
+
+it("loads older pages to find the last unread message, five at most", async () => {
+  const { store, rows, open, divider, jump, dividerTop } = await mountForScroll(true);
+  rows["#chat"] = Array.from({ length: 900 }, (_, i) => msg(i + 1, { text: `m${i + 1}.` }));
+  store.setState({ lastReadIds: { "n1\n#chat": 650 } });
+  const pages = () => calls.filter((c) => c.includes("before=")).length;
+  await open("#chat");
+  await act(async () => jump()!.click());
+  await flush();
+  expect(pages()).toBe(2);
+  expect(divider()!.nextElementSibling!.textContent).toContain("m651.");
+  expect(dividerTop()).toBe(40);
+
+  await open("*status");
+  store.setState({ lastReadIds: { "n1\n#chat": 5 }, messages: {}, history: {} });
+  await open("#chat");
+  calls.length = 0;
+  await act(async () => jump()!.click());
+  await flush();
+  expect(pages()).toBe(5);
+  expect(divider()!.nextElementSibling!.textContent).toContain("m301.");
+});
+
+it("starts at the bottom after the first history load and follows until scrolled up", async () => {
+  const { store, open, receive, scroll, log, fromBottom } = await mountForScroll(true);
+  // A live message arrives before the buffer is first opened, so history is prepended to it.
+  receive(31);
+  let respond!: () => void;
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes("/messages")) await new Promise<void>((r) => (respond = r));
+    return base(url, init);
+  });
+  await open("#chat");
+  expect(store.getState().messages["n1\n#chat"]).toHaveLength(1);
+  await act(async () => respond());
+  await flush();
+  expect(log().textContent).toContain("m1");
+  expect(log().scrollTop).toBeGreaterThan(0);
+  expect(fromBottom()).toBe(0);
+  receive(32);
+  expect(fromBottom()).toBe(0);
+
+  scroll(100);
+  receive(33, 34);
+  expect(log().scrollTop).toBe(100);
+  expect(host.textContent).toContain("2 new — Jump to latest");
+  await click("2 new — Jump to latest");
+  receive(35);
+  expect(fromBottom()).toBe(0);
+});
+
+it("opens at the unread divider and never follows while auto-scroll is off", async () => {
+  const { open, receive, log, fromBottom, dividerTop } = await mountForScroll(false);
+  await open("#chat");
+  expect(fromBottom()).toBe(0); // nothing unread
+  const top = log().scrollTop;
+  receive(31);
+  receive(32);
+  expect(log().scrollTop).toBe(top);
+  expect(host.textContent).toContain("2 new — Jump to latest");
+
+  await open("*status");
+  receive(33, 50);
+  await open("#chat");
+  expect(dividerTop()).toBe(40);
+  const reading = log().scrollTop;
+  receive(51);
+  expect(log().scrollTop).toBe(reading);
+  expect(host.textContent).toContain("1 new — Jump to latest");
+});
+
+/** Adds archives to mountForScroll. Files are listed from new to old, starting with the text archive. */
+async function mountWithArchives(sizes: number[], saved = 30) {
+  const m = await mountForScroll(true);
+  const line = (index: number, i: number, over: Partial<Message> = {}) =>
+    msg(1, { id: i - (index + 1) * 2 ** 40, text: `f${index}-${i}.`, timestamp: 1_600_000_000_000 - index * 1e8 + i * 1000, ...over });
+  const server = {
+    files: sizes.map((size, index) => Array.from({ length: size }, (_, i) => line(index, i))),
+    generation: 1,
+    fail: false,
+    wait: undefined as Promise<void> | undefined,
+  };
+  m.rows["#chat"] = Array.from({ length: saved }, (_, i) => msg(i + 1, { text: `m${i + 1}.` }));
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes("/archive/") || String(url).endsWith("/unload")) return base(url, init);
+    calls.push(`GET ${url}`);
+    const q = new URL(String(url), "http://x").searchParams;
+    if (q.get("target") !== "#chat") return Response.json({ hasTxt: false, txtBytes: 0, deepArchives: [] });
+    if (String(url).includes("/archive/info")) {
+      return Response.json({
+        hasTxt: server.files[0].length > 0,
+        txtBytes: server.files[0].length,
+        deepArchives: server.files.slice(1).map((f, i) => ({ index: i + 1, name: `#chat.${i + 1}.gz`, bytes: f.length })),
+      });
+    }
+    await server.wait;
+    if (server.fail) return Response.json({ error: "disk error" }, { status: 400 });
+    const index = q.get("tier") === "gz" ? Number(q.get("index")) : 0;
+    const all = server.files[index];
+    const end = Math.max(0, all.length - Number(q.get("offset")));
+    const start = Math.max(0, end - Number(q.get("limit")));
+    return Response.json({
+      messages: all.slice(start, end), hasMore: start > 0, nextOffset: all.length - start, totalLines: all.length,
+      label: index ? `#chat.${index}.gz` : "#chat.txt", generation: server.generation,
+    });
+  });
+  const pages = () => calls.filter((c) => c.includes("/archive/messages")).map((c) => {
+    const q = new URL(c.slice(4), "http://x").searchParams;
+    return `${q.get("tier")}${q.get("index") ?? ""}@${q.get("offset")}`;
+  });
+  const button = () => [...m.log().querySelectorAll("button")].find((b) => /archive|older/i.test(b.textContent!))?.textContent?.trim();
+  const press = async () => {
+    await click(button()!);
+    await flush();
+  };
+  const top = async () => {
+    m.scroll(0);
+    await flush();
+  };
+  const dividers = () => [...m.log().querySelectorAll("[data-archive-divider]")].map((d) =>
+    `${d.previousElementSibling!.querySelector(".msg-text")!.textContent!.split(" ").at(-1)}|${d.textContent}`);
+  /** The first row that is fully inside the viewport. */
+  const firstShown = () => m.log().children[Math.ceil(m.log().scrollTop / ROW)].textContent;
+  const list = () => m.store.getState().messages["n1\n#chat"];
+  return { ...m, server, line, pages, button, press, top, dividers, firstShown, list };
+}
+
+it("loads the text archive and each deep archive after one confirmation, then scrolls on", async () => {
+  const { open, pages, button, press, top, dividers, list, log, scroll, firstShown } = await mountWithArchives([250, 150, 5], 150);
+  await open("#chat");
+  // Nothing is looked up before the saved history is complete.
+  expect(calls.some((c) => c.includes("target=%23chat") && c.includes("/archive/"))).toBe(false);
+  expect(button()).toBe("Load older messages");
+  await press();
+  expect(button()).toBe("Load from text archive (.txt) — Caution: slower");
+  await top();
+  expect(pages()).toEqual([]);
+
+  scroll(20);
+  const reading = firstShown();
+  await press();
+  expect(pages()).toEqual(["txt@0"]);
+  expect(list()).toHaveLength(250);
+  expect(firstShown()).toBe(reading);
+  expect(dividers()).toEqual(["f0-249.|Text Archive (.txt)"]);
+  expect(button()).toBeUndefined();
+  scroll(120);
+  await flush();
+  expect(pages()).toHaveLength(1);
+  scroll(119);
+  await flush();
+  expect(pages()).toEqual(["txt@0", "txt@100"]);
+  expect(log().scrollTop).toBe(119 + 100 * ROW);
+  await top();
+  expect(pages()).toEqual(["txt@0", "txt@100", "txt@200"]);
+  expect(list()).toHaveLength(400);
+
+  await top();
+  expect(pages()).toHaveLength(3);
+  expect(button()).toBe("Load from deep archive (.1.gz) — Caution: slower (decompressing older logs)");
+  await press();
+  expect(pages().at(-1)).toBe("gz1@0");
+  expect(button()).toBeUndefined();
+  await top();
+  expect(pages().at(-1)).toBe("gz1@100");
+  await top();
+  expect(pages()).toHaveLength(5);
+  expect(button()).toBe("Load next deep archive (.2.gz) — Caution: slower");
+  await press();
+  expect(pages().at(-1)).toBe("gz2@0");
+  expect(button()).toBeUndefined();
+  expect(log().textContent).toContain("— beginning of history —");
+  expect(dividers()).toEqual(["f2-4.|Deep Archive (.2.gz)", "f1-149.|Deep Archive (.1.gz)", "f0-249.|Text Archive (.txt)"]);
+  expect(list()).toHaveLength(555);
+  expect(list().every((m, i) => !i || m.id > list()[i - 1].id)).toBe(true);
+});
+
+it("starts with the deep archive when there is no text archive", async () => {
+  const { open, button, press, dividers } = await mountWithArchives([0, 3]);
+  await open("#chat");
+  expect(button()).toContain("Load from deep archive (.1.gz) — Caution: slower");
+  await press();
+  expect(dividers()).toEqual(["f1-2.|Deep Archive (.1.gz)"]);
+  expect(button()).toBeUndefined();
+});
+
+it("closes the archives when the chat is cleared, filtered or reconnected", async () => {
+  const { store, open, button, press, list } = await mountWithArchives([5]);
+  const confirm = "Load from text archive (.txt) — Caution: slower";
+  const unlocked = async () => {
+    expect(button()).toBe(confirm);
+    await press();
+    expect(list()[0].id).toBeLessThan(0);
+  };
+  await open("#chat");
+  await unlocked();
+  await act(async () => store.setPrefs({ hideAnnounces: true }));
+  await flush();
+  expect(list()).toHaveLength(30);
+  await unlocked();
+  act(() => store.handleEvent({ type: "init_state", data: { ...state, uiPrefs: undefined as never } }));
+  expect(list()).toHaveLength(30);
+  await flush();
+  await unlocked();
+  act(() => store.handleEvent({ type: "cleared", data: { networkId: "n1", target: "#chat" } }));
+  expect(list()).toEqual([]);
+  await flush();
+  await unlocked();
+  await open("*status");
+  expect(JSON.parse(localStorage.getItem("webircchat:lastReadIds")!)["n1\n#chat"]).toBeUndefined();
+});
+
+it("skips archived lines that are hidden or already shown", async () => {
+  const { store, open, press, server, line, pages, list, button } = await mountWithArchives([0]);
+  server.files[0] = [
+    line(0, 0, { text: "wanted" }),
+    ...Array.from({ length: 300 }, (_, i) => line(0, i + 1, { type: "join" as const, text: "join" })),
+    // These were pruned after the client had loaded them.
+    line(0, 301, { text: "m1.", timestamp: msg(1, {}).timestamp }),
+    line(0, 302, { text: "m2.", timestamp: msg(2, {}).timestamp }),
+  ];
+  act(() => store.setPrefs({ showEvents: false }));
+  await open("#chat");
+  await press();
+  expect(pages()).toEqual(["txt@0", "txt@100"]);
+  expect(list().filter((m) => m.id < 0).map((m) => m.text)).toEqual(["wanted"]);
+  expect(button()).toBeUndefined();
+});
+
+it("keeps archived rows and the position when messages arrive or move to the archive", async () => {
+  const { open, press, top, server, line, list, receive, log, scroll, firstShown, fromBottom } = await mountWithArchives([250]);
+  await open("#chat");
+  await press();
+  // New lines shift the offsets.
+  server.files[0].push(...Array.from({ length: 30 }, (_, i) => line(0, 250 + i, { text: `m${i + 1}.`, timestamp: msg(i + 1, {}).timestamp })));
+  let release!: () => void;
+  server.wait = new Promise((r) => (release = r));
+  scroll(100);
+  expect(log().textContent).toContain("Loading archive…");
+  scroll(60);
+  receive(31, 33);
+  const reading = firstShown();
+  await act(async () => release());
+  await flush();
+  expect(firstShown()).toBe(reading);
+  await top();
+  await top();
+  expect(list()).toHaveLength(283);
+  expect(new Set(list().map((m) => m.text)).size).toBe(283);
+  receive(34, 1600);
+  expect(list()).toHaveLength(1850);
+  expect(fromBottom()).toBeGreaterThan(0);
+}, 30_000);
+
+it("does not leave a gap between a long saved history and the archive", async () => {
+  const { store, open, press, button, list, receive } = await mountWithArchives([5], 2050);
+  await open("#chat");
+  while (button() === "Load older messages") await press();
+  expect(list()).toHaveLength(2050);
+  receive(2051);
+  expect(list()).toHaveLength(2051);
+  await press();
+  expect(list()).toHaveLength(2056);
+  // In the background only the newest messages stay, and the rest can be loaded again.
+  await open("*status");
+  receive(2052);
+  expect(list()).toHaveLength(1500);
+  expect(store.getState().history["n1\n#chat"].more).toBe(true);
+  expect(store.getState().archive["n1\n#chat"]).toBeUndefined();
+}, 30_000);
+
+it("retries a failed archive page on request and starts over after a rotation", async () => {
+  const { open, press, top, server, pages, button, list } = await mountWithArchives([250]);
+  await open("#chat");
+  server.fail = true;
+  await press();
+  expect(host.textContent).toContain("disk error");
+  expect(button()).toBe("Load from text archive (.txt) — Caution: slower");
+  server.fail = false;
+  await press();
+  server.fail = true;
+  await top();
+  await top();
+  expect(pages()).toHaveLength(3);
+  expect(button()).toBe("Retry loading archive");
+  server.fail = false;
+  await press();
+  expect(list()).toHaveLength(230);
+
+  server.files = [[], ...server.files];
+  server.generation = 2;
+  await top();
+  expect(host.textContent).toContain("The archive files were rotated");
+  expect(list()).toHaveLength(30);
+  expect(button()).toContain("Load from deep archive (.1.gz)");
 });
 
 /** Mounts the app on a fresh connection, with fake timers and a switchable server. */
@@ -1278,4 +1775,160 @@ it("waits on the connecting screen when the server is offline at page load", asy
   expect(host.textContent).toContain("hello");
   expect(host.textContent).not.toContain("WebIRCChat is offline");
   expect(FakeWS.last).not.toBeNull();
+});
+
+const unloadLabel = "Unload archive & jump to latest";
+const unloadRequest = "POST /api/networks/n1/archive/unload";
+
+it("counts live arrivals while reading and unloads just the archive before returning to latest", async () => {
+  const { open, press, scroll, receive, list, log, fromBottom, store } = await mountWithArchives([25]);
+  await open("#chat");
+  await press();
+  scroll(160);
+  receive(31, 33);
+  expect(log().textContent).toContain("f0-5.");
+  await click(`3 new — ${unloadLabel}`);
+  expect(fromBottom()).toBe(0);
+  expect(log().textContent).not.toContain("f0-5.");
+  expect(list().map((m) => m.id)).toEqual(Array.from({ length: 33 }, (_, i) => i + 1));
+  expect(store.getState().archive["n1\n#chat"]?.opened ?? []).toEqual([]);
+  expect(calls).toContain(unloadRequest);
+  expect(lastPayload("/archive/unload")).toEqual({ target: "#chat" });
+});
+
+it("returns to the first visible recent message and releases archives with a live bookmark", async () => {
+  const { open, press, scroll, log, firstShown, fromBottom, store } = await mountWithArchives([25]);
+  await open("#chat");
+  await press();
+  scroll(200);
+  await click("Bookmark here");
+  await click(unloadLabel);
+  expect(calls).not.toContain(unloadRequest);
+  scroll(200);
+  const text = firstShown();
+  await click("Bookmark here");
+  const saved = JSON.parse(localStorage.getItem("webircchat:archiveBookmarks")!);
+  expect(Object.keys(saved)).toEqual(["n1\n#chat"]);
+  const mark = saved["n1\n#chat"];
+  expect(mark).toMatchObject({ tier: "live", index: 0, offset: 0, label: "Recent chat" });
+  expect(text).toContain(mark.preview);
+  expect(calls.filter((c) => c === unloadRequest)).toHaveLength(1);
+  await click("Jump to latest");
+  expect(fromBottom()).toBe(0);
+  await click("Bookmark");
+  expect(firstShown()).toBe(text);
+  expect(log().querySelector('[aria-label="Bookmarked message"]')?.parentElement?.dataset.messageId).toBe(String(mark.messageId));
+  await press();
+  await click(unloadLabel);
+  expect(calls.filter((c) => c === unloadRequest)).toHaveLength(2);
+  expect(store.getState().archiveBookmarks).toEqual(saved);
+});
+
+it("pages back to a recent bookmark and reports a missing message", async () => {
+  const { open, store, firstShown, list } = await mountWithArchives([], 250);
+  await open("#chat");
+  const mark = { tier: "live" as const, index: 0, offset: 0, label: "Recent chat", messageId: 20, timestamp: 1, preview: "m20." };
+  act(() => store.setArchiveBookmark("n1", "#chat", mark));
+  expect(list()[0].id).toBe(151);
+  await click("Bookmark");
+  await flush();
+  expect(firstShown()).toContain("m20.");
+  act(() => store.setArchiveBookmark("n1", "#chat", { ...mark, messageId: 999 }));
+  await click("Bookmark");
+  expect(host.textContent).toContain("no longer available in recent chat");
+});
+
+it("replaces a chat's bookmark, keeps the file warm, and jumps directly into a deep archive", async () => {
+  const { open, press, scroll, top, log, firstShown, pages, list, fromBottom, store } = await mountWithArchives([25, 350]);
+  const stored = () => JSON.parse(localStorage.getItem("webircchat:archiveBookmarks")!);
+  const header = () => host.querySelector<HTMLButtonElement>('header button[aria-label="Bookmark"]');
+  await open("#chat");
+  await press();
+  scroll(200);
+  await click("Bookmark here");
+  expect(stored()["n1\n#chat"]).toMatchObject({ tier: "txt", index: 0, preview: "f0-8." });
+  expect(host.textContent).toContain("Archive bookmark saved");
+  await press();
+  await top();
+  scroll(440);
+  expect(firstShown()).toContain("f1-170.");
+  await click("Bookmark here");
+  expect(Object.keys(stored())).toEqual(["n1\n#chat"]);
+  expect(stored()["n1\n#chat"]).toMatchObject({ tier: "gz", index: 1, offset: 179, label: "#chat.1.gz", preview: "f1-170." });
+  expect(header()?.title).toContain("f1-170.");
+  await click(unloadLabel);
+  expect(fromBottom()).toBe(0);
+  expect(list()).toHaveLength(30);
+  expect(calls).not.toContain(unloadRequest);
+  await open("*status");
+  expect(header()).toBeNull();
+  await open("#chat");
+  const count = pages().length;
+  await click("Bookmark");
+  await flush();
+  expect(pages().slice(count)).toEqual(["gz1@129"]);
+  expect(firstShown()).toContain("f1-170.");
+  expect(log().querySelector('[aria-label="Bookmarked message"]')?.parentElement?.textContent).toContain("f1-170.");
+  await top();
+  expect(pages().at(-1)).toBe("gz1@229");
+  const newer = log().querySelector("[data-newer-archive]")!;
+  scroll([...log().children].indexOf(newer) * ROW - VIEWPORT);
+  await flush();
+  expect(pages().at(-1)).toBe("gz1@29");
+  expect(list().filter((m) => m.id < 0).map((m) => m.text)).toEqual(Array.from({ length: 300 }, (_, i) => `f1-${21 + i}.`));
+  await click(unloadLabel);
+  expect(calls).not.toContain(unloadRequest);
+  await act(async () => host.querySelector<HTMLButtonElement>('header button[aria-label="Clear bookmark"]')!.click());
+  expect(header()).toBeNull();
+  expect(stored()).toEqual({});
+  expect(store.getState().archiveBookmarks).toEqual({});
+  expect(calls.filter((c) => c === unloadRequest)).toHaveLength(1);
+});
+
+it("finds the bookmarked line after appends and ignores an archive page arriving after unload", async () => {
+  const { open, press, scroll, server, line, firstShown, list, fromBottom } = await mountWithArchives([150]);
+  await open("#chat");
+  await press();
+  scroll(440);
+  await click("Bookmark here");
+  await click(unloadLabel);
+  server.files[0].push(...Array.from({ length: 120 }, (_, i) => line(0, i + 150)));
+  await click("Bookmark");
+  await flush();
+  expect(firstShown()).toContain("f0-70.");
+  let release!: () => void;
+  server.wait = new Promise((r) => (release = r));
+  scroll(0);
+  await click(unloadLabel);
+  await act(async () => release());
+  expect(fromBottom()).toBe(0);
+  expect(list().every((m) => m.id > 0)).toBe(true);
+});
+
+it("follows a rotated bookmark without paging through saved history and still jumps to unread", async () => {
+  const { open, press, scroll, server, store, line, firstShown, jump, divider, list } = await mountWithArchives([25], 150);
+  await open("#chat");
+  await press();
+  await press();
+  scroll(200);
+  await click("Bookmark here");
+  await click(unloadLabel);
+  await open("*status");
+  store.setState({ history: {}, messages: {}, archive: {}, lastReadIds: { "n1\n#chat": 25 } });
+  server.files = [[], server.files[0].map((m, i) => line(1, i, { text: m.text, timestamp: m.timestamp }))];
+  server.generation++;
+  await open("#chat");
+  await click("Bookmark");
+  await flush();
+  expect(firstShown()).toContain("f0-8.");
+  expect(list()[0].id).toBe(line(1, 0).id);
+  expect(list().filter((m) => m.id > 0)).toHaveLength(100);
+  expect(host.textContent).toContain("Some newer history is not loaded.");
+  await act(async () => jump()!.click());
+  await flush();
+  expect(divider()?.nextElementSibling?.textContent).toContain("m26.");
+  await act(async () => host.querySelector<HTMLButtonElement>('header button[aria-label="Clear bookmark"]')!.click());
+  expect(calls).not.toContain(unloadRequest);
+  await click(unloadLabel);
+  expect(calls).toContain(unloadRequest);
 });

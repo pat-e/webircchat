@@ -234,6 +234,39 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+func TestFilteredHistoryPagination(t *testing.T) {
+	s, _, _, id := setup(t, true)
+	const target = "#zombie-warez"
+	for _, text := range []string{"a", "b", "c", "d"} {
+		for range 205 {
+			check(t, s.Log(id, target, "notice", "Bot", "250 packs offered"))
+		}
+		check(t, s.Log(id, target, "privmsg", "alice", text))
+	}
+	filter := models.HistoryFilter{HideAnnounces: true, HideEvents: true}
+	before := int64(1 << 50)
+	for _, want := range []string{"cd", "ab", ""} {
+		page, err := s.FilteredHistory(id, target, before, 2, filter)
+		check(t, err)
+		got := ""
+		for _, m := range page {
+			got += m.Text
+		}
+		if page == nil || got != want {
+			t.Fatalf("before %d: got %#v, want %q", before, page, want)
+		}
+		if len(page) > 0 {
+			before = page[0].ID
+		}
+	}
+	check(t, s.Log(id, "Bot", "notice", "Bot", "250 packs offered"))
+	page, err := s.FilteredHistory(id, "Bot", 1<<50, 2, filter)
+	check(t, err)
+	if len(page) != 1 || page[0].Text != "250 packs offered" {
+		t.Fatalf("private bot reply: %+v", page)
+	}
+}
+
 func TestCountersHistoryAndClear(t *testing.T) {
 	s, _, f, id := setup(t, true)
 	for _, m := range [][4]string{

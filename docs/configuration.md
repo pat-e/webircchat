@@ -18,8 +18,8 @@ together when upgrading or moving hosts.
 | `CONFIG_DIR` | `/config` *(prod)* / `./data/config` *(dev)* | Directory storing `webircchat.db` (networks, settings, scrollback, transfer history, pack index). Keep private. |
 | `DOWNLOAD_DIR` | `/irc/downloads` *(prod)* / `./data/irc/downloads` *(dev)* | Completed XDCC downloads. |
 | `INCOMPLETE_DIR` | `/irc/incomplete` *(prod)* / `./data/irc/incomplete` *(dev)* | In-progress transfers (moved atomically to `DOWNLOAD_DIR` when complete). |
-| `CHATLOG_DIR` | `chatlogs` beside `DOWNLOAD_DIR`, i.e. `/irc/chatlogs` *(prod)* / `./data/irc/chatlogs` *(dev)* | Exported `.txt` chatlogs. |
-| `HISTORY_LIMIT` | `2000` | Maximum stored chat messages per channel / conversation. |
+| `CHATLOG_DIR` | `chatlogs` beside `DOWNLOAD_DIR`, i.e. `/irc/chatlogs` *(prod)* / `./data/irc/chatlogs` *(dev)* | Exported `.txt` chatlogs, and archives of pruned messages in `archive/`. |
+| `HISTORY_LIMIT` | `2000` | Chat messages kept in SQLite per channel / conversation. Older ones move to [text archives](#long-history). |
 | `PUID` / `PGID` | `1000` / `1000` | User and group ID the container runs as (controls file ownership on mounted volumes). |
 | `UMASK` | `002` | File creation mask inside the container. |
 | `TZ` | `UTC` | Container timezone (used for log timestamps). |
@@ -85,7 +85,7 @@ presets:
     autoJoin: ["#welcome", "#chat"] # quote channels so YAML keeps the #
 ```
 
-**Factory Reset** deletes `presets_manual.yml`, saved networks, history, alerts, pending queue and preferences. It keeps downloads, exported chatlogs, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`. Missing defaults are restored on reset. The manual template returns on the next server start.
+**Factory Reset** deletes `presets_manual.yml`, saved networks, history, alerts, pending queue and preferences. It keeps downloads, exported and archived chatlogs, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`. Missing defaults are restored on reset. The manual template returns on the next server start.
 
 ## Session auto-rejoin (`session.yml`)
 
@@ -146,12 +146,41 @@ Change these under **Settings → Chatlogs & retention**.
 | --- | --- | --- |
 | `chatlogAutoExportOnClear` | `true` | Export before clearing, including auto-clear. If the export fails, nothing is deleted. |
 | `chatlogExcludeAnnounces` | `true` | Leave XDCC bot announces out of channel exports. |
+| `chatlogArchivePruned` | `true` | Move messages beyond `HISTORY_LIMIT` to text archives. When off, they are deleted. |
 | `chatRetentionDays` | `0` (off) | Delete messages older than this many days (up to 3650). |
 
 Auto-clear runs one minute after startup and then every 24 hours. With auto-export
 on, it first saves the expiring messages of each buffer to a file ending in
-`_archive.txt`. `HISTORY_LIMIT` still applies, and messages it removes are not
-exported.
+`_archive.txt`.
+
+### Long history
+
+Each channel and conversation has three tiers. Scroll to the top of a chat to go
+back through them.
+
+1. **SQLite** keeps the newest `HISTORY_LIMIT` messages. XDCC bot announces in
+   channels have a separate limit of 200 (or `HISTORY_LIMIT` if lower), so they
+   never push out conversation.
+2. **Text archive:** `CHATLOG_DIR/archive/<network>/<target>.txt` receives the
+   messages that no longer fit. Bot announces are not archived. The format is the
+   same as in exports, with NickServ passwords masked.
+3. **Deep archives:** at 5 MiB the text file is compressed to `<target>.1.gz` and
+   older files move up to `.2.gz` and so on. The oldest of 10 is dropped.
+
+The client asks once before it opens each archive file, then loads the rest of it
+while you scroll. Names with special characters get a short hash, and a second
+network with the same name gets its own folder. Renaming a network starts a new
+folder. If an archive cannot be written, the messages stay in SQLite.
+
+**Bookmark here** saves the first visible archived message in this browser.
+Each chat has one bookmark. Use **Bookmark** in the header to return to it.
+**Unload archive & jump to latest** removes archived rows from the chat and
+releases the server's cached files for that chat unless it has a bookmark.
+The server caches up to two files, each for 15 minutes after its last use.
+It clears the cache after 15 seconds without a connected browser.
+
+Clear chat, auto-clear and Factory Reset keep the archives. Delete the files
+to remove them.
 
 ## Synced UI preferences (`ui.yml`)
 

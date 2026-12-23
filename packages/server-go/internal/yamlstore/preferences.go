@@ -26,7 +26,7 @@ type Preferences struct {
 
 func defaultPreferences() models.UiPrefs {
 	return models.UiPrefs{
-		ShowEvents: true, UserListOpen: true, NetworkSort: "alpha", NetworkOrder: []string{}, Muted: map[string]models.MuteEntry{}, KeepUnread: []string{}, Hidden: []string{},
+		ShowEvents: true, AutoScroll: true, UserListOpen: true, NetworkSort: "alpha", NetworkOrder: []string{}, Muted: map[string]models.MuteEntry{}, KeepUnread: []string{}, Hidden: []string{},
 	}
 }
 

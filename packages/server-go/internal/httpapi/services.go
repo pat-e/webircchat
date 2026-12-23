@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -25,12 +26,17 @@ type IrcService interface {
 	Send(networkID, target, text string) error
 	NickServ(networkID string, r models.NickServRequest, password string) error
 	MarkRead(networkID, target string) error
-	History(networkID, target string, before int64, limit int) ([]models.Message, error)
+	FilteredHistory(networkID, target string, before int64, limit int, filter models.HistoryFilter) ([]models.Message, error)
 	// Export writes a buffer's saved history to a text file.
 	Export(networkID, target string) (models.ChatlogExport, error)
 	// Clear deletes a buffer's history without leaving the channel. A nil
 	// export follows the chatlogAutoExportOnClear setting.
 	Clear(networkID, target string, export *bool) (models.ClearResult, error)
+	ArchiveInfo(networkID, target string) (models.ArchiveInfo, error)
+	// ArchiveMessages reads lines backwards from the end of an archive. It
+	// validates the tier and index.
+	ArchiveMessages(networkID, target, tier string, index, offset, limit int) (models.ArchivePage, error)
+	UnloadArchive(networkID, target string) error
 	// BotPresent is true unless a complete user list shows the bot left.
 	BotPresent(networkID, bot, channel string) bool
 	ScrubDebugOverlay()
@@ -151,6 +157,26 @@ func (s *Server) serviceRoutes() {
 		}
 		return s.irc.Clear(r.PathValue("id"), p.Target, p.Export)
 	})
+	route("GET /api/networks/{id}/archive/info", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		target := r.URL.Query().Get("target")
+		if !config.Atom(target) {
+			return nil, invalid("target")
+		}
+		return s.irc.ArchiveInfo(r.PathValue("id"), target)
+	})
+	route("GET /api/networks/{id}/archive/messages", s.archiveMessages)
+	route("POST /api/networks/{id}/archive/unload", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var p struct {
+			Target string `json:"target"`
+		}
+		if err := body(w, r, &p, "target"); err != nil {
+			return nil, err
+		}
+		if !config.Atom(p.Target) {
+			return nil, invalid("target")
+		}
+		return ok, s.irc.UnloadArchive(r.PathValue("id"), p.Target)
+	})
 	route("POST /api/networks/{id}/nickserv", s.nickServ)
 
 	q := s.queue
@@ -213,6 +239,31 @@ func body(w http.ResponseWriter, r *http.Request, dst any, required ...string) e
 		}
 	}
 	return p.Apply(dst, false)
+}
+
+func (s *Server) archiveMessages(w http.ResponseWriter, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	target := q.Get("target")
+	if !config.Atom(target) {
+		return nil, invalid("target")
+	}
+	index, offset, limit := 1, 0, 100
+	for name, dst := range map[string]*int{"index": &index, "offset": &offset, "limit": &limit} {
+		if q.Has(name) {
+			n, err := strconv.Atoi(q.Get(name))
+			if err != nil {
+				return nil, invalid(name)
+			}
+			*dst = n
+		}
+	}
+	if offset < 0 {
+		return nil, invalid("offset")
+	}
+	if limit < 1 || limit > 500 {
+		return nil, invalid("limit")
+	}
+	return s.irc.ArchiveMessages(r.PathValue("id"), target, q.Get("tier"), index, offset, limit)
 }
 
 func (s *Server) exportAlerts(w http.ResponseWriter, r *http.Request) {

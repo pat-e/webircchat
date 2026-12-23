@@ -50,6 +50,11 @@ type Pack struct {
 	SSL        bool   `json:"ssl,omitempty"`
 }
 
+type HistoryFilter struct {
+	HideAnnounces bool
+	HideEvents    bool
+}
+
 type Message struct {
 	ID            int64  `json:"id"`
 	NetworkID     string `json:"networkId"`
@@ -63,6 +68,11 @@ type Message struct {
 	// RawText holds an unmasked NickServ message for the in-memory debug view.
 	// It is never stored or serialized.
 	RawText string `json:"-"`
+	// IsAnnounce marks XDCC bot announces, which have their own history limit.
+	IsAnnounce bool `json:"-"`
+	// UnreadSeq identifies a message that was counted as unread until it has an
+	// ID. It is never stored.
+	UnreadSeq int64 `json:"-"`
 	// Silent notices stay in history without reopening a completed bot PM.
 	Silent bool `json:"-"`
 }
@@ -141,6 +151,7 @@ type SettingsFields struct {
 	DebugShowPasswords        bool    `json:"debugShowPasswords"`
 	ChatlogAutoExportOnClear  bool    `json:"chatlogAutoExportOnClear"`
 	ChatlogExcludeAnnounces   bool    `json:"chatlogExcludeAnnounces"`
+	ChatlogArchivePruned      bool    `json:"chatlogArchivePruned"`
 	ChatRetentionDays         int     `json:"chatRetentionDays"`
 }
 
@@ -169,6 +180,34 @@ type ChatlogExport struct {
 type ClearResult struct {
 	ChatlogExport
 	Exported bool `json:"exported"`
+}
+
+// ArchiveInfo lists a buffer's archives of pruned messages.
+type ArchiveInfo struct {
+	HasTxt       bool          `json:"hasTxt"`
+	TxtBytes     int64         `json:"txtBytes"`
+	DeepArchives []DeepArchive `json:"deepArchives"`
+}
+
+// DeepArchive is a rotated gzip archive. Index 1 is the newest.
+type DeepArchive struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
+
+// ArchivePage holds archived lines in chronological order. Their negative IDs
+// sort before all saved messages.
+type ArchivePage struct {
+	Messages []Message `json:"messages"`
+	HasMore  bool      `json:"hasMore"`
+	// NextOffset counts the lines from the end of the file to skip next.
+	NextOffset int    `json:"nextOffset"`
+	TotalLines int    `json:"totalLines"`
+	Label      string `json:"label"`
+	// Generation changes when a rotation renames the files, which makes the
+	// offsets and IDs of earlier pages invalid.
+	Generation int64 `json:"generation"`
 }
 
 type NickServRequest struct {
@@ -246,6 +285,7 @@ type UiPrefs struct {
 	Monospace           bool                 `json:"monospace" yaml:"monospace"`
 	ShowEvents          bool                 `json:"showEvents" yaml:"showEvents"`
 	HideAnnounces       bool                 `json:"hideAnnounces" yaml:"hideAnnounces"`
+	AutoScroll          bool                 `json:"autoScroll" yaml:"autoScroll"`
 	StreamerMode        bool                 `json:"streamerMode" yaml:"streamerMode"`
 	OnboardingDismissed bool                 `json:"onboardingDismissed" yaml:"onboardingDismissed"`
 	UserListOpen        bool                 `json:"userListOpen" yaml:"userListOpen"`

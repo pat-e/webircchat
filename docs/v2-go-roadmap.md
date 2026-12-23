@@ -79,6 +79,7 @@ transaction every 200 ms or 50 messages. The caller that fills a batch writes
 it, so a slow disk slows producers instead of growing memory. The callback
 receives committed messages in order with their IDs. If a batch fails, its
 messages are saved one by one so that one bad row does not lose the others.
+Pruning follows in separate steps, so that rows are archived before they are deleted.
 `Flush` commits everything added so far and `Close` drains the buffer. Batches
 of 50 store about 20,000 announcements per second on the same machine, against
 3,000 with one transaction each.

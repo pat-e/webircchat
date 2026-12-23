@@ -353,7 +353,14 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, errors.New("invalid history query"))
 		return
 	}
-	items, err := s.irc.History(id, target, before, limit)
+	enabled := func(key string) bool {
+		value := q.Get(key)
+		return value == "1" || value == "true"
+	}
+	items, err := s.irc.FilteredHistory(id, target, before, limit, models.HistoryFilter{
+		HideAnnounces: enabled("hideAnnounces"),
+		HideEvents:    enabled("hideEvents"),
+	})
 	respond(w, items, err)
 }
 

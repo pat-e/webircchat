@@ -155,6 +155,8 @@ export interface Settings {
   debugShowPasswords: boolean;
   chatlogAutoExportOnClear: boolean;
   chatlogExcludeAnnounces: boolean;
+  /** Move chat messages beyond HISTORY_LIMIT to rotating text archives. */
+  chatlogArchivePruned: boolean;
   /** 0 keeps messages until HISTORY_LIMIT. */
   chatRetentionDays: number;
 }
@@ -170,6 +172,23 @@ export interface ChatlogExport {
 }
 export interface ClearResult extends ChatlogExport {
   exported: boolean;
+}
+/** Archives of pruned messages. Index 1 is the newest compressed file. */
+export interface ArchiveInfo {
+  hasTxt: boolean;
+  txtBytes: number;
+  deepArchives: { index: number; name: string; bytes: number }[];
+}
+/** Lines in chronological order, with negative IDs that sort before saved messages. */
+export interface ArchivePage {
+  messages: Message[];
+  hasMore: boolean;
+  /** Lines to skip from the end of the file for the next page. */
+  nextOffset: number;
+  totalLines: number;
+  label: string;
+  /** Changes when a rotation renames the files. Earlier offsets and IDs are then invalid. */
+  generation: number;
 }
 export const nickServCredential = /^\s*(REGISTER|IDENTIFY|SET\s+PASSWORD|VERIFY|CONFIRM)\s+/i;
 export interface NickServRequest {
@@ -262,6 +281,7 @@ export interface UiPrefs {
   monospace: boolean;
   showEvents: boolean;
   hideAnnounces: boolean;
+  autoScroll: boolean;
   streamerMode: boolean;
   onboardingDismissed?: boolean;
   userListOpen: boolean;
@@ -275,6 +295,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   monospace: false,
   showEvents: true,
   hideAnnounces: false,
+  autoScroll: true,
   streamerMode: false,
   onboardingDismissed: false,
   userListOpen: true,
