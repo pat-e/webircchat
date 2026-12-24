@@ -400,16 +400,36 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
 	channel := params.Get("channel")
-	items, err := s.db.SearchFiltered(db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")})
+	facets, err := s.db.PackFacets()
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	// Bots spell a channel in several ways. Show each network's first spelling.
+	// Channels of the same name on other networks stay separate.
+	names := map[db.ChannelRef]string{}
+	key := func(network, channel string) db.ChannelRef {
+		return db.ChannelRef{NetworkID: network, Channel: strings.ToLower(channel)}
+	}
+	opts := db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")}
+	for i, f := range facets {
+		k := key(f.NetworkID, f.Channel)
+		if names[k] == "" {
+			names[k] = f.Channel
+		}
+		facets[i].Channel = names[k]
+		if ref := (db.ChannelRef{NetworkID: f.NetworkID, Channel: f.Channel}); names[k] == channel && channel != "" && !slices.Contains(opts.Channels, ref) {
+			opts.Channels = append(opts.Channels, ref)
+		}
+	}
+	items, err := s.db.SearchFiltered(opts)
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
 	items = slices.DeleteFunc(items, func(p models.SearchResult) bool { return !s.irc.BotPresent(p.NetworkID, p.Bot, p.Channel) })
-	facets, err := s.db.PackFacets()
-	if err != nil {
-		respond(w, nil, err)
-		return
+	for i, p := range items {
+		items[i].Channel = cmp.Or(names[key(p.NetworkID, p.Channel)], p.Channel)
 	}
 	channels, bots := []string{}, []string{}
 	for _, f := range facets {

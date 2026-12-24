@@ -83,6 +83,7 @@ func (s *Store) Send(id, target, text string) error {
 		if err := s.write(id, trailing("PART "+name, args)); err != nil || !isChannel(name) {
 			return err
 		}
+		s.left(id, name)
 		return s.SetJoined(id, name, false)
 	case "list":
 		s.push("channel_list", map[string]any{"networkId": id, "status": "loading", "channels": []any{}})

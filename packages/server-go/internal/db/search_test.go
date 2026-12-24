@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"webircchat/internal/models"
 )
@@ -291,5 +292,79 @@ func TestSearchFiltered(t *testing.T) {
 	check(t, err)
 	if len(facets) != 3 {
 		t.Fatal(facets)
+	}
+}
+
+func TestFacetsMatchDistinct(t *testing.T) {
+	d := open(t, conf(t))
+	if got, err := d.PackFacets(); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	for range 3 {
+		n := network(t, d)
+		for i := range 60 {
+			addPacks(t, d, n.ID, []string{"#a", "#A", "#b", "Bot"}[rand.IntN(4)], []string{"Bot", "bot2", "BOT3", "[x]"}[rand.IntN(4)], i+1, "file.zip")
+		}
+	}
+	want, err := list(d.sql, func(r scanner) (f PackFacet, err error) {
+		err = r.Scan(&f.NetworkID, &f.Channel, &f.Bot)
+		return f, err
+	},
+		"SELECT DISTINCT networkId,channel,bot FROM channel_packs ORDER BY channel,networkId,bot")
+	check(t, err)
+	got, err := d.PackFacets()
+	check(t, err)
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearchDoesNotNeedTheWriter(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	addPacks(t, d, n.ID, "#a", "Bot", 1, "file.zip")
+	tx, err := d.sql.Begin() // Chat uses the only write connection.
+	check(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec("DELETE FROM channel_packs")
+	check(t, err)
+	done := make(chan string, 1)
+	go func() {
+		found, err := d.Search("file")
+		facets, err2 := d.PackFacets()
+		count, err3 := d.PackCount()
+		done <- fmt.Sprint(len(found), len(facets), count, err, err2, err3)
+	}()
+	select {
+	case got := <-done:
+		if got != "1 1 1 <nil> <nil> <nil>" {
+			t.Fatal(got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("search waits for the writer")
+	}
+	if _, err = d.reader.Exec("DELETE FROM channel_packs"); err == nil {
+		t.Fatal("reader can write")
+	}
+}
+
+// Without these seeks, every search reads the whole index.
+func TestSearchPlans(t *testing.T) {
+	d := open(t, conf(t))
+	for query, want := range map[string][]string{
+		"SELECT id FROM channel_packs p WHERE p.bot = 'Bot' ORDER BY p.updatedAt DESC LIMIT 500": {"channel_packs_bot_updated (bot=?)"},
+		packFacets: {"channel_packs_facets (channel=? AND networkId=? AND bot>?)", "channel_packs_facets (channel=? AND networkId>?)", "channel_packs_facets (channel>?)"},
+	} {
+		plan, err := list(d.reader, func(r scanner) (step string, err error) {
+			var skip int
+			err = r.Scan(&skip, &skip, &skip, &step)
+			return step, err
+		}, "EXPLAIN QUERY PLAN "+query)
+		check(t, err)
+		for _, seek := range want {
+			if !strings.Contains(strings.Join(plan, "\n"), seek) || strings.Contains(strings.Join(plan, "\n"), "TEMP B-TREE") {
+				t.Errorf("%s:\n%s", seek, strings.Join(plan, "\n"))
+			}
+		}
 	}
 }

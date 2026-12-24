@@ -522,6 +522,10 @@ func TestSearchFacets(t *testing.T) {
 	for i := range 501 {
 		add("#THE.SOURCE", "Source", fmt.Sprintf("new.%d.zip", i), 100+i)
 	}
+	add("#Zombie-Warez", "ZombieTwo", "old.four.zip", 6) // Another spelling.
+	other, err := f.db.SaveNetwork("", config.Patch{"host": []byte(`"other.test"`)})
+	must(t, err)
+	batch = append(batch, models.Message{NetworkID: other.ID, Target: "#ZOMBIE-WAREZ", DetectedPacks: []models.Pack{{Bot: "Elsewhere", PackNumber: 1, Filename: "elsewhere.zip"}}})
 	_, err = f.db.SaveMessagesBatch(batch)
 	must(t, err)
 
@@ -536,17 +540,18 @@ func TestSearchFacets(t *testing.T) {
 		must(t, json.Unmarshal([]byte(f.request("GET", "/api/xdcc/search?"+query, "", "", 200)), &r))
 		return r
 	}
-	all := []string{"#THE.SOURCE", "#zombie-warez"}
+	all := []string{"#THE.SOURCE", "#ZOMBIE-WAREZ", "#Zombie-Warez"}
 	for _, c := range []struct {
 		query, channel string
 		count          int
 		bots           []string
 	}{
-		{"q=", "#THE.SOURCE", 500, []string{"Source", "ZombieOne", "ZombieTwo"}},
-		{"q=&channel=%23zombie-warez", "#zombie-warez", 3, []string{"ZombieOne", "ZombieTwo"}},
-		{"q=&bot=zombieone", "#zombie-warez", 2, []string{"Source", "ZombieOne", "ZombieTwo"}},
-		{"q=three&channel=%23zombie-warez&bot=ZombieTwo", "#zombie-warez", 1, []string{"ZombieOne", "ZombieTwo"}},
-		{"q=three&channel=%23zombie-warez&bot=ZombieOne", "#zombie-warez", 0, []string{"ZombieOne", "ZombieTwo"}},
+		{"q=", "#THE.SOURCE", 500, []string{"Elsewhere", "Source", "ZombieOne", "ZombieTwo"}},
+		{"q=&channel=%23ZOMBIE-WAREZ", "#ZOMBIE-WAREZ", 1, []string{"Elsewhere"}},
+		{"q=&channel=%23Zombie-Warez", "#Zombie-Warez", 4, []string{"ZombieOne", "ZombieTwo"}},
+		{"q=&bot=zombieone", "#Zombie-Warez", 2, []string{"Elsewhere", "Source", "ZombieOne", "ZombieTwo"}},
+		{"q=three&channel=%23Zombie-Warez&bot=ZombieTwo", "#Zombie-Warez", 1, []string{"ZombieOne", "ZombieTwo"}},
+		{"q=three&channel=%23Zombie-Warez&bot=ZombieOne", "#Zombie-Warez", 0, []string{"ZombieOne", "ZombieTwo"}},
 	} {
 		got := search(c.query)
 		if len(got.Results) != c.count || !slices.Equal(got.Channels, all) || !slices.Equal(got.Bots, c.bots) {

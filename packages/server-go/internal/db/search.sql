@@ -13,5 +13,4 @@ WHEN old.id IS NOT new.id OR old.filename IS NOT new.filename OR old.bot IS NOT 
  INSERT INTO pack_search(pack_search,rowid,filename,bot,channel) VALUES('delete',old.id,old.filename,old.bot,old.channel);
  INSERT INTO pack_search(rowid,filename,bot,channel) VALUES(new.id,new.filename,new.bot,new.channel);
 END;
-CREATE INDEX IF NOT EXISTS recent_packs ON channel_packs(updatedAt DESC);
 INSERT INTO pack_search(pack_search) VALUES('rebuild');

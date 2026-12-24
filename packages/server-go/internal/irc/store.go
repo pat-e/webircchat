@@ -48,6 +48,7 @@ type network struct {
 	usersTimers map[string]*time.Timer
 	// Channels with a complete user list. Presence is unknown for the others.
 	listed    map[string]bool
+	left      map[string]time.Time // channels whose packs will be removed
 	completed map[string]time.Time
 	// Unread messages by lowercase target. The counters of a buffer always
 	// match its rows here.
@@ -122,7 +123,11 @@ func (s *Store) network(id string) (*network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &network{searches: map[string]*searchSession{}, usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
+	left, err := s.db.LeftChannels(id)
+	if err != nil {
+		return nil, err
+	}
+	n := &network{left: left, searches: map[string]*searchSession{}, usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
 		NetworkID: id, Nick: saved.Nick, Status: Disconnected, Buffers: []models.BufferState{newBuffer(models.Status)},
 	}}
 	s.networks[id] = n

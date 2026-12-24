@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"webircchat/internal/config"
 	"webircchat/internal/models"
@@ -315,7 +316,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 
 func (d *DB) PackCount() (int, error) {
 	var n int
-	err := d.sql.QueryRow("SELECT COUNT(*) FROM channel_packs").Scan(&n)
+	err := d.reader.QueryRow("SELECT COUNT(*) FROM channel_packs").Scan(&n)
 	return n, err
 }
 
@@ -327,8 +328,55 @@ func (d *DB) PackInfo(id, bot string, number int) (string, *int64, error) {
 }
 
 func (d *DB) ChannelBots(id, channel string) ([]string, error) {
-	return list(d.sql, func(r scanner) (string, error) { var bot string; err := r.Scan(&bot); return bot, err },
-		"SELECT DISTINCT bot FROM channel_packs WHERE networkId=? AND channel=? COLLATE NOCASE", id, channel)
+	facets, err := d.PackFacets()
+	bots := []string{}
+	for _, f := range facets {
+		if f.NetworkID == id && strings.EqualFold(f.Channel, channel) {
+			bots = append(bots, f.Bot)
+		}
+	}
+	return bots, err
+}
+
+// MarkLeft remembers when the user left a channel, across restarts.
+func (d *DB) MarkLeft(id, channel string, at time.Time) error {
+	_, err := d.sql.Exec("INSERT INTO left_channels VALUES(?,?,?) ON CONFLICT DO NOTHING", id, channel, at.UnixMilli())
+	return err
+}
+
+func (d *DB) ClearLeft(id, channel string) error {
+	_, err := d.sql.Exec("DELETE FROM left_channels WHERE networkId=? AND channel=?", id, channel)
+	return err
+}
+
+func (d *DB) LeftChannels(id string) (map[string]time.Time, error) {
+	type row struct {
+		channel string
+		at      int64
+	}
+	rows, err := list(d.sql, func(r scanner) (v row, err error) { err = r.Scan(&v.channel, &v.at); return v, err },
+		"SELECT channel,leftAt FROM left_channels WHERE networkId=?", id)
+	left := map[string]time.Time{}
+	for _, v := range rows {
+		left[v.channel] = time.UnixMilli(v.at)
+	}
+	return left, err
+}
+
+// DropPacks deletes up to limit packs, or moves them to another channel, and
+// returns their number. Small steps keep chat responsive during large removals.
+func (d *DB) DropPacks(f PackFacet, moveTo string, limit int) (int, error) {
+	const packs = " WHERE id IN (SELECT id FROM channel_packs WHERE channel=? AND networkId=? AND bot=? LIMIT ?)"
+	query, args := "DELETE FROM channel_packs"+packs, []any{f.Channel, f.NetworkID, f.Bot, limit}
+	if moveTo != "" {
+		query, args = "UPDATE channel_packs SET channel=?"+packs, append([]any{moveTo}, args...)
+	}
+	res, err := d.sql.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (d *DB) PruneBotPacks(id, bot, channel string) error {

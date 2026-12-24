@@ -51,7 +51,7 @@ func network(t testing.TB, d *DB) models.Network {
 
 func TestSchema(t *testing.T) {
 	d := open(t, conf(t))
-	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "busy_timeout": "5000", "cache_size": "-16000", "temp_store": "2", "foreign_keys": "1"} {
+	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "busy_timeout": "5000", "cache_size": "-16000", "temp_store": "2", "foreign_keys": "1", "auto_vacuum": "2", "journal_size_limit": "16777216"} {
 		var got string
 		check(t, d.sql.QueryRow("PRAGMA "+name).Scan(&got))
 		if got != want {

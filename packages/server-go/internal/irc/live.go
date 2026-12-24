@@ -36,10 +36,11 @@ type Hooks struct {
 
 type engine struct {
 	*Store
-	hooks        Hooks
-	retry, grace time.Duration
-	mu           sync.Mutex
-	workers      map[string]*worker
+	hooks Hooks
+	// Packs outlive a bot for grace, and a channel that the user left for leave.
+	retry, grace, leave time.Duration
+	mu                  sync.Mutex
+	workers             map[string]*worker
 }
 
 type worker struct {
@@ -58,8 +59,11 @@ func (s *Store) Start(files *yamlstore.Store, hooks Hooks) error {
 	if err != nil {
 		return err
 	}
-	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, grace: 10 * time.Second, workers: map[string]*worker{}}
+	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, grace: 10 * time.Second, leave: time.Minute, workers: map[string]*worker{}}
 	s.session, s.ui, s.transport = session, files.UI, e
+	if err := s.findLeft(); err != nil {
+		return err
+	}
 	for _, n := range networks {
 		connected, known, _ := session.Get(n.ID)
 		// An explicit disconnect (including a ban) overrides startup defaults.
@@ -371,6 +375,7 @@ func (c *connection) serve(ctx context.Context, w *worker) error {
 				c.flushJoins()
 			}
 			c.pruneDeparted(now)
+			c.pruneLeft(now)
 		}
 	}
 	return ctx.Err()

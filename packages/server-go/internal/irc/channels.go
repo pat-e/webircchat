@@ -168,8 +168,12 @@ func (c *connection) membership(command, nick string, p []string) {
 	if own {
 		c.SetJoined(c.ID, ch, join)
 		if join {
+			c.forgetLeft(c.ID, ch)
 			c.alerts.ResolveByKey("chan:"+c.ID+":"+key, "Joined "+ch)
 		} else {
+			if command == "PART" {
+				c.left(c.ID, ch)
+			}
 			delete(c.names, key)
 		}
 	} else if join {

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,11 @@ var searchSchema string
 
 type DB struct {
 	sql *sql.DB
+	// reader serves pack searches, so that a slow one cannot hold up chat.
+	reader *sql.DB
+	shrink chan struct{}
+	// UntrackedLeft is set once, when the database predates left_channels.
+	UntrackedLeft bool
 	// Serialize read-modify-write operations and advance pruning only on commit.
 	mu                 sync.Mutex
 	settings, defaults models.Settings
@@ -45,23 +51,39 @@ func Open(c config.Config) (*DB, error) {
 	if err := os.MkdirAll(c.ConfigDir, 0755); err != nil {
 		return nil, err
 	}
-	conn, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
+	path := filepath.Join(c.ConfigDir, "webircchat.db")
+	conn, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}
 	// v1 uses one connection. Keep its connection-local PRAGMAs on all queries.
 	conn.SetMaxOpenConns(1)
-	d := &DB{sql: conn, defaults: c.Defaults, history: c.History, sincePrune: map[string]int{}}
+	d := &DB{sql: conn, defaults: c.Defaults, history: c.History, sincePrune: map[string]int{}, shrink: make(chan struct{}, 1)}
 	if err = d.initialize(); err != nil {
 		conn.Close()
 		return nil, err
 	}
+	if err = d.allowShrinking(path); err != nil {
+		slog.Warn("Cannot convert the database yet, so it will not shrink", "error", err)
+	}
+	d.reader, err = sql.Open("sqlite", path+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(2)&_pragma=cache_size(-8000)")
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	d.reader.SetMaxOpenConns(4)
 	return d, nil
 }
 
-func (d *DB) Close() error { return d.sql.Close() }
+// Close ends with the writer, whose last connection checkpoints the WAL.
+func (d *DB) Close() error { return errors.Join(d.reader.Close(), d.sql.Close()) }
 
 func (d *DB) initialize() error {
+	var tracked bool
+	if err := d.sql.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='left_channels')").Scan(&tracked); err != nil {
+		return err
+	}
+	d.UntrackedLeft = !tracked
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
 	}
@@ -101,10 +123,15 @@ func (d *DB) initialize() error {
 			"channel_packs_updated ON channel_packs(updatedAt DESC)",
 			"channel_packs_channel_updated ON channel_packs(channel, updatedAt DESC)",
 			"channel_packs_facets ON channel_packs(channel, networkId, bot)",
+			"channel_packs_bot_updated ON channel_packs(bot, updatedAt DESC)",
 		} {
 			if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS " + index); err != nil {
 				return err
 			}
+		}
+		// An older copy of channel_packs_updated only slows down writes.
+		if _, err := tx.Exec("DROP INDEX IF EXISTS recent_packs"); err != nil {
+			return err
 		}
 		// Create and fill the search index once. It is absent from v1 databases.
 		var indexed bool

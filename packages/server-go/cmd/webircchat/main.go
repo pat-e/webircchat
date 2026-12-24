@@ -101,8 +101,10 @@ func run() error {
 			}
 		})
 	}()
-	// Finish the sweep before the deferred calls above close the database.
-	defer func() { stop(); <-swept }()
+	maintained := make(chan struct{})
+	go func() { defer close(maintained); d.Maintain(ctx) }()
+	// Finish both before the deferred calls above close the database.
+	defer func() { stop(); <-swept; <-maintained }()
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
 	slog.Info("WebIRCChat listening", "address", srv.Addr, "basePath", c.BasePath)

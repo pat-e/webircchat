@@ -6,6 +6,11 @@ the mounts, then `su-exec` runs the server and its extractors under a single
 
 ## Upgrading from an earlier version
 
+The first start of v1.2.14 or later rewrites `webircchat.db` once, so that it can
+return unused space to the disk later. This usually takes seconds and needs free space of
+about three times the database size. Without it, the server starts normally and
+tries again at the next start.
+
 Before replacing the container, record the old image tag or digest. Stop the
 service and copy its config, including any SQLite WAL and SHM files. For the
 repository Compose layout, run the following in the project directory with a
