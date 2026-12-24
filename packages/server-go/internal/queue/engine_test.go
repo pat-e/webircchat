@@ -160,7 +160,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(v)
 	}
 	f.HandleNotice(f.net, "bot", "You already requested that pack")
-	if v = f.get(v.ID); v.Status != "waiting_bot" || v.QueuePosition != nil {
+	if v = f.get(v.ID); v.Status != "waiting_bot" || v.QueuePosition == nil || *v.QueuePosition != 3 {
 		t.Fatal(v)
 	}
 	b.offer("SEND", "file.bin", 6)
@@ -183,6 +183,49 @@ func TestLifecycle(t *testing.T) {
 	}
 	if calls := f.calls(); calls != "started Bot,completed Bot" {
 		t.Fatal(calls)
+	}
+}
+
+func TestSlowBotAcknowledgement(t *testing.T) {
+	for _, notice := range []string{
+		"Pack #52384 is being prepared, please wait...",
+		"Preparing queued file from irc.coreirc.net: American Dad 2005 S22",
+		"You are already waiting for pack #57855",
+		"All slots full (10/10). Queued (position 1/5, total queue: 44/1000)",
+		"Preparing file",
+		"Position: 12",
+	} {
+		t.Run(notice, func(t *testing.T) {
+			f, b := ready(t)
+			id := f.add(52384).ID
+			f.calls()
+			f.HandleNotice(f.net, "Bot", notice)
+			f.expire()
+			if v := f.get(id); v.Status != "waiting_bot" || v.StatusMessage != notice || v.Retries != 0 || f.calls() != "" {
+				t.Fatal(v)
+			}
+			b.send("late.bin", []byte("late"))
+			f.reach(id, "completed")
+		})
+	}
+}
+
+func TestBotQueueUpdates(t *testing.T) {
+	f, _ := ready(t)
+	id := f.add(5).ID
+	for _, notice := range []string{"Preparing queued file from irc.coreirc.net", "Pack #5 is being prepared", "Sending pack #5"} {
+		f.HandleNotice(f.net, "Bot", "Queued (position 1/5, total queue: 44/1000)")
+		if v := f.get(id); v.QueuePosition == nil || *v.QueuePosition != 1 {
+			t.Fatal(v)
+		}
+		f.HandleNotice(f.net, "Bot", notice)
+		if v := f.get(id); v.Status != "waiting_bot" || v.StatusMessage != notice || v.QueuePosition != nil {
+			t.Fatal(v)
+		}
+	}
+	f.HandleNotice(f.net, "Bot", "Invalid pack, removed from queue")
+	if v := f.get(id); v.Status != "failed" {
+		t.Fatal(v)
 	}
 }
 

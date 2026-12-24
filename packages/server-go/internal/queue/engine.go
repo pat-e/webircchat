@@ -109,9 +109,9 @@ func (q *Queue) tick() {
 	bots := map[string]int{}
 	bot := func(t models.Transfer) string { return t.NetworkID + " " + strings.ToLower(t.Bot) }
 	for i, t := range q.items {
-		if q.waitingForBot(t) &&
+		if t.Status == "requesting" && q.waitingForBot(t) &&
 			now()-t.UpdatedAt > int64(s.RequestTimeoutSec)*1000 {
-			if t.Status == "requesting" && q.usesSSL(t.ID) {
+			if q.usesSSL(t.ID) {
 				q.state(t.ID).plain = true // The bot may ignore unknown commands.
 			}
 			q.fail(i, "Request timed out", true)
@@ -210,7 +210,8 @@ var (
 	noPack      = regexp.MustCompile(`(?i)invalid pack|no such pack|pack .*not found`)
 	noSSL       = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported|try.*xdcc send|usage.*xdcc`)
 	noCommand   = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported`)
-	botQueue    = regexp.MustCompile(`(?i)queue|slots? full|already requested|sending you`)
+	botQueue    = regexp.MustCompile(`(?i)queue|slots? full|all slots|already (?:requested|waiting|queued)|sending (?:you|pack)|being prepared|preparing\b|please wait|position\D{0,15}\d+`)
+	botStaging  = regexp.MustCompile(`(?i)\b(?:preparing|being prepared|sending)\b`)
 	botPosition = regexp.MustCompile(`(?i)position\D{0,15}(\d+)`)
 )
 
@@ -240,8 +241,10 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 	case requesting && noCommand.MatchString(text):
 		q.fail(i, text, false)
 	case botQueue.MatchString(text):
-		var position *int
-		if m := botPosition.FindStringSubmatch(text); m != nil {
+		position := q.items[i].QueuePosition
+		if botStaging.MatchString(text) {
+			position = nil
+		} else if m := botPosition.FindStringSubmatch(text); m != nil {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 				position = &n
 			}
