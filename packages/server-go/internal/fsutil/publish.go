@@ -47,6 +47,65 @@ func Publish(ctx context.Context, source, dir, name string) (string, error) {
 	}
 }
 
+// PublishMerge publishes extracted output like Publish, merging existing
+// directories without following symlinks. A merged wrapper with one child
+// returns that child's published path. Completed moves survive a later error.
+func PublishMerge(ctx context.Context, source, dir, name string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return Publish(ctx, source, dir, name)
+	}
+
+	dest := filepath.Join(dir, name)
+	if err = reserve(dest, true); err == nil {
+		if err = Move(ctx, source, dest); err != nil {
+			return "", errors.Join(err, RemoveAll(dest))
+		}
+		return dest, nil
+	} else if !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	info, err = os.Lstat(dest)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return Publish(ctx, source, dir, name)
+	}
+
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return "", err
+	}
+	result := dest
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		publish := Publish
+		if e.IsDir() {
+			publish = PublishMerge
+		}
+		path, err := publish(ctx, filepath.Join(source, e.Name()), dest, e.Name())
+		if err != nil {
+			return "", err
+		}
+		if len(entries) == 1 {
+			result = path
+		}
+	}
+	if err := RemoveAll(source); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
 func reserve(path string, dir bool) error {
 	if dir {
 		return os.Mkdir(path, 0777)

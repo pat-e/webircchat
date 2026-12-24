@@ -29,14 +29,15 @@ import (
 )
 
 type fixture struct {
-	t      *testing.T
-	server *httptest.Server
-	db     *db.DB
-	files  *yamlstore.Store
-	alerts *alerts.Manager
-	irc    *irc.Store
-	queue  *queue.Queue
-	wire   *wire
+	t         *testing.T
+	server    *httptest.Server
+	db        *db.DB
+	files     *yamlstore.Store
+	alerts    *alerts.Manager
+	irc       *irc.Store
+	queue     *queue.Queue
+	wire      *wire
+	downloads string
 }
 
 // wire is a transport that records what would be sent.
@@ -69,7 +70,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func setup(t *testing.T, base, user, password string) fixture {
+func setup(t *testing.T, base, user, password string, seed ...func(*db.DB)) fixture {
 	t.Helper()
 	c, err := config.Load()
 	must(t, err)
@@ -77,6 +78,9 @@ func setup(t *testing.T, base, user, password string) fixture {
 	c.BasePath, c.Username, c.Password = base, user, password
 	d, err := db.Open(c)
 	must(t, err)
+	for _, initDB := range seed {
+		initDB(d)
+	}
 	root := t.TempDir()
 	dist := filepath.Join(root, "packages/client/dist")
 	must(t, os.MkdirAll(dist, 0755))
@@ -95,7 +99,8 @@ func setup(t *testing.T, base, user, password string) fixture {
 	line := &wire{}
 	chat := irc.New(d, a, hub.Push, line)
 	chat.ChatlogDir = c.ChatlogDir
-	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(t.TempDir(), t.TempDir()))
+	downloads := t.TempDir()
+	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(downloads, t.TempDir()))
 	must(t, err)
 	chat.Request = q.Request
 	api := New(Options{c, d, files, hub, a, chat, q})
@@ -108,7 +113,7 @@ func setup(t *testing.T, base, user, password string) fixture {
 		a.Close()
 		d.Close()
 	})
-	return fixture{t, server, d, files, a, chat, q, line}
+	return fixture{t, server, d, files, a, chat, q, line, downloads}
 }
 
 func (f fixture) request(method, path, body, auth string, status int) string {

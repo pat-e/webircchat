@@ -88,6 +88,16 @@ export interface NetworkState {
   nickSince?: number;
   buffers: BufferState[];
 }
+export interface DuplicateCheckRequest {
+  networkId: string;
+  bot: string;
+  packNumber: number;
+  filename?: string;
+}
+export type DuplicateCheckResult =
+  | { duplicate: false }
+  | { duplicate: true; filename: string; existingPath: string; completedAt?: number };
+
 export interface Transfer {
   id: string;
   networkId: string;

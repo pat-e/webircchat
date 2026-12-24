@@ -50,6 +50,7 @@ type IrcService interface {
 type QueueService interface {
 	Transfers() []models.Transfer
 	Transfer(id string) (models.Transfer, error)
+	CheckDuplicate(queue.DuplicateCheckRequest) queue.DuplicateCheckResult
 	Enqueue(queue.Request) (models.Transfer, error)
 	Import(text string, defaults queue.Request) ([]models.Transfer, error)
 	Pause(id string) (models.Transfer, error)
@@ -181,6 +182,7 @@ func (s *Server) serviceRoutes() {
 
 	q := s.queue
 	route("GET /api/xdcc/transfers", func(http.ResponseWriter, *http.Request) (any, error) { return q.Transfers(), nil })
+	route("POST /api/xdcc/check-duplicate", s.checkDuplicate)
 	route("POST /api/xdcc/transfers", s.enqueue)
 	for pattern, fn := range map[string]func(string) (models.Transfer, error){
 		"GET /api/xdcc/transfers/{id}":         q.Transfer,
@@ -395,6 +397,34 @@ func (s *Server) nickServ(w http.ResponseWriter, r *http.Request) (any, error) {
 		s.hub.Push("settings_update", v.Public())
 	}
 	return ok, nil
+}
+
+func (s *Server) checkDuplicate(w http.ResponseWriter, r *http.Request) (any, error) {
+	var p struct {
+		queue.DuplicateCheckRequest
+		Items []queue.DuplicateCheckRequest `json:"items"`
+	}
+	if err := body(w, r, &p); err != nil {
+		return nil, err
+	}
+	single := p.Items == nil
+	if single {
+		p.Items = []queue.DuplicateCheckRequest{p.DuplicateCheckRequest}
+	}
+	results := make([]queue.DuplicateCheckResult, len(p.Items))
+	for i, item := range p.Items {
+		if !config.Atom(item.Bot) || item.PackNumber < 1 || !config.Line(item.Filename) {
+			return nil, invalid("pack")
+		}
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		results[i] = s.queue.CheckDuplicate(item)
+	}
+	if single {
+		return results[0], nil
+	}
+	return results, nil
 }
 
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) (any, error) {

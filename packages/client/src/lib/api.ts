@@ -4,6 +4,8 @@ import type {
   ChannelRequestRule,
   ChatlogExport,
   ClearResult,
+  DuplicateCheckRequest,
+  DuplicateCheckResult,
   Message,
   NetworkState,
   NickServRequest,
@@ -238,6 +240,11 @@ export const api = {
   read: (id: string, target: string) => request<{ ok: true }>("POST", `/networks/${enc(id)}/read`, { target }),
   exportChatlog: (networkId: string, target: string) => request<ChatlogExport>("POST", `/networks/${enc(networkId)}/export`, { target }),
   clearChat: (networkId: string, target: string) => request<ClearResult>("POST", `/networks/${enc(networkId)}/clear`, { target }),
+  checkDuplicate: async (items: DuplicateCheckRequest[]) => {
+    const body = items.length === 1 ? items[0] : { items };
+    const result = await request<DuplicateCheckResult | DuplicateCheckResult[]>("POST", "/xdcc/check-duplicate", body, AbortSignal.timeout(5000));
+    return Array.isArray(result) ? result : [result];
+  },
   enqueue: (networkId: string, channel: string, bot: string, packNumber: number, filename?: string) =>
     request<Transfer>("POST", "/xdcc/transfers", { networkId, channel, bot, packNumber, ...(filename ? { filename } : {}) }),
   pause: (id: string) => request<Transfer>("POST", `/xdcc/transfers/${enc(id)}/pause`),

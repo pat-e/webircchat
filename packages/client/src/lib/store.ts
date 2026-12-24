@@ -7,6 +7,8 @@ import {
   type BufferState,
   type ChannelListItem,
   type ChannelRequestRule,
+  type DuplicateCheckRequest,
+  type DuplicateCheckResult,
   type Message,
   type MuteEntry,
   type MutePreset,
@@ -131,6 +133,7 @@ export interface AppState {
   firstRunOpen: boolean;
   channelList: Events["channel_list"] | null;
   channelListCache: Record<string, ChannelListItem[]>;
+  duplicatePrompts: { matches: Extract<DuplicateCheckResult, { duplicate: true }>[]; resolve: (confirmed: boolean) => void }[];
   channelRequestHelper: ChannelRequestHelperState | null;
 }
 
@@ -267,6 +270,7 @@ let state: AppState = {
   firstRunOpen: false,
   channelList: null,
   channelListCache: {},
+  duplicatePrompts: [],
   channelRequestHelper: null,
 };
 const listeners = new Set<() => void>();
@@ -1365,6 +1369,23 @@ export async function refreshRequestRules(signal?: AbortSignal) {
   } catch {
     // Keep the last known rules if the server is unavailable.
   }
+}
+
+export async function confirmDownloads(items: DuplicateCheckRequest[]): Promise<boolean> {
+  if (!items.length) return true;
+  const results: DuplicateCheckResult[] = await api.checkDuplicate(items).catch(() => []);
+  const matches = results.filter((result) => result?.duplicate === true);
+  if (!matches.length) return true;
+  return new Promise((resolve) => {
+    setState({ duplicatePrompts: [...getState().duplicatePrompts, { matches, resolve }] });
+  });
+}
+
+export function answerDuplicatePrompt(confirmed: boolean) {
+  const [prompt, ...rest] = getState().duplicatePrompts;
+  if (!prompt) return;
+  setState({ duplicatePrompts: rest });
+  prompt.resolve(confirmed);
 }
 
 export function openChannelRequestHelper(helper: ChannelRequestHelperState) {

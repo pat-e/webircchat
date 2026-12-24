@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Check, Download, Loader2, MessageSquare, RefreshCw,
 import { findChannelRequestRule, type SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatBytes, parseSizeText } from "../lib/format";
-import { errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
+import { confirmDownloads, errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 type SortKey = "filename" | "size" | "bot" | "packNumber";
@@ -74,6 +74,7 @@ export function SearchView() {
     try {
       const nets = getState().networks;
       const net = (r.networkId && nets.find((n) => n.id === r.networkId)) || nets.find((n) => n.host.toLowerCase() === r.host.toLowerCase());
+      if (!(await confirmDownloads([{ networkId: net?.id ?? "", bot: r.bot, packNumber: r.packNumber, filename: r.filename || undefined }]))) return;
       const cmd = `xdcc send #${r.packNumber}`;
       const out = net
         ? await api.importPaste({ text: cmd, networkId: net.id, channel: r.channel || undefined, bot: r.bot, filename: r.filename || undefined })

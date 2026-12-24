@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Check, Download, Loader2, MessageSquare } from "
 import { findChannelRequestRule, type Message, type Pack } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatTime, isChannel, nickColor } from "../lib/format";
-import { guard, openChannelRequestHelper, toast, useStore } from "../lib/store";
+import { confirmDownloads, guard, openChannelRequestHelper, toast, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { cx } from "./ui";
 
@@ -144,6 +144,8 @@ function PackChips({ m }: { m: Message }) {
 
   const queue = async (packs: Pack[]) => {
     setBusy(packs.length === 1 ? key(packs[0]) : "all");
+    const items = packs.map(({ bot, packNumber, filename }) => ({ networkId: m.networkId, bot, packNumber, filename }));
+    if (!(await confirmDownloads(items))) return setBusy(null);
     let ok = 0;
     for (const p of packs) {
       const t = await guard(api.enqueue(m.networkId, channel, p.bot, p.packNumber, p.filename));

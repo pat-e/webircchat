@@ -112,3 +112,47 @@ func TestPublishAcrossDevices(t *testing.T) {
 		t.Fatal("source not removed")
 	}
 }
+
+func TestPublishMerge(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "tree"), t.TempDir()
+	dest := filepath.Join(dst, "tree")
+	write(t, filepath.Join(dest, "sub/a.txt"), "old")
+	write(t, filepath.Join(src, "sub/a.txt"), "new")
+	write(t, filepath.Join(src, "b.txt"), "b")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := PublishMerge(ctx, src, dst, "tree"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	path, err := PublishMerge(t.Context(), src, dst, "tree")
+	check(t, err)
+	if path != dest {
+		t.Fatal(path)
+	}
+	same(t, filepath.Join(dest, "sub/a.txt"), "old")
+	same(t, filepath.Join(dest, "sub/a (1).txt"), "new")
+	same(t, filepath.Join(dest, "b.txt"), "b")
+	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("source still present", err)
+	}
+}
+
+func TestPublishMergeNonDirectoryDestination(t *testing.T) {
+	dst, outside := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(dst, "file"), "original")
+	check(t, os.Symlink(outside, filepath.Join(dst, "link")))
+	for _, name := range []string{"file", "link"} {
+		src := filepath.Join(t.TempDir(), "tree")
+		write(t, filepath.Join(src, "child"), "new")
+		path, err := PublishMerge(t.Context(), src, dst, name)
+		check(t, err)
+		if path != filepath.Join(dst, name+" (1)") {
+			t.Fatal(path)
+		}
+		same(t, filepath.Join(path, "child"), "new")
+	}
+	same(t, filepath.Join(dst, "file"), "original")
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}

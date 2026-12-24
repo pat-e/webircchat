@@ -80,6 +80,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/xdcc/check-duplicate")) return Response.json({ duplicate: false });
       const body = url.includes("/messages")
         ? history
         : url.includes("/state")
@@ -128,6 +129,8 @@ it("renders chat, formatting, pack buttons, transfer bar and the other views", a
   const queue = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Queue #12"))!;
   await act(async () => queue.click());
   await flush();
+  expect(calls).toContain("POST /api/xdcc/check-duplicate");
+  expect(host.textContent).not.toContain("Already downloaded");
   expect(calls).toContain("POST /api/xdcc/transfers");
 
   for (const [tab, expected] of [
@@ -200,6 +203,80 @@ const lastPayload = (path: string) => {
   const call = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(path)).at(-1);
   return JSON.parse(String(call?.[1]?.body));
 };
+
+const duplicate = { duplicate: true, filename: "Some.File.mkv", existingPath: "/downloads/Some.File.mkv" };
+
+it("waits for confirmation before re-downloading a chat pack and lets Cancel abort", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "chat" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  const queue = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Queue #12"))!;
+  for (const action of ["Cancel", "Re-download anyway"]) {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(duplicate));
+    await act(async () => queue.click());
+    const dialog = host.querySelector('[role="dialog"][aria-label="Already downloaded"]')!;
+    expect(dialog.textContent).toContain(duplicate.existingPath);
+    expect(calls).not.toContain("POST /api/xdcc/transfers");
+    const button = [...dialog.querySelectorAll("button")].find((b) => b.textContent === action)!;
+    await act(async () => button.click());
+    expect(host.contains(dialog)).toBe(false);
+    if (action === "Cancel") expect(calls).not.toContain("POST /api/xdcc/transfers");
+  }
+  expect(calls.filter((c) => c === "POST /api/xdcc/transfers")).toHaveLength(1);
+});
+
+it("checks the Search result before import and keeps queuing available if the check fails", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const pack = { networkId: "n1", bot: "Bot", packNumber: 8, filename: duplicate.filename };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes("/xdcc/search")) {
+      return Response.json({ results: [{ ...pack, source: "local", host: "irc.example.net", channel: "#packs" }] });
+    }
+    return original(url, init);
+  });
+  setState({ view: "search" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(duplicate));
+  await click("Queue");
+  expect(lastPayload("/xdcc/check-duplicate")).toEqual(pack);
+  expect(host.textContent).toContain("Already downloaded");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(calls).not.toContain("POST /api/xdcc/import");
+  vi.mocked(fetch).mockRejectedValueOnce(new Error("Check unavailable"));
+  await click("Queue");
+  expect(lastPayload("/xdcc/import")).toMatchObject({ text: "xdcc send #8", filename: duplicate.filename });
+});
+
+it("checks Quick Import as a batch and confirms all matching filenames together", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "downloads" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const text = "ircs://irc.example.net/chat\n/msg Bot xdcc batch #1-2";
+  typeValue(host.querySelector("textarea")!, text);
+  const requests = [1, 2].map((packNumber) => ({ bot: "Bot", packNumber }));
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ urls: [{ host: "irc.example.net", port: 6697, tls: true, channels: ["#chat"] }], requests }));
+  await click("Parse");
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([duplicate, { ...duplicate, filename: "other.zip", existingPath: "/downloads/other.zip" }]));
+  await click("Queue All (2)");
+  expect(lastPayload("/xdcc/check-duplicate")).toEqual({ items: requests.map((r) => ({ ...r, networkId: "n1" })) });
+  const dialog = host.querySelector('[role="dialog"][aria-label="Already downloaded"]')!;
+  expect(dialog.textContent).toContain("Some.File.mkv");
+  expect(dialog.textContent).toContain("other.zip");
+  expect(calls).not.toContain("POST /api/xdcc/import");
+  await click("Re-download anyway");
+  expect(lastPayload("/xdcc/import")).toEqual({ text });
+});
 
 it("opens the helper for a blocked join, uses saved credentials and shows replies live", async () => {
   const { App } = await import("./App");

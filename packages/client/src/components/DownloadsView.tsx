@@ -18,7 +18,7 @@ import {
 import type { PendingDccOffer, Transfer } from "@webircchat/shared";
 import { api, type ParsedPaste } from "../lib/api";
 import { formatBytes, formatDateTime, formatEta, formatSpeed } from "../lib/format";
-import { errText, guard, toast, useStore } from "../lib/store";
+import { confirmDownloads, errText, guard, toast, useStore } from "../lib/store";
 import { ACTIVE_STATUSES } from "./Sidebar";
 import { Badge, Btn, Card, cx, Empty, Field, inputCls, PageHeader, ProgressBar } from "./ui";
 
@@ -76,17 +76,18 @@ function SmartPaste() {
   const [text, setText] = useState("");
   const [bot, setBot] = useState("");
   const [networkId, setNetworkId] = useState("");
-  const [parsed, setParsed] = useState<ParsedPaste | null>(null);
+  const [preview, setPreview] = useState<{ text: string; bot: string; data: ParsedPaste } | null>(null);
+  const parsed = preview?.text === text && preview.bot === bot ? preview.data : null;
   const [parsing, setParsing] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const parse = async (t = text) => {
-    if (!t.trim()) return setParsed(null);
+  const parse = async () => {
+    if (!text.trim()) return setPreview(null);
     setParsing(true);
     try {
-      setParsed(await api.parse(t, bot.trim() || undefined));
+      setPreview({ text, bot, data: await api.parse(text, bot.trim() || undefined) });
     } catch (e) {
-      setParsed(null);
+      setPreview(null);
       toast("error", errText(e));
     } finally {
       setParsing(false);
@@ -94,13 +95,20 @@ function SmartPaste() {
   };
   useEffect(() => {
     if (!text.trim()) {
-      setParsed(null);
+      setPreview(null);
       return;
     }
+    let active = true;
     const h = setTimeout(() => {
-      api.parse(text, bot.trim() || undefined).then(setParsed, () => setParsed(null));
+      api.parse(text, bot.trim() || undefined).then(
+        (data) => active && setPreview({ text, bot, data }),
+        () => active && setPreview(null),
+      );
     }, 450);
-    return () => clearTimeout(h);
+    return () => {
+      active = false;
+      clearTimeout(h);
+    };
   }, [text, bot]);
 
   const byBot = useMemo(() => {
@@ -113,13 +121,18 @@ function SmartPaste() {
   const missingBot = byBot.some(([b]) => !b);
 
   const submit = async () => {
+    if (!parsed) return;
     setBusy(true);
+    const url = parsed.urls[0];
+    const target = networkId || (url && networks.find((n) => n.host.toLowerCase() === url.host.toLowerCase() && n.port === url.port && n.tls === url.tls)?.id);
+    const items = parsed.requests.map(({ bot, packNumber }) => ({ networkId: target || "", bot, packNumber }));
+    if (!(await confirmDownloads(items))) return setBusy(false);
     const r = await guard(api.importPaste({ text, networkId: networkId || undefined, bot: bot.trim() || undefined }));
     setBusy(false);
     if (r) {
       toast("success", r.length ? `Queued ${r.length} transfer${r.length === 1 ? "" : "s"}` : "Network added — connecting");
       setText("");
-      setParsed(null);
+      setPreview(null);
     }
   };
 

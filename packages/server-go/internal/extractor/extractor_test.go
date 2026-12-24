@@ -198,14 +198,40 @@ func TestTarFormats(t *testing.T) {
 			}
 			check(t, os.Chmod(filepath.Join(r.Path, "sub"), 0755))
 			d.empty(t)
-			// A second run picks a free name and deletes the source.
+			// A second run merges the folder and deletes the source.
 			r, err = Extract(t.Context(), path, d.downloads, Options{StagingDir: d.incomplete, DeleteSource: true})
 			check(t, err)
-			if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) || !r.SourceDeleted || filepath.Base(r.Path) != "[Grp] a'b:c (1)" {
+			if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) || !r.SourceDeleted || filepath.Base(r.Path) != "[Grp] a'b:c" || read(t, r.Path, "hello (1).txt") != "hello" {
 				t.Fatal(r, err)
 			}
 		})
 	}
+}
+
+func TestExtractSharedWrapper(t *testing.T) {
+	need(t, "tar")
+	d := setup(t)
+	wrapper := filepath.Join(d.downloads, "#Zombie.Warez")
+	for _, tc := range []struct{ archive, file, body, want string }{
+		{"first.tar", "MovieA/a.mkv", "original", wrapper},
+		{"second.tar", "MovieB/b.mkv", "second", filepath.Join(wrapper, "MovieB")},
+		{"repeat.tar", "MovieA/a.mkv", "repeat", filepath.Join(wrapper, "MovieA/a (1).mkv")},
+	} {
+		path := filepath.Join(d.incomplete, tc.archive)
+		tarFile(t, path, entry{name: "#Zombie.Warez/" + tc.file, body: tc.body})
+		r, err := Extract(t.Context(), path, d.downloads, Options{})
+		check(t, err)
+		if r.Path != tc.want {
+			t.Fatalf("got %q, want %q", r.Path, tc.want)
+		}
+	}
+	if _, err := os.Lstat(wrapper + " (1)"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected numbered wrapper", err)
+	}
+	if read(t, wrapper, "MovieA/a.mkv") != "original" || read(t, wrapper, "MovieA/a (1).mkv") != "repeat" || read(t, wrapper, "MovieB/b.mkv") != "second" {
+		t.Fatal("incorrect merged files")
+	}
+	d.empty(t)
 }
 
 func TestSingleEntry(t *testing.T) {

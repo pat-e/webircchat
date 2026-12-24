@@ -15,6 +15,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	"webircchat/internal/alerts"
+	"webircchat/internal/config"
+	"webircchat/internal/db"
 	"webircchat/internal/irc"
 	"webircchat/internal/models"
 	"webircchat/internal/queue"
@@ -661,4 +663,46 @@ func TestArchiveRoutes(t *testing.T) {
 		f.request("POST", path+"/unload", body, "", 400)
 	}
 	f.request("POST", "/api/networks/unknown/archive/unload", `{"target":"#a"}`, "", 400)
+}
+
+func TestCheckDuplicate(t *testing.T) {
+	f := setup(t, "", "", "")
+	const endpoint = "/api/xdcc/check-duplicate"
+	item := `{"networkId":"n","bot":"Bot","packNumber":7,"filename":"../file.zip"}`
+	path := filepath.Join(f.downloads, "file.zip")
+	must(t, os.WriteFile(path, nil, 0600))
+	got := call[queue.DuplicateCheckResult](f, "POST", endpoint, item)
+	if !got.Duplicate || got.ExistingPath != path || got.Filename != "file.zip" {
+		t.Fatal(got)
+	}
+	batch := call[[]queue.DuplicateCheckResult](f, "POST", endpoint, `{"items":[`+item+`,{"networkId":"n","bot":"Bot","packNumber":8}]}`)
+	if len(batch) != 2 || batch[0] != got || batch[1].Duplicate {
+		t.Fatal(batch)
+	}
+	must(t, os.Remove(path))
+	if got := call[queue.DuplicateCheckResult](f, "POST", endpoint, item); got.Duplicate {
+		t.Fatal(got)
+	}
+}
+
+func TestCheckDuplicateSavedTransfer(t *testing.T) {
+	path := t.TempDir()
+	at := int64(123)
+	var id string
+	f := setup(t, "", "", "", func(d *db.DB) {
+		n, err := d.SaveNetwork("", config.Patch{"host": []byte(`"irc.test"`)})
+		must(t, err)
+		id = n.ID
+		must(t, d.SaveTransfer(models.Transfer{ID: "saved", NetworkID: id, Bot: "Bot", PackNumber: 7, Filename: "archive.zip", Status: "completed", LocalPath: &path, CompletedAt: &at}))
+	})
+	const endpoint = "/api/xdcc/check-duplicate"
+	item := `{"networkId":"` + id + `","bot":"bot","packNumber":7}`
+	got := call[queue.DuplicateCheckResult](f, "POST", endpoint, item)
+	if !got.Duplicate || got.ExistingPath != path || got.CompletedAt == nil || *got.CompletedAt != at {
+		t.Fatal(got)
+	}
+	must(t, os.Remove(path))
+	if got := call[queue.DuplicateCheckResult](f, "POST", endpoint, item); got.Duplicate {
+		t.Fatal(got)
+	}
 }

@@ -466,3 +466,41 @@ func TestConcurrentQueue(t *testing.T) {
 		t.Fatal(len(entries))
 	}
 }
+
+func TestCheckDuplicate(t *testing.T) {
+	f := setup(t)
+	file := filepath.Join(t.TempDir(), "renamed.zip")
+	check(t, os.WriteFile(file, nil, 0600))
+	folder := t.TempDir()
+	older, newer := int64(1), int64(2)
+	transfer := models.Transfer{NetworkID: f.net, Bot: "Bot", PackNumber: 7, Filename: "archive.zip", Status: "completed", LocalPath: &file, CompletedAt: &older}
+	f.mu.Lock()
+	f.items = append(f.items, transfer)
+	transfer.LocalPath, transfer.CompletedAt = &folder, &newer
+	f.items = append(f.items, transfer)
+	f.mu.Unlock()
+	req := DuplicateCheckRequest{NetworkID: f.net, Bot: "BOT", PackNumber: 7}
+	if got := f.CheckDuplicate(req); !got.Duplicate || got.ExistingPath != folder || got.CompletedAt == nil || *got.CompletedAt != newer {
+		t.Fatal(got)
+	}
+	check(t, os.Remove(folder))
+	if got := f.CheckDuplicate(DuplicateCheckRequest{Filename: "ARCHIVE.ZIP"}); !got.Duplicate || got.ExistingPath != file || got.Filename != "archive.zip" {
+		t.Fatal(got)
+	}
+	check(t, os.Remove(file))
+	if got := f.CheckDuplicate(req); got.Duplicate {
+		t.Fatal(got)
+	}
+}
+
+func TestCheckDuplicatePackIndex(t *testing.T) {
+	f := setup(t)
+	_, err := f.db.Message(models.Message{NetworkID: f.net, Target: "#a", DetectedPacks: []models.Pack{{Bot: "Bot", PackNumber: 7, Filename: "indexed.zip"}}})
+	check(t, err)
+	check(t, os.MkdirAll(f.conf.DownloadDir, 0755))
+	path := filepath.Join(f.conf.DownloadDir, "indexed.zip")
+	check(t, os.WriteFile(path, nil, 0600))
+	if got := f.CheckDuplicate(DuplicateCheckRequest{NetworkID: f.net, Bot: "Bot", PackNumber: 7}); !got.Duplicate || got.ExistingPath != path || got.CompletedAt != nil {
+		t.Fatal(got)
+	}
+}

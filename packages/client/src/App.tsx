@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Loader2, WifiOff } from "lucide-react";
 import { bootstrap, bufKey, isMutedEntry, retryNow, useStore, visibleUnread } from "./lib/store";
 import { ChannelListModal } from "./components/ChannelListModal";
+import { DuplicateModal } from "./components/DuplicateModal";
 import { ChannelRequestModal } from "./components/ChannelRequestModal";
 import { AlertsView } from "./components/AlertsView";
 import { ChatView } from "./components/ChatView";
@@ -120,6 +121,7 @@ export function App() {
       <TransferBar />
       <ChannelListModal />
       <ChannelRequestModal />
+      <DuplicateModal />
       <FirstRunModal />
       {nickServModal && <NickServModal key={nickServModal.networkId} {...nickServModal} />}
       <Toasts />

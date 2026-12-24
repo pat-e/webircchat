@@ -83,9 +83,9 @@ func Extract(ctx context.Context, archive, downloadDir string, o Options) (r Res
 	case 0:
 		return r, errors.New("Archive contained no files")
 	case 1:
-		r.Path, err = fsutil.Publish(ctx, filepath.Join(out, entries[0].Name()), downloadDir, entries[0].Name())
+		r.Path, err = fsutil.PublishMerge(ctx, filepath.Join(out, entries[0].Name()), downloadDir, entries[0].Name())
 	default:
-		r.Path, err = fsutil.Publish(ctx, out, downloadDir, stem(name))
+		r.Path, err = fsutil.PublishMerge(ctx, out, downloadDir, stem(name))
 	}
 	if err != nil {
 		return r, err

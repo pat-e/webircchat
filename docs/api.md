@@ -36,6 +36,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/export` | Write a buffer's history to a `.txt` file in `CHATLOG_DIR` (`{ target }`). Returns `{ ok, filename, path, messageCount }`. With nothing to export, the count is `0`, the strings are empty and no file is written. |
 | `POST /networks/:id/clear` | Clear a buffer's history without leaving the channel (`{ target, export? }`). `export` overrides `chatlogAutoExportOnClear`. Returns `{ ok, exported, filename, path, messageCount }`. A failed export clears nothing. |
 | `GET /xdcc/transfers` | List queued, paused, active, extracting, and historical transfers. |
+| `POST /xdcc/check-duplicate` | Check `{ networkId, bot, packNumber, filename? }` against completed paths and the downloads directory. Returns `{ duplicate, filename?, existingPath?, completedAt? }` only flagging files or folders still on disk. Send `{ items: [...] }` for an array in request order. |
 | `POST /xdcc/transfers` | Enqueue a pack (`{ networkId, channel?, bot, packNumber }`). |
 | `GET /xdcc/transfers/:id` | Read a single transfer record. |
 | `DELETE /xdcc/transfers/:id` | Remove a transfer record (files on disk are never deleted). |
