@@ -19,22 +19,25 @@ use `splice(2)` where supported. TLS and rate-limited transfers use a buffer.
 
 ## Quick start
 
-Run with Docker Compose as the user who should own the downloaded files:
+Run with Docker Compose (works on any Linux host or NAS such as UGREEN, Synology, Unraid, or Portainer):
 
 ```sh
-PUID="$(id -u)" PGID="$(id -g)" docker compose up -d
+docker compose up -d
 ```
 
-Then open **http://127.0.0.1:9000/**.
+Then open **http://\<your-server-or-nas-ip\>:9000/**.
 
-By default, [docker-compose.yml](docker-compose.yml) pulls `ghcr.io/pat-e/webircchat:latest`. Pin the image to `ghcr.io/pat-e/webircchat:v1.2` for this release. Compose uses the following mounts.
+- **[docker-compose.yml](docker-compose.yml)** — General-purpose Compose file with plain comments for NAS & home servers (change `./config`, `./irc`, `PUID`/`PGID`, and `TZ` to match your system, and uncomment `AUTH_PASSWORD` to enable the built-in login screen).
+- **[docker-compose.sbox.yml](docker-compose.sbox.yml)** — Localhost-only (`127.0.0.1:9000`) Compose file for `sbox` / reverse-proxy setups (nginx + Authelia).
+
+By default, Compose pulls `ghcr.io/pat-e/webircchat:latest` (or pin a release tag such as `ghcr.io/pat-e/webircchat:v1.2.6`). Compose uses the following mounts:
 
 | Host path | Purpose |
 | --- | --- |
 | `./config` | SQLite database, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
-| `~/irc/incomplete` | Active transfers and auto-extract staging. |
-| `~/irc/downloads` | Completed files (same mount as `incomplete` for instant atomic moves). |
-| `~/irc/chatlogs` | Exported `.txt` chatlogs. |
+| `./irc/incomplete` | Active transfers and auto-extract staging (created automatically). |
+| `./irc/downloads` | Completed files (same `/irc` mount as `incomplete` for instant atomic moves). |
+| `./irc/chatlogs` | Exported `.txt` chatlogs and `.txt`/`.gz` spillover archives. |
 
 The entrypoint runs the server and extractors as `PUID:PGID` via `su-exec`.
 Keep `/config/extract-passwords.txt` as bare UTF-8 text, one verbatim password

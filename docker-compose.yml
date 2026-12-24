@@ -1,22 +1,65 @@
+# Generic Docker Compose for WebIRCChat (NAS, home servers, UGREEN, Synology, Unraid, Portainer).
+# For sbox / localhost-only reverse-proxy setups, see docker-compose.sbox.yml.
+
 services:
   webircchat:
     image: ghcr.io/pat-e/webircchat:latest
+    # Uncomment the next line only if you want to build the image yourself from source:
     # build: .
+    container_name: webircchat
     restart: unless-stopped
+
     ports:
-      - "127.0.0.1:9000:9000"
-      # - "50000-50020:50000-50020" # Passive DCC only
+      # Web UI port: "HOST_PORT:9000" -> open http://<your-nas-or-server-ip>:9000
+      # If port 9000 is already in use, change only the LEFT number (e.g. "8090:9000").
+      # If running behind a reverse proxy on the same host, use "127.0.0.1:9000:9000".
+      - "9000:9000"
+
+      # Optional: Passive / Reverse DCC ports (only needed for bots marked |P| / passive).
+      # Also forward TCP 50000-50020 in your router/firewall if you enable Passive DCC.
+      # - "50000-50020:50000-50020"
+
     volumes:
+      # Configuration, chat history database, YAML presets/rules & extract-passwords.txt.
+      # Keep this folder private (it stores IRC/NickServ credentials).
+      # NAS example: /volume1/docker/webircchat/config:/config
       - ./config:/config
-      - ~/irc:/irc
+
+      # Downloads & chatlogs root folder. WebIRCChat automatically creates:
+      #   /irc/downloads   (finished downloads)
+      #   /irc/incomplete  (active transfers & archive extraction staging)
+      #   /irc/chatlogs    (exported .txt chatlogs & .txt/.gz archives)
+      # Keeping all three under one /irc mount allows instant file moves when downloads finish.
+      # NAS example: /volume1/downloads/irc:/irc
+      - ./irc:/irc
+
     environment:
-      PUID: "${PUID:-1000}"
-      PGID: "${PGID:-1000}"
-      UMASK: "${UMASK:-002}"
-      TZ: "${TZ:-UTC}"
-      BASE_PATH: "${BASE_PATH:-}"
-      # AUTH_USERNAME: "admin"   # optional: require both username and password
-      # AUTH_PASSWORD: "${AUTH_PASSWORD:?Set AUTH_PASSWORD in .env}"
-      # EXTERNAL_AUTH: "Authelia" # or "Nginx Basic Auth" when secured by a reverse proxy
+      # File ownership (Linux UID and GID). Run `id` via SSH (or check your NAS user settings)
+      # so downloaded files and configs are owned by your normal user instead of root.
+      PUID: "1000"
+      PGID: "1000"
+
+      # Default permissions for newly downloaded files (002 = user & group read/write, 022 = user read/write).
+      UMASK: "002"
+
+      # Your timezone (used for chatlog timestamps & filenames, e.g. Europe/Berlin, America/New_York, UTC).
+      TZ: "UTC"
+
+      # --- Optional: Built-in Login Screen ---
+      # Recommended if WebIRCChat is reachable outside your private home network.
+      # Uncomment AUTH_PASSWORD and pick a strong password (just remove the leading "# ").
+      # AUTH_PASSWORD: "change-me-to-a-strong-password"
+      # Optional: uncomment AUTH_USERNAME too if you want a username + password login instead of password-only.
+      # AUTH_USERNAME: "admin"
+
+      # --- Optional: Reverse Proxy / Subpath ---
+      # Only needed if you serve WebIRCChat under a subpath like https://example.com/irc/
+      # BASE_PATH: "/irc"
+      # Optional label shown in Settings when a reverse proxy (Authelia, Nginx, Cloudflare) handles login:
+      # EXTERNAL_AUTH: "Authelia"
+
+      # --- Optional: Passive / Reverse DCC ---
+      # Only needed if you download from passive bots (e.g. |P| bots) and opened ports 50000-50020 above.
       # DCC_PASSIVE_ENABLED: "true"
-      # DCC_PUBLIC_IP: "${DCC_PUBLIC_IP:?Set your public IPv4 address}"
+      # Leave blank to auto-detect your public IPv4, or set your static public IPv4 address:
+      # DCC_PUBLIC_IP: ""

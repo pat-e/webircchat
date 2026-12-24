@@ -1,0 +1,27 @@
+# sbox / reverse-proxy Docker Compose configuration for WebIRCChat.
+# Binds strictly to localhost (127.0.0.1:9000) so nginx + Authelia handle HTTPS & login.
+# For NAS / general home-server use (UGREEN, Synology, Unraid, Portainer), see docker-compose.yml.
+
+services:
+  webircchat:
+    image: ghcr.io/pat-e/webircchat:latest
+    # build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      # - "50000-50020:50000-50020" # Passive / Reverse DCC only (TCP)
+    volumes:
+      - ./config:/config
+      - ~/irc:/irc
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      UMASK: "${UMASK:-002}"
+      TZ: "${TZ:-UTC}"
+      BASE_PATH: "${BASE_PATH:-}"
+      # Built-in login (leave commented if Authelia or Nginx Basic Auth protects the route):
+      # AUTH_USERNAME: "admin"          # optional: require both username and password
+      # AUTH_PASSWORD: "change-me-now"  # or "${AUTH_PASSWORD}" from a .env file
+      # EXTERNAL_AUTH: "Authelia"       # shows your reverse-proxy auth provider in Settings
+      # DCC_PASSIVE_ENABLED: "true"     # enable for Passive / Reverse DCC bots (e.g. |P| bots)
+      # DCC_PUBLIC_IP: ""               # leave blank to auto-detect IPv4, or set your public IPv4
