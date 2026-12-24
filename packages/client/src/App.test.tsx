@@ -271,6 +271,24 @@ it("waits for confirmation before re-downloading a chat pack and lets Cancel abo
   expect(calls.filter((c) => c === "POST /api/xdcc/transfers")).toHaveLength(1);
 });
 
+it("shows live user counts behind joined channels in the sidebar", async () => {
+  const { App } = await import("./App");
+  const { handleEvent, setState } = await import("./lib/store");
+  setState({ view: "chat", muted: {} });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const row = (name: string) => [...host.querySelectorAll('aside [role="button"]')].find((r) => r.textContent?.startsWith(name))!.textContent;
+  const update = (target: string, nicks: string[]) => act(async () => handleEvent({ type: "users_update", data: { networkId: "n1", target, users: nicks.map((nick) => ({ nick, modes: [], prefix: "" })) } }));
+  expect(row("chat")).toContain("chat(2)");
+  expect(row("*status")).not.toContain("(");
+  await update("#chat", ["alice", "bob", "carol"]);
+  expect(row("chat")).toContain("chat(3)");
+  // An empty list has not arrived yet, because the user is always in it.
+  await update("#chat", []);
+  expect(row("chat")).not.toContain("(");
+});
+
 it("checks the Search result before import and keeps queuing available if the check fails", async () => {
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");
@@ -470,6 +488,15 @@ it("mutes individual buffers via the right-click context menu with timed options
   expect(calls).toContain("PATCH /api/ui-prefs");
   const mutedToggle = [...host.querySelectorAll("aside button")].find((b) => b.textContent?.includes("Muted"))!;
   expect(mutedToggle.textContent).toContain("1");
+
+  // Unread counts of muted buffers show only while the sub-section is open
+  const mutedUnread = () => host.querySelector('aside [title="2 unread"]')?.textContent;
+  expect(mutedUnread()).toBeUndefined();
+  await act(async () => mutedToggle.click());
+  expect(mutedUnread()).toBe("2");
+  expect(document.title).toBe("webircchat");
+  await act(async () => mutedToggle.click());
+  expect(mutedUnread()).toBeUndefined();
 
   // Expand Muted sub-section and reopen context menu -> "For 1 Hour" shows as checked
   await act(async () => mutedToggle.click());

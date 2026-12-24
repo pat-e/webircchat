@@ -400,7 +400,14 @@ function BufferRow({
       role="button"
     >
       <span className="shrink-0 opacity-70">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="flex min-w-0 flex-1 items-baseline gap-1">
+        <span className="truncate">{label}</span>
+        {isChannel(b.target) && b.joined && b.users.length > 0 && (
+          <span className="shrink-0 text-xs font-normal tabular-nums text-zinc-500" title={`${b.users.length} users in ${b.target}`}>
+            ({b.users.length})
+          </span>
+        )}
+      </span>
       {keepUnread && (
         <span className="shrink-0 text-sky-400/90" title="Protected from Mark all read">
           <Pin size={11} />
@@ -409,6 +416,11 @@ function BufferRow({
       {muted && remaining && (
         <span className="shrink-0 text-[10px] tabular-nums text-zinc-600" title={`Muted (${remaining} remaining)`}>
           {remaining}
+        </span>
+      )}
+      {muted && !active && unread > 0 && (
+        <span className="shrink-0 rounded-full border border-zinc-700 px-1.5 text-[10px] leading-4 tabular-nums text-zinc-400" title={`${unread} unread`}>
+          {unread}
         </span>
       )}
       {!muted &&
