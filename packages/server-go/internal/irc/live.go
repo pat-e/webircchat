@@ -20,6 +20,7 @@ import (
 
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 	"webircchat/internal/yamlstore"
 )
@@ -145,7 +146,13 @@ func (e *engine) run(ctx context.Context, w *worker, n models.Network) {
 			prefixModes: "qaohv", symbols: "~&@%+", alwaysArg: "beIk", setArg: "l",
 			names: map[string][]models.User{}, prune: map[departure]time.Time{},
 		}
+		if c.Debug.Enabled() {
+			c.Debug.Log("IRC", n.ID, "connecting to %s:%d", n.Host, n.Port)
+		}
 		err := c.serve(ctx, w)
+		if c.Debug.Enabled() {
+			c.trace("IRC", "disconnected: "+err.Error())
+		}
 		e.mu.Lock()
 		w.out = nil
 		e.mu.Unlock()
@@ -229,12 +236,36 @@ func (c *connection) log(target, kind, nick, text string) {
 	}
 }
 
+func (c *connection) trace(category, line string) {
+	secrets := append(c.db.NickServSecrets(c.ID), c.Password, c.SASLPassword, c.saslPass)
+	if c.Debug.Enabled() {
+		c.Debug.Log(category, c.ID, "%s", debuglog.ScrubIRC(line, secrets))
+	}
+}
+
+// Exclude mixed recipient lists and channel status targets such as @#ops.
+func (c *connection) tracePM(category string, m ircmsg.Message) {
+	if len(m.Params) < 2 || strings.ContainsAny(m.Params[0], "#&") {
+		return
+	}
+	prefix := ""
+	if m.Source != "" {
+		prefix = ":" + m.Nick() + " "
+	}
+	c.trace(category, prefix+m.Command+" "+m.Params[0]+" :"+strings.Join(m.Params[1:], " "))
+}
+
 func (c *connection) send(line string) error {
 	if !config.Line(line) {
 		return errors.New("invalid IRC line")
 	}
 	if err := c.socket.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
+	}
+	if c.Debug.Enabled() {
+		if m, err := ircmsg.ParseLine(line); err == nil && (m.Command == "PRIVMSG" || m.Command == "NOTICE") {
+			c.tracePM("IRC->OUT", m)
+		}
 	}
 	_, err := io.WriteString(c.socket, line+"\r\n")
 	return err
@@ -251,6 +282,9 @@ func (c *connection) serve(ctx context.Context, w *worker) error {
 		return err
 	}
 	c.socket = conn
+	if c.Debug.Enabled() {
+		c.Debug.Log("IRC", c.ID, "connected to %s:%d", c.Host, c.Port)
+	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	defer conn.Close()

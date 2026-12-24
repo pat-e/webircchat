@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 )
 
@@ -32,6 +33,7 @@ type resumeKey struct {
 
 // Manager receives files into IncompleteDir and moves them to DownloadDir.
 type Manager struct {
+	Debug                      *debuglog.Logger
 	DownloadDir, IncompleteDir string
 
 	lookupURL string
@@ -101,9 +103,19 @@ func (m *Manager) claim(path string) (release func(), err error) {
 // Receive downloads one file. It returns ctx.Err() if cancelled and keeps the
 // partial file so that a later call can resume it.
 func (m *Manager) Receive(ctx context.Context, r Request) (Result, error) {
+	start := time.Now()
 	result, err := m.receive(ctx, r)
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
+	}
+	if err != nil {
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "%s transfer error after %s: %v", r.Offer.Bot, time.Since(start), err)
+		}
+	} else {
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "%s transfer complete bytes=%d elapsed=%s", r.Offer.Bot, result.Bytes, time.Since(start))
+		}
 	}
 	return result, err
 }
@@ -150,13 +162,23 @@ func (m *Manager) receive(ctx context.Context, r Request) (Result, error) {
 		t.Filename, t.TotalBytes, t.ReceivedBytes = name, o.TotalBytes, offset
 		t.IncompletePath, t.Mode = &source, &mode
 	})
+	if m.Debug.Enabled() {
+		m.Debug.Log("DCC", o.NetworkID, "claimed %s from %s offset=%d", name, o.Bot, offset)
+	}
 	timeout := time.Duration(r.Settings.RequestTimeoutSec) * time.Second
 	if offset > 0 {
 		if err = m.resume(ctx, r, name, offset, timeout); err != nil {
 			return Result{}, err
 		}
 	}
-	conn, err := m.connect(ctx, r, name, timeout)
+	dialTimeout := timeout
+	if o.Port != 0 {
+		dialTimeout = min(timeout, 20*time.Second)
+		r.Progress(func(t *models.Transfer) { t.StatusMessage = fmt.Sprintf("Connecting to %s:%d…", o.IP, o.Port) })
+	} else {
+		r.Progress(func(t *models.Transfer) { t.StatusMessage = "Waiting for bot to connect (passive DCC)…" })
+	}
+	conn, err := m.connect(ctx, r, name, dialTimeout)
 	if err != nil {
 		return Result{}, err
 	}
@@ -218,13 +240,22 @@ func (m *Manager) resume(ctx context.Context, r Request, name string, offset int
 	if err := r.Send(strings.TrimSuffix(line, " ")); err != nil {
 		return err
 	}
+	if m.Debug.Enabled() {
+		m.Debug.Log("DCC", r.Offer.NetworkID, "DCC RESUME sent to %s offset=%d", r.Offer.Bot, offset)
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-accepted:
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "DCC ACCEPT from %s offset=%d", r.Offer.Bot, offset)
+		}
 		return nil
 	case <-ctx.Done():
 	case <-timer.C:
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "DCC RESUME timeout %s", r.Offer.Bot)
+		}
 	}
 	return errors.New("DCC RESUME aborted or timed out")
 }
@@ -236,11 +267,28 @@ func (m *Manager) connect(ctx context.Context, r Request, name string, timeout t
 	}
 	addr := net.JoinHostPort(o.IP, strconv.Itoa(o.Port))
 	dialer := &net.Dialer{Timeout: timeout}
-	if !o.SSL {
-		return dialer.DialContext(ctx, "tcp", addr)
+	dial := dialer.DialContext
+	protocol := "TCP"
+	if o.SSL {
+		// The dialer timeout also covers the handshake.
+		dial = (&tls.Dialer{NetDialer: dialer, Config: tlsConfig()}).DialContext
+		protocol = "TLS"
 	}
-	// The dialer timeout also covers the handshake.
-	return (&tls.Dialer{NetDialer: dialer, Config: tlsConfig()}).DialContext(ctx, "tcp", addr)
+	if m.Debug.Enabled() {
+		m.Debug.Log("DCC", o.NetworkID, "dial %s %s timeout=%s", protocol, addr, timeout)
+	}
+	start := time.Now()
+	conn, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", o.NetworkID, "dial error %s after %s: %v", addr, time.Since(start), err)
+		}
+	} else {
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", o.NetworkID, "connected %s after %s", addr, time.Since(start))
+		}
+	}
+	return conn, err
 }
 
 // tlsConfig accepts any certificate, because bots sign their own and are found
@@ -282,8 +330,17 @@ func (m *Manager) listen(ctx context.Context, r Request, name string, timeout ti
 		if err = l.(*net.TCPListener).SetDeadline(time.Now().Add(timeout)); err != nil {
 			return nil, err
 		}
+		if m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "passive listen %s", l.Addr())
+		}
 		conn, err := l.Accept()
+		if err == nil && m.Debug.Enabled() {
+			m.Debug.Log("DCC", r.Offer.NetworkID, "passive accepted %s", conn.RemoteAddr())
+		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if m.Debug.Enabled() {
+				m.Debug.Log("DCC", r.Offer.NetworkID, "passive timeout port=%d", port)
+			}
 			err = errors.New("Bot did not connect for passive DCC")
 		}
 		return conn, err

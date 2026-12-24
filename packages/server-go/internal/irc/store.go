@@ -14,6 +14,7 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 	"webircchat/internal/parser"
 	"webircchat/internal/yamlstore"
@@ -63,6 +64,7 @@ type overlay struct {
 // Store implements the client's IRC actions. It never calls the queue, alerts
 // or batcher while holding mu.
 type Store struct {
+	Debug     *debuglog.Logger
 	db        *db.DB
 	push      models.Push
 	alerts    *alerts.Manager

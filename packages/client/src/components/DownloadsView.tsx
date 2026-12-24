@@ -467,7 +467,7 @@ function HistoryRow({ t }: { t: Transfer }) {
         {t.error && <div className="mt-0.5 text-xs text-red-400">{t.error}</div>}
       </div>
       <div className="flex items-center gap-1">
-        {(t.status === "failed" || t.status === "cancelled") && (
+        {t.packNumber > 0 && (t.status === "failed" || t.status === "cancelled") && (
           <Btn kind="outline" className="!px-2 !py-1" onClick={() => void guard(api.retry(t.id))}>
             <RotateCcw size={14} /> Retry
           </Btn>

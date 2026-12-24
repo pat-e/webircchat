@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"webircchat/internal/config"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 	"webircchat/internal/yamlstore"
 )
@@ -532,5 +533,33 @@ func TestLiveNickServOverlay(t *testing.T) {
 	events, _ := m.take()
 	if !strings.Contains(fmt.Sprint(events), "messages_masked") || strings.Contains(fmt.Sprint(events), "tempSecret") {
 		t.Fatal(events)
+	}
+}
+
+func TestLiveDebugTrace(t *testing.T) {
+	m := mock(t, nil, Hooks{})
+	m.Debug = debuglog.New(t.TempDir(), 0, nil)
+	check(t, m.Debug.SetEnabled(true, ""))
+	_, err := m.db.UpdateSettings(patch(t, `{"debugShowPasswords":true,"defaultNickServPassword":"hidden"}`))
+	check(t, err)
+	m.connect()
+	m.expect("NICK me", userLine)
+	m.sync(welcome, ":bot!b@h PRIVMSG me :private reply hidden", ":bot!b@h NOTICE #room :excluded", ":bot!b@h PRIVMSG &local :excluded", ":bot!b@h PRIVMSG @#ops :excluded")
+	check(t, m.Say(m.id, "NickServ", "IDENTIFY sensitive"))
+	check(t, m.Say(m.id, "#room", "excluded"))
+	check(t, m.Say(m.id, "bot", "xdcc send #7"))
+	m.expect("PRIVMSG NickServ :IDENTIFY sensitive", "PRIVMSG #room :excluded", "PRIVMSG bot :xdcc send #7")
+	check(t, m.Debug.Close())
+	data, err := os.ReadFile(m.Debug.Path())
+	check(t, err)
+	for _, want := range []string{"[IRC->OUT]", "[IRC<-IN ]", "private reply ********", "IDENTIFY ********", "xdcc send #7"} {
+		if !strings.Contains(string(data), want) {
+			t.Error(string(data))
+		}
+	}
+	for _, bad := range []string{"excluded", "sensitive", "hidden"} {
+		if strings.Contains(string(data), bad) {
+			t.Error(string(data))
+		}
 	}
 }

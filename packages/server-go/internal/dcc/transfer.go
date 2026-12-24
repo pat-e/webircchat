@@ -139,6 +139,13 @@ func (m *Manager) transfer(ctx context.Context, conn net.Conn, file *os.File, of
 	} else {
 		move = buffered(file, conn, size)
 	}
+	if m.Debug.Enabled() {
+		method := "buffered"
+		if zeroCopy {
+			method = "splice"
+		}
+		m.Debug.Log("DCC", r.Offer.NetworkID, "receiving from %s via %s", r.Offer.Bot, method)
+	}
 	acks := newAcker(conn, total)
 	written, err := receive(ctx, conn, move, offset, total, rate, idle, acks, r.Progress)
 	if zeroCopy && errors.Is(err, syscall.EINVAL) {

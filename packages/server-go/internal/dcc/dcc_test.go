@@ -620,6 +620,9 @@ func TestPassive(t *testing.T) {
 	f.req.Settings.PassivePortMax = port + 1
 	f.start()
 	line := f.line()
+	if got := f.status().StatusMessage; got != "Waiting for bot to connect (passive DCC)…" {
+		t.Fatal(got)
+	}
 	if want := fmt.Sprintf(`DCC SEND "a file.bin" 3405803785 %d %d 42`, port+1, len(payload)); line != want {
 		t.Fatalf("%q want %q", line, want)
 	}

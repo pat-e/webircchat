@@ -160,6 +160,9 @@ export interface ServerConfig {
   downloadDir?: string;
   incompleteDir?: string;
   chatlogDir?: string;
+  debugLogDir?: string;
+  /** Current or most recent debug trace. Empty before the first. */
+  debugLogFile?: string;
   configDir?: string;
   historyLimit?: number;
   authEnabled?: boolean;

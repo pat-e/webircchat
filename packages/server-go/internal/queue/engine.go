@@ -24,13 +24,14 @@ import (
 
 // live is the state of a transfer that does not survive a restart.
 type live struct {
-	promptID string             // pending offer reserved for this transfer
-	offer    *dcc.Offer         // accepted, waiting for a free slot
-	receive  context.CancelFunc // set until the download has fully stopped
-	extract  context.CancelFunc
-	retryAt  time.Time
-	ssl      bool // the user asked for SSEND
-	plain    bool // SSEND did not work, so use SEND
+	activeOffer *dcc.Offer
+	promptID    string             // pending offer reserved for this transfer
+	offer       *dcc.Offer         // accepted, waiting for a free slot
+	receive     context.CancelFunc // set until the download has fully stopped
+	extract     context.CancelFunc
+	retryAt     time.Time
+	ssl         bool // the user asked for SSEND
+	plain       bool // SSEND did not work, so use SEND
 }
 
 func (q *Queue) state(id string) *live {
@@ -107,11 +108,14 @@ func (q *Queue) tick() {
 	})
 	active := 0
 	bots := map[string]int{}
-	bot := func(t models.Transfer) string { return t.NetworkID + " " + strings.ToLower(t.Bot) }
+	bot := func(t models.Transfer) string { return botKey(t.NetworkID, t.Bot) }
 	for i, t := range q.items {
 		if t.Status == "requesting" && q.waitingForBot(t) &&
 			now()-t.UpdatedAt > int64(s.RequestTimeoutSec)*1000 {
 			if q.usesSSL(t.ID) && t.PackNumber > 0 {
+				if q.Debug.Enabled() {
+					q.Debug.Log("QUEUE", t.NetworkID, "silent SSEND fallback %s #%d", t.Bot, t.PackNumber)
+				}
 				q.state(t.ID).plain = true
 				q.set(i, func(t *models.Transfer) {
 					t.Status, t.StatusMessage, t.PlainFallback = "requesting", "No reply to SSEND — falling back to unencrypted DCC", true
@@ -126,6 +130,7 @@ func (q *Queue) tick() {
 			bots[bot(t)]++
 		}
 	}
+	q.settle()
 	for i := range q.items {
 		if active >= s.MaxConcurrentDownloads {
 			return
@@ -160,9 +165,13 @@ func (q *Queue) tick() {
 
 func (q *Queue) request(i int) {
 	t := q.items[i]
+	q.requestedAgain(t)
 	verb := "send"
 	if q.usesSSL(t.ID) {
 		verb = "ssend"
+	}
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", t.NetworkID, "%s: xdcc %s #%d", t.Bot, verb, t.PackNumber)
 	}
 	if err := q.irc.Say(t.NetworkID, t.Bot, fmt.Sprintf("xdcc %s #%d", verb, t.PackNumber)); err != nil {
 		q.fail(i, err.Error(), true)
@@ -180,6 +189,9 @@ func (q *Queue) fail(i int, reason string, retry bool) {
 	if again && q.retryDelay > 0 {
 		l.retryAt = time.Now().Add(q.retryDelay)
 		message = fmt.Sprintf("%s — retrying in %ds", reason, int((q.retryDelay+time.Second-1)/time.Second))
+	}
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", t.NetworkID, "failed %s #%d retry=%t: %s", t.Bot, t.PackNumber, again, message)
 	}
 	if !again {
 		name := t.Filename
@@ -215,6 +227,7 @@ var (
 	noPack      = regexp.MustCompile(`(?i)invalid pack|no such pack|pack .*not found`)
 	noSSL       = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported|try.*xdcc send|usage.*xdcc`)
 	noCommand   = regexp.MustCompile(`(?i)unknown|invalid command|not supported|unsupported`)
+	botAbort    = regexp.MustCompile(`(?i)closing connection|dcc timeout|transfer (?:timed out|aborted|failed|cancelled)|connection timed out`)
 	botQueue    = regexp.MustCompile(`(?i)queue|slots? full|all slots|already (?:requested|waiting|queued)|sending (?:you|pack)|being prepared|preparing\b|please wait|position\D{0,15}\d+`)
 	botStaging  = regexp.MustCompile(`(?i)\b(?:preparing|being prepared|sending)\b`)
 	botPosition = regexp.MustCompile(`(?i)position\D{0,15}(\d+)`)
@@ -227,6 +240,12 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 	if q.ctx.Err() != nil {
 		return
 	}
+	if q.aboutStopped(networkID, bot, text) {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "ignored stop confirmation from %s", bot)
+		}
+		return
+	}
 	i := slices.IndexFunc(q.items, func(t models.Transfer) bool {
 		return from(t, networkID, bot) && q.waitingForBot(t)
 	})
@@ -236,8 +255,14 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 	id, requesting := q.items[i].ID, q.items[i].Status == "requesting"
 	switch {
 	case noPack.MatchString(text):
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "noPack from %s id=%s", bot, id)
+		}
 		q.fail(i, text, false)
 	case requesting && q.usesSSL(id) && noSSL.MatchString(text):
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "noSSL from %s id=%s", bot, id)
+		}
 		q.state(id).plain = true
 		q.set(i, func(t *models.Transfer) {
 			t.StatusMessage = "Bot does not support SSEND — falling back to unencrypted DCC"
@@ -245,8 +270,19 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 		})
 		q.request(i)
 	case requesting && noCommand.MatchString(text):
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "noCommand from %s id=%s", bot, id)
+		}
 		q.fail(i, text, false)
+	case botAbort.MatchString(text):
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "botAbort from %s id=%s", bot, id)
+		}
+		q.fail(i, text, true)
 	case botQueue.MatchString(text):
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "botQueue from %s id=%s", bot, id)
+		}
 		position := q.items[i].QueuePosition
 		if botStaging.MatchString(text) {
 			position = nil
@@ -257,6 +293,12 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 		}
 		q.set(i, func(t *models.Transfer) { t.Status, t.QueuePosition, t.StatusMessage = "waiting_bot", position, text })
 	}
+}
+
+func sameOffer(a, b dcc.Offer) bool {
+	return a.NetworkID == b.NetworkID && strings.EqualFold(a.Bot, b.Bot) && a.Filename == b.Filename &&
+		a.IP == b.IP && a.Port == b.Port && a.Token == b.Token && a.SSL == b.SSL &&
+		(a.TotalBytes == b.TotalBytes || a.TotalBytes != nil && b.TotalBytes != nil && *a.TotalBytes == *b.TotalBytes)
 }
 
 // HandleDCC matches a DCC offer to a transfer before applying the acceptance policy.
@@ -273,6 +315,21 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 	q.mu.Lock()
 	defer q.unlock()
 	if q.ctx.Err() != nil {
+		return
+	}
+	for _, t := range q.items {
+		l := q.state(t.ID)
+		if (l.receive != nil && l.activeOffer != nil && sameOffer(*l.activeOffer, o)) || (l.offer != nil && sameOffer(*l.offer, o)) {
+			if q.Debug.Enabled() {
+				q.Debug.Log("QUEUE", networkID, "ignored duplicate DCC offer from %s id=%s", bot, t.ID)
+			}
+			return
+		}
+	}
+	if q.stoppedOffer(o) {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "ignored offer of stopped file %s from %s", o.Filename, bot)
+		}
 		return
 	}
 	match := -1
@@ -293,10 +350,16 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 	}
 	s := q.db.Settings()
 	if match >= 0 && s.AutoAcceptPolicy != "prompt" {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "matched DCC offer from %s #%d", bot, q.items[match].PackNumber)
+		}
 		q.acceptMatched(match, o)
 		return
 	}
 	if s.AutoAcceptPolicy == "all" {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", networkID, "auto-accepted DCC offer from %s", bot)
+		}
 		if _, err = q.addOffered(o); err != nil {
 			slog.Error("Cannot queue DCC offer", "error", err)
 		}
@@ -311,6 +374,9 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 			t.StatusMessage = "Awaiting DCC approval"
 			t.QueuePosition = nil
 		})
+	}
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", networkID, "prompted for DCC offer from %s", bot)
 	}
 	q.addOffer(o)
 }
@@ -337,6 +403,7 @@ func (q *Queue) start(i int, o dcc.Offer) {
 	l := q.state(t.ID)
 	ctx, cancel := context.WithCancel(q.ctx)
 	l.offer, l.receive = nil, cancel
+	l.activeOffer = &o
 	q.irc.OnTransferStarted(t.NetworkID, t.Bot)
 	settings := q.db.Settings()
 	q.wg.Go(func() {
@@ -374,12 +441,16 @@ func (q *Queue) receive(ctx context.Context, t models.Transfer, l *live, o dcc.O
 	q.mu.Lock()
 	defer q.unlock()
 	l.receive = nil
+	l.activeOffer = nil
 	i, missing := q.index(t.ID)
 	if missing != nil {
 		return
 	}
 	if err != nil {
 		if ctx.Err() == nil {
+			if t.PackNumber > 0 && !q.shared(t) {
+				q.tellBot(t, "xdcc cancel")
+			}
 			q.fail(i, err.Error(), true)
 		}
 		q.tick()
@@ -416,6 +487,9 @@ func (q *Queue) complete(i int, message string, change func(*models.Transfer)) {
 		t.SpeedBps, t.ETASeconds = 0, &eta
 	})
 	t := q.items[i]
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", t.NetworkID, "completed %s #%d bytes=%d", t.Bot, t.PackNumber, t.ReceivedBytes)
+	}
 	if err := q.alerts.ResolveByKey("xdcc:"+t.ID, "Completed"); err != nil {
 		slog.Error("Cannot resolve alert", "error", err)
 	}
@@ -482,6 +556,9 @@ func (q *Queue) unpack(ctx context.Context, t models.Transfer, archive string, k
 	var result extractor.Result
 	err := ctx.Err()
 	if err == nil && settings.AutoExtract {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", t.NetworkID, "extraction started id=%s", t.ID)
+		}
 		var passwords []string
 		if passwords, err = q.files.ExtractPasswords(); err != nil {
 			slog.Warn("Cannot read extract-passwords.txt", "error", err)
@@ -496,6 +573,15 @@ func (q *Queue) unpack(ctx context.Context, t models.Transfer, archive string, k
 				}
 			},
 		})
+	}
+	if err != nil {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", t.NetworkID, "extraction error id=%s: %v", t.ID, err)
+		}
+	} else if result.Path != "" {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", t.NetworkID, "extraction complete id=%s", t.ID)
+		}
 	}
 	if q.ctx.Err() != nil && result.Path == "" {
 		return // Restoring the queue moves the archive on the next start.

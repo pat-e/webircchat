@@ -107,7 +107,7 @@ func TestLegacyMigrationAndNodeNumericTypes(t *testing.T) {
 func TestSettingsAndNetworks(t *testing.T) {
 	c := conf(t)
 	d := open(t, c)
-	s, err := d.UpdateSettings(patch(t, `{"defaultNick":"new","debugShowPasswords":true,"defaultNickServPassword":"secret"}`))
+	s, err := d.UpdateSettings(patch(t, `{"defaultNick":"new","debugShowPasswords":true,"debugLogEnabled":true,"defaultNickServPassword":"secret"}`))
 	check(t, err)
 	if !s.Public().HasDefaultNickServPassword {
 		t.Fatal(s)
@@ -124,7 +124,7 @@ func TestSettingsAndNetworks(t *testing.T) {
 	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 {
 		t.Fatal(s)
 	}
-	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords {
+	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords || !s.DebugLogEnabled {
 		t.Fatal(s)
 	}
 	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`, `{"chatRetentionDays":-1}`, `{"chatRetentionDays":3651}`, `{"chatRetentionDays":1.5}`, `{"chatlogExcludeAnnounces":null}`} {

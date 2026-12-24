@@ -158,6 +158,7 @@ type SettingsFields struct {
 	DefaultRealname              string  `json:"defaultRealname"`
 	CTCPVersion                  string  `json:"ctcpVersion"`
 	DefaultNickServEmail         string  `json:"defaultNickServEmail"`
+	DebugLogEnabled              bool    `json:"debugLogEnabled"`
 	DebugShowPasswords           bool    `json:"debugShowPasswords"`
 	ChatlogAutoExportOnClear     bool    `json:"chatlogAutoExportOnClear"`
 	ChatlogExcludeAnnounces      bool    `json:"chatlogExcludeAnnounces"`

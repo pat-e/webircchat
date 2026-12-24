@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -589,7 +590,9 @@ func TestOfferForQueuedTransfer(t *testing.T) {
 	first := f.add(1).ID
 	v, err := f.Enqueue(Request{NetworkID: f.net, Bot: "Late", PackNumber: 2})
 	check(t, err)
-	f.HandleDCC(f.net, "Late", fmt.Sprintf("DCC SEND late.bin 2130706433 %d 3", b.port()))
+	for range 2 {
+		f.HandleDCC(f.net, "Late", fmt.Sprintf("DCC SEND late.bin 2130706433 %d 3", b.port()))
+	}
 	if v = f.get(v.ID); v.Status != "queued" || len(f.Offers()) != 0 {
 		t.Fatal(v)
 	}
@@ -797,4 +800,190 @@ func TestRarSetCoordination(t *testing.T) {
 		t.Fatal(list)
 	}
 	f.until("earlier volumes", func() bool { return f.Transfers()[0].StatusMessage == "Completed · Extracted to Set" })
+}
+
+func TestDuplicateOffer(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"autoAcceptPolicy": "all"})
+	id := f.add(1).ID
+	b.offer("SEND", "x.bin", 3)
+	b.offer("SEND", "x.bin", 3)
+	peer := b.accept()
+	f.reach(id, "downloading")
+	f.HandleDCC(f.net, "bot", fmt.Sprintf("DCC SEND x.bin 2130706433 %d 3", b.port()))
+	if len(f.Transfers()) != 1 || len(f.Offers()) != 0 {
+		t.Fatal(f.Transfers(), f.Offers())
+	}
+	peer.Write([]byte("abc"))
+	f.reach(id, "completed")
+}
+
+func TestDialFailureCancelsBeforeRetry(t *testing.T) {
+	f, b := ready(t)
+	id := f.add(2).ID
+	f.calls()
+	check(t, b.l.Close())
+	b.offer("SEND", "x.bin", 3)
+	f.until("retry", func() bool { return f.get(id).Retries == 1 })
+	events, calls := f.fake.take()
+	if !strings.Contains(events, fmt.Sprintf("Connecting to 127.0.0.1:%d…", b.port())) || calls != "started Bot,Bot: xdcc cancel,Bot: xdcc send #2" {
+		t.Fatal(events, calls)
+	}
+}
+
+// Bots stop every transfer on "xdcc cancel".
+func TestDialFailureSparesRunningTransfer(t *testing.T) {
+	f, b := ready(t)
+	f.settings(map[string]any{"maxConcurrentDownloads": 5, "maxPerBot": 2})
+	good := f.add(1).ID
+	b.offer("SEND", "good.bin", 6)
+	peer := b.accept()
+	peer.Write([]byte("abc"))
+	f.reach(good, "downloading")
+	bad := f.add(2).ID
+	f.calls()
+	dead := f.bot()
+	check(t, dead.l.Close())
+	dead.offer("SEND", "bad.bin", 3)
+	f.until("retry", func() bool { return f.get(bad).Retries == 1 })
+	if calls := f.calls(); strings.Contains(calls, "cancel") {
+		t.Fatal(calls)
+	}
+	peer.Write([]byte("def"))
+	f.reach(good, "completed")
+}
+
+// shareBot starts one download and leaves two more packs waiting at the bot.
+func shareBot(t *testing.T) (f *fixture, b bot, peer net.Conn, ids [3]string) {
+	f, b = ready(t)
+	f.settings(map[string]any{"maxConcurrentDownloads": 9, "maxPerBot": 3})
+	ids[0] = f.add(1).ID
+	b.offer("SEND", "one.bin", 6)
+	peer = b.accept()
+	peer.Write([]byte("abc"))
+	f.reach(ids[0], "downloading")
+	for i, name := range []string{"Two Words.bin", "three.bin"} {
+		v, err := f.Enqueue(Request{NetworkID: f.net, Bot: "Bot", PackNumber: i + 2, Filename: name})
+		check(t, err)
+		ids[i+1] = v.ID
+		// Notices name no pack, so they cannot set up several waiting ones.
+		f.mu.Lock()
+		f.set(slices.IndexFunc(f.items, func(t models.Transfer) bool { return t.ID == v.ID }), func(t *models.Transfer) {
+			t.Status, t.StatusMessage = "waiting_bot", "Added to queue"
+		})
+		f.unlock()
+	}
+	f.calls()
+	return
+}
+
+func TestStopRunningSparesOthers(t *testing.T) {
+	for name, stop := range map[string]func(*fixture, string) error{
+		"pause":  func(f *fixture, id string) error { _, err := f.Pause(id); return err },
+		"cancel": func(f *fixture, id string) error { _, err := f.Cancel(id); return err },
+		"remove": func(f *fixture, id string) error { return f.Remove(id) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, peer, ids := shareBot(t)
+			check(t, stop(f, ids[0]))
+			check(t, peer.SetReadDeadline(time.Now().Add(5*time.Second)))
+			if _, err := io.Copy(io.Discard, peer); errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("connection still open")
+			}
+			f.HandleNotice(f.net, "Bot", "** Closing Connection: Connection Lost")
+			f.HandleNotice(f.net, "Bot", "Cancelled all requests: removed 0 queued, stopped 1 transfer(s)")
+			f.Tick()
+			for _, id := range ids[1:] {
+				if v := f.get(id); v.Status != "waiting_bot" || v.Retries != 0 || v.StatusMessage != "Added to queue" {
+					t.Fatal(v)
+				}
+			}
+			if calls := f.calls(); calls != "" {
+				t.Fatal(calls)
+			}
+		})
+	}
+}
+
+func TestStopWaitingTellsBotLater(t *testing.T) {
+	f, b, peer, ids := shareBot(t)
+	f.settings(map[string]any{"autoAcceptPolicy": "all"})
+	_, err := f.Cancel(ids[1])
+	check(t, err)
+	// The bot was not told, so neither its offer nor its timeout may reach others.
+	b.offer("SEND", "Two_Words.bin", 3)
+	f.HandleNotice(f.net, "Bot", "** Closing Connection: DCC Timeout (180 Sec Timeout)")
+	if v := f.get(ids[2]); v.Status != "waiting_bot" || v.Retries != 0 || len(f.Transfers()) != 3 || f.calls() != "" {
+		t.Fatal(f.Transfers())
+	}
+	_, err = f.Pause(ids[2])
+	check(t, err)
+	if calls := f.calls(); calls != "" {
+		t.Fatal(calls)
+	}
+	peer.Write([]byte("def"))
+	f.reach(ids[0], "completed")
+	if line := f.awaitCall("Bot: "); line != "Bot: xdcc remove" {
+		t.Fatal(line)
+	}
+	if calls := f.calls(); strings.Count(calls, "xdcc") != 1 {
+		t.Fatal(calls)
+	}
+}
+
+func TestStoppedPackRequestedAgain(t *testing.T) {
+	f, b, peer, ids := shareBot(t)
+	_, err := f.Pause(ids[1])
+	check(t, err)
+	_, err = f.Resume(ids[1])
+	check(t, err)
+	f.reach(ids[1], "requesting")
+	_, err = f.Pause(ids[2])
+	check(t, err)
+	b.send("Two_Words.bin", []byte("abc"))
+	f.reach(ids[1], "completed")
+	f.calls()
+	peer.Write([]byte("def"))
+	f.reach(ids[0], "completed")
+	if line := f.awaitCall("Bot: "); line != "Bot: xdcc remove" { // For the third pack.
+		t.Fatal(line)
+	}
+}
+
+// The bot's answer to a stop must not fail the pack requested right after it.
+func TestStopConfirmationSparesNextRequest(t *testing.T) {
+	f, _ := ready(t)
+	first, next := f.add(1).ID, f.add(2).ID
+	f.HandleNotice(f.net, "Bot", "Added to queue")
+	f.calls()
+	_, err := f.Cancel(first)
+	check(t, err)
+	if calls := f.calls(); calls != "Bot: xdcc remove,Bot: xdcc send #2" {
+		t.Fatal(calls)
+	}
+	f.HandleNotice(f.net, "Bot", "Cancelled all requests: removed 1 queued, stopped 0 transfer(s)")
+	f.HandleNotice(f.net, "Bot", "** Closing Connection: Transfer cancelled")
+	if v := f.get(next); v.Status != "requesting" || v.Retries != 0 {
+		t.Fatal(v)
+	}
+	f.HandleNotice(f.net, "Bot", "** Invalid pack, removed from queue")
+	if v := f.get(next); v.Status != "failed" {
+		t.Fatal(v)
+	}
+}
+
+func TestBotAbortWhileWaiting(t *testing.T) {
+	f, _ := ready(t)
+	f.setRetryDelay(time.Minute)
+	id := f.add(1).ID
+	f.HandleNotice(f.net, "bot", "You already requested that pack")
+	f.HandleNotice(f.net, "bot", "** You have a DCC pending, ... (150 seconds remaining until timeout)")
+	if v := f.get(id); v.Status != "waiting_bot" || v.Retries != 0 {
+		t.Fatal(v)
+	}
+	notice := "** Closing Connection: DCC Timeout (180 Sec Timeout)"
+	f.HandleNotice(f.net, "bot", notice)
+	if v := f.get(id); v.Status != "queued" || v.Retries != 1 || v.Error == nil || *v.Error != notice {
+		t.Fatal(v)
+	}
 }

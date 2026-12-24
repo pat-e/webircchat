@@ -10,13 +10,14 @@ const time = (ms: number) => new Date(ms).toLocaleString();
 
 function AlertRow({ alert: a, streamerMode }: { alert: Alert; streamerMode: boolean }) {
   const active = a.status === "active";
+  const notice = active && a.category === "debug";
   const resolved = a.status === "resolved";
   return (
     <li className="flex items-start gap-3 py-4 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1 space-y-1.5 text-sm [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={active ? "red" : resolved ? "emerald" : "zinc"}>
-            {active ? "Active" : resolved ? "Resolved" : "Acknowledged"}
+          <Badge tone={notice ? "sky" : active ? "red" : resolved ? "emerald" : "zinc"}>
+            {notice ? "Notice" : active ? "Active" : resolved ? "Resolved" : "Acknowledged"}
           </Badge>
           <strong className="font-semibold text-zinc-100">{a.title}</strong>
           {a.count > 1 && <Badge>×{a.count}</Badge>}

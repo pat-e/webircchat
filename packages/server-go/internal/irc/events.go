@@ -22,6 +22,9 @@ func (c *connection) handle(m ircmsg.Message) error {
 	if len(p) > 0 {
 		last = p[len(p)-1]
 	}
+	if c.Debug.Enabled() && (m.Command == "ERROR" || len(m.Command) == 3 && (m.Command[0] == '4' || m.Command[0] == '5')) {
+		c.trace("IRC", m.Command+" "+strings.Join(p, " "))
+	}
 	switch m.Command {
 	case "PING":
 		return c.send("PONG :" + last)
@@ -124,6 +127,9 @@ func (c *connection) handle(m ircmsg.Message) error {
 }
 
 func (c *connection) message(m ircmsg.Message) error {
+	if c.Debug.Enabled() {
+		c.tracePM("IRC<-IN", m)
+	}
 	nick, to, text := m.Nick(), m.Params[0], m.Params[1]
 	own := strings.EqualFold(nick, c.nick)
 	if own && strings.EqualFold(to, nickServ) {

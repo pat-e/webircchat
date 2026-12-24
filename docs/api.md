@@ -8,11 +8,11 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 
 | Method & path | Description |
 | --- | --- |
-| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `chatlogDir`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
+| `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `chatlogDir`, `debugLogDir`, `debugLogFile`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`). |
 | `GET /presets` | Reloads `presets.yml` and optional `presets_manual.yml` from `CONFIG_DIR`. Returns `{ presets, includeDefaults, configPath, manualPath, warning? }`. Defaults have `builtIn: true`. Manual entries have `builtIn: false` and override by case-insensitive host and port. Set `includeDefaults: false` in the manual file to hide defaults. |
 | `GET /request-rules` | Reloads `request-rules.yml` from `CONFIG_DIR`. Returns `{ rules, configPath, warning? }`. An empty list disables all helpers. State and WebSocket `init_state` expose the same list as `requestRules`. |
 | `GET /state` | Full initial snapshot: networks, live connection states, alerts, transfers, pending DCC offers, settings, and synced UI preferences. |
-| `GET /alerts` | List active, resolved, and acknowledged alerts (connection, channel, NickServ, download, system). |
+| `GET /alerts` | List active, resolved, and acknowledged alerts (connection, channel, NickServ, download, debug, system). |
 | `POST /alerts/:id/ack` | Acknowledge a single alert. |
 | `POST /alerts/ack-all` | Acknowledge all active alerts. |
 | `POST /alerts/purge` | Purge resolved/acknowledged alerts (`{ olderThanDays?, includeActive? }`). |
@@ -54,7 +54,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/parse` | Parse pasted text (`{ text, bot? }`) into `irc://` URLs and XDCC pack requests. |
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs). Filters by live channel presence and returns `{ results, warnings, totalIndexed }`. |
-| `GET /settings` | Read current settings. |
+| `GET /settings` | Read current settings. Set `debugLogEnabled` via PATCH or PUT to trace private messages, queue events and DCC connections with passwords masked. Each enable starts a new `debug-YYYY-MM-DD_HHMMSS.txt` in `debugLogDir`, and `debugLogFile` in `GET /config` names the current or latest one. Old files are never overwritten or deleted. A restart resumes the current file. At 5 MB tracing stops and raises a debug notice. |
 | `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled)). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |

@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -1190,7 +1190,7 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   const { setState } = await import("./lib/store");
   const base = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (url, init) =>
-    String(url).endsWith("/api/config") ? Response.json({ basePath: "", chatlogDir: "/irc/chatlogs" }) : base(url, init),
+    String(url).endsWith("/api/config") ? Response.json({ basePath: "", chatlogDir: "/irc/chatlogs", debugLogDir: "/cases", debugLogFile: "/cases/debug-2026-12-24_155100.txt" }) : base(url, init),
   );
   setState({ view: "settings", nickServModal: null, firstRunOpen: false });
   root = createRoot(host);
@@ -1198,6 +1198,12 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   await flush();
   const card = [...host.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Chatlogs & retention")!;
   expect(card.textContent).toContain("/irc/chatlogs");
+  expect(host.textContent).toContain("DEBUG_LOG_DIR/cases");
+  const trace = [...host.querySelectorAll("label")].find((l) => l.textContent?.includes("write PM & DCC trace log"))!;
+  expect(trace.textContent).toContain("a new dated file starts");
+  const toggle = trace.querySelector("input")!;
+  expect(toggle.checked).toBe(false);
+  await act(async () => toggle.click());
   expect(card.textContent).toContain("Auto-clear messages (live) older than");
   expect(card.textContent).toContain("Checked daily in all channels and conversations. You stay in your channels.");
   expect(card.textContent).toContain("Include archives with auto-clear");
@@ -1214,10 +1220,11 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
     select.value = "30";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  const saved = { chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatlogArchivePruned: false, chatRetentionDays: 30, chatRetentionIncludeArchives: true };
+  const saved = { debugLogEnabled: true, debugShowPasswords: false, chatlogAutoExportOnClear: false, chatlogExcludeAnnounces: false, chatlogArchivePruned: false, chatRetentionDays: 30, chatRetentionIncludeArchives: true };
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, ...saved, chatRetentionDays: 14 }));
   await click("Save");
   expect(lastPayload("/settings")).toMatchObject(saved);
+  expect(host.textContent).toContain("Debug trace log is active — writing to /cases/debug-2026-12-24_155100.txt");
   expect(include.checked).toBe(true);
   // A value set through the API stays selectable.
   expect(select.selectedOptions[0].text).toBe("14 days");
@@ -2080,4 +2087,39 @@ it("follows a rotated bookmark without paging through saved history and still ju
   expect(calls).not.toContain(unloadRequest);
   await click(unloadLabel);
   expect(calls).toContain(unloadRequest);
+});
+
+it("offers Retry only for pack history rows", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "downloads" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  act(() => setState({ transfers: [
+    { ...state.transfers[0], status: "failed", packNumber: 0 },
+    { ...state.transfers[0], id: "pack", status: "cancelled", packNumber: 7 },
+  ] }));
+  const rows = [...host.querySelectorAll("li")];
+  const direct = rows.find((row) => row.textContent?.includes("direct DCC"))!;
+  expect(direct.textContent).not.toContain("Retry");
+  expect(rows.find((row) => row.textContent?.includes("#7"))?.textContent).toContain("Retry");
+});
+
+it("shows an active debug alert as a blue Notice with Ack", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "alerts" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  act(() => setState({ alerts: [{
+    id: "limit", key: "debug:limit", category: "debug", networkId: null, networkName: "", target: "",
+    title: "Debug log limit reached", message: "Stopped", status: "active", count: 1,
+    createdAt: 1, updatedAt: 1, resolvedAt: null, resolutionNote: null,
+  }] }));
+  const badge = [...host.querySelectorAll("span")].find((s) => s.textContent === "Notice");
+  expect(badge?.className).toContain("text-sky");
+  await click("Ack");
+  expect(calls).toContain("POST /api/alerts/limit/ack");
 });

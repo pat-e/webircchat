@@ -20,7 +20,7 @@ type Config struct {
 	Port, History                                    int
 	Host, BasePath, Username, Password, ExternalAuth string
 	ConfigDir, DownloadDir, IncompleteDir            string
-	ChatlogDir                                       string
+	ChatlogDir, DebugLogDir                          string
 	Defaults                                         models.Settings
 }
 
@@ -66,6 +66,10 @@ func Load() (Config, error) {
 		return c, err
 	}
 	c.ChatlogDir = chatlogs
+	c.DebugLogDir, err = filepath.Abs(cmp.Or(env("DEBUG_LOG_DIR"), filepath.Dir(c.DownloadDir)))
+	if err != nil {
+		return c, err
+	}
 	s := &c.Defaults
 	s.SettingsFields = models.SettingsFields{
 		MaxConcurrentDownloads: 2, MaxPerBot: 1, AutoAcceptPolicy: "requested_only",

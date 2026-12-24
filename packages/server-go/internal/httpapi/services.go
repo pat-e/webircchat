@@ -332,6 +332,12 @@ func (s *Server) reset() error {
 		s.files.RemoveSession,
 		func() error { return s.alerts.Purge(nil, true) },
 		s.db.Reset,
+		func() error {
+			if s.debug != nil {
+				return s.debug.SetEnabled(false, "factory reset")
+			}
+			return nil
+		},
 		s.files.UI.Reset,
 	} {
 		if err := step(); err != nil {

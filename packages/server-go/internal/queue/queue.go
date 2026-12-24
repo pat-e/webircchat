@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"webircchat/internal/config"
 	"webircchat/internal/db"
 	"webircchat/internal/dcc"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 	"webircchat/internal/parser"
 	"webircchat/internal/yamlstore"
@@ -48,6 +50,7 @@ type Request struct {
 }
 
 type Queue struct {
+	Debug  *debuglog.Logger
 	db     *db.DB
 	files  *yamlstore.Store
 	irc    IRC
@@ -66,12 +69,14 @@ type Queue struct {
 	live      map[string]*live
 	extracted chan struct{} // closed when the last queued extraction is done
 	dirty     bool
+	unsent    []unsent
+	quiet     map[string]time.Time // until when bots may confirm a stop
 }
 
 // New restores the queue and starts it. Call Close to stop all transfers.
 func New(d *db.DB, files *yamlstore.Store, irc IRC, a *alerts.Manager, push models.Push, receiver *dcc.Manager) (*Queue, error) {
-	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, dcc: receiver, retryDelay: 6 * time.Second,
-		offers: []models.PendingDccOffer{}, live: map[string]*live{}, extracted: make(chan struct{})}
+	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, dcc: receiver, Debug: receiver.Debug, retryDelay: 6 * time.Second,
+		offers: []models.PendingDccOffer{}, live: map[string]*live{}, quiet: map[string]time.Time{}, extracted: make(chan struct{})}
 	close(q.extracted)
 	var err error
 	if q.items, err = d.Transfers(); err != nil {
@@ -315,6 +320,9 @@ func (q *Queue) add(r Request) (models.Transfer, error) {
 	q.items = append(q.items, t)
 	q.dirty = true
 	q.state(t.ID).ssl = r.SSL
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", t.NetworkID, "enqueued %s #%d id=%s", t.Bot, t.PackNumber, t.ID)
+	}
 	q.irc.OnTransferStarted(t.NetworkID, t.Bot)
 	q.push("transfer_update", t)
 	return t, nil
@@ -439,7 +447,11 @@ func (q *Queue) stop(i int, status, message string) error {
 	}); err != nil {
 		return err
 	}
+	if q.Debug.Enabled() {
+		q.Debug.Log("QUEUE", old.NetworkID, "%s %s #%d", status, old.Bot, old.PackNumber)
+	}
 	l := q.state(old.ID)
+	l.activeOffer = nil
 	if l.promptID != "" {
 		q.reject(func(o models.PendingDccOffer) bool { return o.ID == l.promptID })
 		l.promptID = ""
@@ -451,14 +463,18 @@ func (q *Queue) stop(i int, status, message string) error {
 	if status == "cancelled" {
 		l.ssl = false
 	}
-	if busy(old) && q.irc.Ready(old.NetworkID, "") {
+	switch {
+	case !busy(old):
+	case old.Status == "downloading" && q.shared(old):
+		// Closing the connection ends this download alone.
+		q.quiet[botKey(old.NetworkID, old.Bot)] = time.Now().Add(farewellTime)
+	default:
 		command := "xdcc cancel"
 		if old.Status == "waiting_bot" {
 			command = "xdcc remove"
 		}
-		if err := q.irc.Say(old.NetworkID, old.Bot, command); err != nil {
-			slog.Warn("Cannot tell the bot to stop", "bot", old.Bot, "error", err)
-		}
+		q.unsent = append(q.unsent, unsent{transfer: q.items[i], command: command})
+		q.settle()
 	}
 	return nil
 }
@@ -508,6 +524,11 @@ func (q *Queue) resume(i int, resumed []models.Transfer) ([]models.Transfer, err
 		return resumed, nil
 	}
 	err := q.update(i, func(t *models.Transfer) { t.Status, t.StatusMessage, t.Error = "queued", "", nil })
+	if err == nil {
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", q.items[i].NetworkID, "resumed %s #%d", q.items[i].Bot, q.items[i].PackNumber)
+		}
+	}
 	return append(resumed, q.items[i]), err
 }
 
@@ -570,6 +591,9 @@ func (q *Queue) Retry(id string) (models.Transfer, error) {
 			return errors.New("Cannot retry")
 		}
 		l := q.state(id)
+		if q.Debug.Enabled() {
+			q.Debug.Log("QUEUE", t.NetworkID, "retry %s #%d", t.Bot, t.PackNumber)
+		}
 		l.retryAt, l.plain = time.Time{}, false
 		return errors.Join(q.alerts.ResolveByKey("xdcc:"+id, "Retrying"), q.update(i, func(t *models.Transfer) {
 			t.Status, t.StatusMessage, t.Retries, t.Error = "queued", "", 0, nil
@@ -603,7 +627,11 @@ func (q *Queue) RemoveNetwork(networkID string) error {
 	q.mu.Lock()
 	defer q.unlock()
 	q.reject(func(o models.PendingDccOffer) bool { return o.NetworkID == networkID })
-	return q.remove(func(t models.Transfer) bool { return t.NetworkID == networkID })
+	err := q.remove(func(t models.Transfer) bool { return t.NetworkID == networkID })
+	q.unsent = slices.DeleteFunc(q.unsent, func(u unsent) bool { return u.transfer.NetworkID == networkID })
+	prefix := networkID + " "
+	maps.DeleteFunc(q.quiet, func(k string, _ time.Time) bool { return strings.HasPrefix(k, prefix) })
+	return err
 }
 
 func (q *Queue) remove(matches func(models.Transfer) bool) error {
@@ -716,6 +744,8 @@ func (q *Queue) Reset() error {
 	}
 	q.items = nil
 	q.offers = nil
+	q.unsent = nil
+	clear(q.quiet)
 	q.dirty = false
 	return q.files.RemoveQueue()
 }

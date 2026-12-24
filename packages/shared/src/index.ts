@@ -165,6 +165,7 @@ export interface Settings {
   defaultNickServEmail: string;
   defaultNickServPassword: string;
   debugShowPasswords: boolean;
+  debugLogEnabled: boolean;
   chatlogAutoExportOnClear: boolean;
   chatlogExcludeAnnounces: boolean;
   /** Move chat messages beyond HISTORY_LIMIT to rotating text archives. */
@@ -271,7 +272,7 @@ export function formatChannelRequestCommand(
 export interface Alert {
   id: string;
   key: string;
-  category: "connection" | "channel" | "nickserv" | "download" | "system";
+  category: "connection" | "channel" | "nickserv" | "download" | "system" | "debug";
   networkId: string | null;
   networkName: string;
   target: string;

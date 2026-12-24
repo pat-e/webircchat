@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"webircchat/internal/alerts"
 	"webircchat/internal/config"
 	"webircchat/internal/db"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/models"
 	"webircchat/internal/yamlstore"
 )
@@ -26,6 +29,7 @@ import (
 // Options holds the server's dependencies. The services broadcast through
 // Hub.Push, so create the hub first.
 type Options struct {
+	Debug  *debuglog.Logger
 	Config config.Config
 	DB     *db.DB
 	Files  *yamlstore.Store
@@ -36,6 +40,7 @@ type Options struct {
 }
 
 type Server struct {
+	debug  *debuglog.Logger
 	cfg    config.Config
 	db     *db.DB
 	files  *yamlstore.Store
@@ -49,7 +54,7 @@ type Server struct {
 }
 
 func New(o Options) *Server {
-	s := &Server{cfg: o.Config, db: o.DB, files: o.Files, hub: o.Hub, alerts: o.Alerts, irc: o.IRC, queue: o.Queue, mux: http.NewServeMux()}
+	s := &Server{debug: o.Debug, cfg: o.Config, db: o.DB, files: o.Files, hub: o.Hub, alerts: o.Alerts, irc: o.IRC, queue: o.Queue, mux: http.NewServeMux()}
 	m := s.mux
 	s.serviceRoutes()
 	m.HandleFunc("GET /ws", s.websocket)
@@ -208,7 +213,7 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 	}
 	send(w, 200, map[string]any{
 		"basePath": c.BasePath, "downloadDir": c.DownloadDir,
-		"incompleteDir": c.IncompleteDir, "chatlogDir": c.ChatlogDir, "configDir": c.ConfigDir,
+		"incompleteDir": c.IncompleteDir, "chatlogDir": c.ChatlogDir, "debugLogDir": c.DebugLogDir, "debugLogFile": s.debug.Path(), "configDir": c.ConfigDir,
 		"historyLimit": c.History, "authEnabled": c.Password != "",
 		"authUsernameEnabled": c.Password != "" && c.Username != "", "externalAuth": auth,
 	})
@@ -263,13 +268,40 @@ func readPatch(w http.ResponseWriter, r *http.Request) config.Patch {
 	return p
 }
 
+// DebugLimit serializes the asynchronous limit notification with settings saves.
+func (s *Server) DebugLimit() {
+	s.change.Lock()
+	defer s.change.Unlock()
+	if s.debug.Enabled() {
+		return
+	}
+	v, err := s.db.UpdateSettings(config.Patch{"debugLogEnabled": json.RawMessage("false")})
+	if err != nil {
+		slog.Error("Cannot disable debug trace", "error", err)
+	} else {
+		s.hub.Push("settings_update", v.Public())
+	}
+	s.alerts.Raise(alerts.Details{Key: "debug:limit", Category: "debug", Title: "Debug log limit reached",
+		Message: fmt.Sprintf("%s reached 5 MB and was turned off automatically. Turning it on again starts a new file.", s.debug.Path())}, 0)
+}
+
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	p := readPatch(w, r)
 	if p == nil {
 		return
 	}
 	s.change.Lock()
+	wasOn := s.db.Settings().DebugLogEnabled
 	v, err := s.db.UpdateSettings(p)
+	if err == nil && s.debug != nil && wasOn != v.DebugLogEnabled {
+		if err = s.debug.SetEnabled(v.DebugLogEnabled, ""); err != nil && v.DebugLogEnabled {
+			var rollback error
+			v, rollback = s.db.UpdateSettings(config.Patch{"debugLogEnabled": json.RawMessage("false")})
+			err = errors.Join(err, rollback)
+		} else if v.DebugLogEnabled && s.alerts != nil {
+			err = s.alerts.ResolveByKey("debug:limit", "Debug log re-enabled")
+		}
+	}
 	if err == nil {
 		if !v.DebugShowPasswords {
 			s.irc.ScrubDebugOverlay()

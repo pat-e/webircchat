@@ -7,7 +7,7 @@ import (
 )
 
 func clearEnv(t *testing.T) {
-	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH") {
+	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR DEBUG_LOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH") {
 		t.Setenv(key, "")
 	}
 }
@@ -21,7 +21,7 @@ func TestDefaults(t *testing.T) {
 	}
 	t.Setenv("NODE_ENV", "production")
 	c, err = Load()
-	if err != nil || c.DownloadDir != "/irc/downloads" || c.IncompleteDir != "/irc/incomplete" || c.ChatlogDir != "/irc/chatlogs" || c.ConfigDir != "/config" {
+	if err != nil || c.DownloadDir != "/irc/downloads" || c.IncompleteDir != "/irc/incomplete" || c.DebugLogDir != "/irc" || c.ChatlogDir != "/irc/chatlogs" || c.ConfigDir != "/config" {
 		t.Fatal(c, err)
 	}
 }
@@ -34,9 +34,10 @@ func TestChatlogs(t *testing.T) {
 	if err != nil || c.ChatlogDir != filepath.Join(dir, "chatlogs") {
 		t.Fatal(c.ChatlogDir, err)
 	}
+	t.Setenv("DEBUG_LOG_DIR", filepath.Join(dir, "traces"))
 	t.Setenv("CHATLOG_DIR", filepath.Join(dir, "logs"))
 	c, err = Load()
-	if err != nil || c.ChatlogDir != filepath.Join(dir, "logs") {
+	if err != nil || c.DebugLogDir != filepath.Join(dir, "traces") || c.ChatlogDir != filepath.Join(dir, "logs") {
 		t.Fatal(c.ChatlogDir, err)
 	}
 	s := c.Defaults

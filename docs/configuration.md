@@ -19,6 +19,7 @@ together when upgrading or moving hosts.
 | `DOWNLOAD_DIR` | `/irc/downloads` *(prod)* / `./data/irc/downloads` *(dev)* | Completed XDCC downloads. |
 | `INCOMPLETE_DIR` | `/irc/incomplete` *(prod)* / `./data/irc/incomplete` *(dev)* | In-progress transfers (moved atomically to `DOWNLOAD_DIR` when complete). |
 | `CHATLOG_DIR` | `chatlogs` beside `DOWNLOAD_DIR`, i.e. `/irc/chatlogs` *(prod)* / `./data/irc/chatlogs` *(dev)* | Exported `.txt` chatlogs, and archives of pruned messages in `archive/`. |
+| `DEBUG_LOG_DIR` | The folder that holds `DOWNLOAD_DIR`, i.e. `/irc` *(prod)* / `./data/irc` *(dev)* | Dated debug trace logs (`debug-YYYY-MM-DD_HHMMSS.txt`, up to 5 MB each), written only while the debug switch in Settings is on. |
 | `HISTORY_LIMIT` | `2000` | Chat messages kept in SQLite per channel / conversation. Older ones move to [text archives](#long-history). |
 | `PUID` / `PGID` | `1000` / `1000` | User and group ID the container runs as (controls file ownership on mounted volumes). |
 | `UMASK` | `002` | File creation mask inside the container. |

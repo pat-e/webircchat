@@ -17,6 +17,7 @@ import (
 	"webircchat/internal/config"
 	"webircchat/internal/db"
 	"webircchat/internal/dcc"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/httpapi"
 	"webircchat/internal/irc"
 	"webircchat/internal/queue"
@@ -56,24 +57,39 @@ func run() error {
 	defer alertManager.Close()
 	chat := irc.New(d, alertManager, hub.Push, nil)
 	chat.ChatlogDir = c.ChatlogDir
+	var api *httpapi.Server
+	dbg := debuglog.New(c.DebugLogDir, debuglog.DefaultMaxBytes, func() { api.DebugLimit() })
+	dbg.Secrets = d.NickServSecrets
+	defer dbg.Close()
+	chat.Debug = dbg
+	receiver := dcc.New(c.DownloadDir, c.IncompleteDir)
+	receiver.Debug = dbg
 	hub.OnAllDisconnected = chat.ClearArchiveCache
 	defer func() {
 		if err := chat.Close(); err != nil {
 			slog.Error("Cannot save pending messages", "error", err)
 		}
 	}()
-	downloads, err := queue.New(d, files, chat, alertManager, hub.Push, dcc.New(c.DownloadDir, c.IncompleteDir))
+	downloads, err := queue.New(d, files, chat, alertManager, hub.Push, receiver)
 	if err != nil {
 		return err
 	}
 	defer downloads.Close()
 	chat.Request = downloads.Request
 	hooks := irc.Hooks{Transfers: downloads.Transfers, Tick: downloads.Tick, DCC: downloads.HandleDCC, Notice: downloads.HandleNotice}
+	api = httpapi.New(httpapi.Options{Debug: dbg, Config: c, DB: d, Files: files, Hub: hub, Alerts: alertManager, IRC: chat, Queue: downloads})
+	defer api.Close()
+	if d.Settings().DebugLogEnabled {
+		if err := dbg.Resume(); err != nil {
+			slog.Error("Cannot resume debug trace", "error", err)
+			if _, err = d.UpdateSettings(config.Patch{"debugLogEnabled": []byte("false")}); err != nil {
+				return err
+			}
+		}
+	}
 	if err := chat.Start(files, hooks); err != nil {
 		return err
 	}
-	api := httpapi.New(httpapi.Options{Config: c, DB: d, Files: files, Hub: hub, Alerts: alertManager, IRC: chat, Queue: downloads})
-	defer api.Close()
 	srv := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	swept := make(chan struct{})

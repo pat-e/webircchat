@@ -22,6 +22,7 @@ import (
 	"webircchat/internal/config"
 	"webircchat/internal/db"
 	"webircchat/internal/dcc"
+	"webircchat/internal/debuglog"
 	"webircchat/internal/irc"
 	"webircchat/internal/models"
 	"webircchat/internal/queue"
@@ -103,7 +104,11 @@ func setup(t *testing.T, base, user, password string, seed ...func(*db.DB)) fixt
 	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(downloads, t.TempDir()))
 	must(t, err)
 	chat.Request = q.Request
-	api := New(Options{c, d, files, hub, a, chat, q})
+	c.DebugLogDir = t.TempDir()
+	var api *Server
+	dbg := debuglog.New(c.DebugLogDir, 512, func() { api.DebugLimit() })
+	t.Cleanup(func() { must(t, dbg.Close()) })
+	api = New(Options{Config: c, DB: d, Files: files, Hub: hub, Alerts: a, IRC: chat, Queue: q, Debug: dbg})
 	server := httptest.NewServer(api)
 	t.Cleanup(func() {
 		api.Close()
@@ -346,7 +351,7 @@ func TestWebSocketAndUpdates(t *testing.T) {
 func TestWebSocketShutdown(t *testing.T) {
 	f := setup(t, "", "", "")
 	hub := NewHub()
-	api := New(Options{config.Config{}, f.db, f.files, hub, f.alerts, f.irc, f.queue})
+	api := New(Options{Config: config.Config{}, DB: f.db, Files: f.files, Hub: hub, Alerts: f.alerts, IRC: f.irc, Queue: f.queue})
 	server := httptest.NewServer(api)
 	defer server.Close()
 	dial := func() *websocket.Conn {
@@ -534,4 +539,39 @@ func TestWebSocketDisconnectGrace(t *testing.T) {
 	disconnect(connect(), 0)
 	api.Close()
 	expectWarm()
+}
+
+func TestDebugSettings(t *testing.T) {
+	f := setup(t, "", "", "")
+	api := f.server.Config.Handler.(*Server)
+	save := func(on string) { f.request("PATCH", "/api/settings", `{"debugLogEnabled":`+on+`}`, "", 200) }
+	save("true")
+	first := api.debug.Path()
+	if v := f.request("GET", "/api/config", "", "", 200); !strings.Contains(v, `"debugLogDir":"`+api.cfg.DebugLogDir+`"`) || !strings.Contains(v, `"debugLogFile":"`+first+`"`) {
+		t.Fatal(v)
+	}
+	api.debug.Log("TEST", "", "first case")
+	save("true")
+	save("false")
+	read := func(path string) string { data, err := os.ReadFile(path); must(t, err); return string(data) }
+	if s := read(first); !strings.Contains(s, "first case") || !strings.HasSuffix(s, "stopped (manual off)\n") {
+		t.Fatal(s)
+	}
+	save("true")
+	api.debug.Log("TEST", "", "%s", strings.Repeat("x", 512))
+	must(t, api.debug.Close()) // Wait for the asynchronous limit callback.
+	active, err := f.db.ActiveAlerts()
+	must(t, err)
+	if f.db.Settings().DebugLogEnabled || len(active) != 1 || active[0].Category != "debug" || !strings.Contains(active[0].Message, api.debug.Path()) {
+		t.Fatal(active)
+	}
+	save("true")
+	if s := read(api.debug.Path()); strings.Contains(s, "first case") || !strings.Contains(read(first), "first case") || !f.db.Settings().DebugLogEnabled {
+		t.Fatal(s)
+	}
+	active, err = f.db.ActiveAlerts()
+	must(t, err)
+	if len(active) != 0 {
+		t.Fatal(active)
+	}
 }

@@ -32,6 +32,7 @@ interface Draft {
   defaultNickServEmail: string;
   defaultNickServPassword?: string;
   debugShowPasswords: boolean;
+  debugLogEnabled: boolean;
   chatlogAutoExportOnClear: boolean;
   chatlogExcludeAnnounces: boolean;
   chatlogArchivePruned: boolean;
@@ -59,6 +60,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   ctcpVersion: s.ctcpVersion || DEFAULT_CTCP_VERSION,
   defaultNickServEmail: s.defaultNickServEmail ?? "",
   debugShowPasswords: !!s.debugShowPasswords,
+  debugLogEnabled: !!s.debugLogEnabled,
   chatlogAutoExportOnClear: s.chatlogAutoExportOnClear ?? true,
   chatlogExcludeAnnounces: s.chatlogExcludeAnnounces ?? true,
   chatlogArchivePruned: s.chatlogArchivePruned ?? true,
@@ -110,9 +112,12 @@ export function SettingsView() {
     }
   };
   useEffect(() => {
-    api.config().then(setCfg, () => {});
     void loadPasswords();
   }, []);
+  // Each enable starts a new debug file, so read its name again.
+  useEffect(() => {
+    api.config().then(setCfg, () => {});
+  }, [settings?.debugLogEnabled]);
   useEffect(() => {
     if (settings && !dirty) {
       const next = toDraft(settings);
@@ -120,6 +125,11 @@ export function SettingsView() {
       setCustomVersion(!CTCP_VERSION_PRESETS.some((p) => p.value === next.ctcpVersion));
     }
   }, [settings, dirty]);
+
+  // Auto-off can arrive while unrelated settings have unsaved edits.
+  useEffect(() => {
+    if (settings) setDraft((d) => d && { ...d, debugLogEnabled: settings.debugLogEnabled });
+  }, [settings?.debugLogEnabled]);
 
   if (!draft || !settings) return <div className="p-6 text-zinc-500">Loading…</div>;
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => {
@@ -152,6 +162,7 @@ export function SettingsView() {
       defaultNickServEmail: draft.defaultNickServEmail.trim(),
       defaultNickServPassword: draft.defaultNickServPassword,
       debugShowPasswords: draft.debugShowPasswords,
+      debugLogEnabled: draft.debugLogEnabled !== settings.debugLogEnabled ? draft.debugLogEnabled : undefined,
       chatlogAutoExportOnClear: draft.chatlogAutoExportOnClear,
       chatlogExcludeAnnounces: draft.chatlogExcludeAnnounces,
       chatlogArchivePruned: draft.chatlogArchivePruned,
@@ -434,6 +445,17 @@ export function SettingsView() {
                   label="Debug: temporarily show NickServ passwords in chat logs"
                   hint="In-memory overlay only (never saved to disk, never retroactive). Turning this off or restarting immediately masks them back to ********."
                 />
+                <Check
+                  checked={draft.debugLogEnabled}
+                  onChange={(v) => set("debugLogEnabled", v)}
+                  label={"Debug: write PM & DCC trace log"}
+                  hint="Logs direct messages, bot commands/replies, queue state and DCC connections (never channel chat; passwords always masked). Stops automatically at 5 MB with a notice in Alerts; each time you turn it on, a new dated file starts (debug-YYYY-MM-DD_HHMMSS.txt). Old files are kept until you delete them."
+                />
+                {settings.debugLogEnabled && (
+                  <p className="mt-2 break-all rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-200">
+                    Debug trace log is active — writing to {cfg?.debugLogFile || "a new file"} (auto-stops at 5 MB).
+                  </p>
+                )}
                 {settings.debugShowPasswords && (
                   <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
                     Debug password overlay is currently active — disable and click Save when done troubleshooting.
@@ -449,6 +471,7 @@ export function SettingsView() {
                 ["DOWNLOAD_DIR", cfg?.downloadDir],
                 ["INCOMPLETE_DIR", cfg?.incompleteDir],
                 ["CHATLOG_DIR", cfg?.chatlogDir],
+                ["DEBUG_LOG_DIR", cfg?.debugLogDir],
                 ["CONFIG_DIR", cfg?.configDir],
                 ["BASE_PATH", cfg ? cfg.basePath || "/" : BASE_PATH || "/"],
               ].map(([k, v]) => (
