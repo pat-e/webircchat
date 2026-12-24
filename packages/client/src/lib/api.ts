@@ -7,6 +7,7 @@ import type {
   DuplicateCheckRequest,
   DuplicateCheckResult,
   Message,
+  NetworkChannel,
   NetworkState,
   NickServRequest,
   PublicSettings,
@@ -271,11 +272,12 @@ export const api = {
     if (p.filename) body.filename = p.filename;
     return request<Transfer[]>("POST", "/xdcc/import", body);
   },
-  search: (q: string, source = "local", signal?: AbortSignal, filters?: { channel?: string; bot?: string }) => {
+  search: (q: string, source = "local", signal?: AbortSignal, filters?: { networkId?: string; channel?: string; bot?: string }) => {
     const params = new URLSearchParams({ q, source });
+    if (filters?.networkId) params.set("networkId", filters.networkId);
     if (filters?.channel) params.set("channel", filters.channel);
     if (filters?.bot) params.set("bot", filters.bot);
-    return request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number; channels?: string[]; bots?: string[] }>("GET", `/xdcc/search?${params}`, undefined, signal);
+    return request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number; channels?: string[]; networkChannels?: NetworkChannel[]; bots?: string[] }>("GET", `/xdcc/search?${params}`, undefined, signal);
   },
   settings: () => request<PublicSettings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),

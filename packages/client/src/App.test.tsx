@@ -912,19 +912,26 @@ it("shows live cooldown timers in NickServModal and ChannelListModal", async () 
   expect(text).toContain("Auto-send when ready");
 });
 
-it("lists server-provided Search channels and filters by channel on the server", async () => {
+it("lists Search channels with their network and filters by both on the server", async () => {
   const { App } = await import("./App");
-  const { setState } = await import("./lib/store");
-  const pack = (channel: string, bot: string, filename: string) => ({ source: "local", host: "irc.example.net", networkId: "n1", channel, bot, packNumber: 1, filename });
+  const { getState, setState } = await import("./lib/store");
+  const pack = (networkId: string, channel: string, bot: string, filename: string) => ({ source: "local", host: "irc.example.net", networkId, channel, bot, packNumber: 1, filename });
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (url, init) => {
     if (!String(url).includes("/xdcc/search")) return original(url, init);
     calls.push(`GET ${url}`);
-    const quiet = new URL(String(url), "http://x").searchParams.get("channel") === "#zombie-warez";
+    const params = new URL(String(url), "http://x").searchParams;
+    const quiet = params.get("networkId") === "n2";
+    if (params.get("bot") === "Both") return Response.json({
+      results: ["n1", "n2"].filter((id) => !params.has("networkId") || params.get("networkId") === id).map((id) => pack(id, "#warez", "Both", `${id}.mkv`)),
+      networkChannels: [{ networkId: "n1", channel: "#warez" }, { networkId: "n2", channel: "#warez" }],
+      bots: ["Both", "SourceBot", "ZombieBot"],
+    });
     return Response.json({
-      results: [quiet ? pack("#zombie-warez", "ZombieBot", "quiet.mkv") : pack("#THE.SOURCE", "SourceBot", "busy.mkv")],
-      channels: ["#THE.SOURCE", "#zombie-warez"],
-      bots: quiet ? ["ZombieBot"] : ["SourceBot", "ZombieBot"],
+      results: [quiet ? pack("n2", "#warez", "ZombieBot", "quiet.mkv") : pack("n1", "#warez", "SourceBot", "busy.mkv")],
+      channels: ["#THE.SOURCE", "#WAREZ", "#warez"],
+      networkChannels: [{ networkId: "n1", channel: "#WAREZ" }, { networkId: "n1", channel: "#THE.SOURCE" }, { networkId: "n2", channel: "#warez" }, { networkId: "gone", channel: "#old" }],
+      bots: quiet ? ["Both", "ZombieBot"] : ["Both", "SourceBot", "ZombieBot"],
     });
   });
   setState({ view: "search" });
@@ -940,16 +947,48 @@ it("lists server-provided Search channels and filters by channel on the server",
     await flush();
   };
   const lastSearch = () => new URL(calls.filter((c) => c.includes("/xdcc/search")).at(-1)!.slice(4), "http://x").searchParams;
-  expect([...select("Filter by channel").options].map((o) => o.value)).toEqual(["", "#THE.SOURCE", "#zombie-warez"]);
-  await choose("Filter by bot", "SourceBot");
-  expect(lastSearch().get("bot")).toBe("SourceBot");
-  await choose("Filter by channel", "#zombie-warez");
-  expect(calls.some((c) => c.includes("channel=%23zombie-warez"))).toBe(true);
+  await act(async () => setState({ networks: [...getState().networks, { ...getState().networks[0], id: "n2", name: "Another" }] }));
+  expect([...select("Filter by channel").options].map((o) => o.text)).toEqual(["All channels", "#old", "#THE.SOURCE (Sample)", "#warez (Another)", "#WAREZ (Sample)"]);
+  const resetButton = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Reset search")!;
+  expect(resetButton().disabled).toBe(true);
+
+  // A selected bot narrows the channels and stays selected when one is picked.
+  await choose("Filter by bot", "Both");
+  expect([...select("Filter by channel").options].map((o) => o.text)).toEqual(["All channels of Both (2)", "#warez (Another)", "#warez (Sample)"]);
+  await choose("Filter by channel", "n2 #warez");
+  expect(lastSearch().get("bot")).toBe("Both");
+  expect(host.textContent).toContain("n2.mkv");
+  expect(host.textContent).not.toContain("n1.mkv");
+  await choose("Filter by channel", "");
+  expect(host.textContent).toContain("n1.mkv");
+  await choose("Filter by channel", "n2 #warez");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Clear bot selection"]')!.click());
+  await flush();
+  expect(host.querySelector('[aria-label="Clear bot selection"]')).toBeNull();
+  expect(lastSearch().get("channel")).toBe("#warez");
+  expect(lastSearch().get("networkId")).toBe("n2");
   expect(lastSearch().has("bot")).toBe(false);
   expect(select("Filter by bot").value).toBe("");
   expect(host.textContent).toContain("quiet.mkv");
   await click("Refresh");
-  expect(lastSearch().get("channel")).toBe("#zombie-warez");
+  expect(lastSearch().get("networkId")).toBe("n2");
+  await choose("Filter by channel", "");
+  expect(lastSearch().has("channel")).toBe(false);
+  expect(lastSearch().has("networkId")).toBe(false);
+  expect(host.textContent).toContain("busy.mkv");
+
+  // Reset clears the text, channel, bot and sorting together.
+  await choose("Filter by bot", "Both");
+  await choose("Filter by channel", "n2 #warez");
+  const input = host.querySelector<HTMLInputElement>('input[placeholder^="Search filename"]')!;
+  typeValue(input, "n2");
+  await click("Size");
+  await click("Reset search");
+  await flush();
+  expect([input.value, select("Filter by channel").value, select("Filter by bot").value]).toEqual(["", "", ""]);
+  expect([lastSearch().get("q"), lastSearch().has("channel"), lastSearch().has("networkId"), lastSearch().has("bot")]).toEqual(["", false, false, false]);
+  expect(host.textContent).toContain("busy.mkv");
+  expect(resetButton().disabled).toBe(true);
 });
 
 it("uses custom request rules from state in Search and reloads them on Refresh", async () => {

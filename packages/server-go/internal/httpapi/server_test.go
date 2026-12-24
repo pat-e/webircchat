@@ -526,6 +526,10 @@ func TestSearchFacets(t *testing.T) {
 	other, err := f.db.SaveNetwork("", config.Patch{"host": []byte(`"other.test"`)})
 	must(t, err)
 	batch = append(batch, models.Message{NetworkID: other.ID, Target: "#ZOMBIE-WAREZ", DetectedPacks: []models.Pack{{Bot: "Elsewhere", PackNumber: 1, Filename: "elsewhere.zip"}}})
+	// The same spelling on a third network.
+	third, err := f.db.SaveNetwork("", config.Patch{"host": []byte(`"third.test"`)})
+	must(t, err)
+	batch = append(batch, models.Message{NetworkID: third.ID, Target: "#ZOMBIE-WAREZ", DetectedPacks: []models.Pack{{Bot: "Third", PackNumber: 1, Filename: "third.zip"}}})
 	_, err = f.db.SaveMessagesBatch(batch)
 	must(t, err)
 
@@ -533,6 +537,8 @@ func TestSearchFacets(t *testing.T) {
 		Results  []models.SearchResult
 		Channels []string
 		Bots     []string
+
+		NetworkChannels []db.ChannelRef
 	}
 	search := func(query string) response {
 		t.Helper()
@@ -540,27 +546,55 @@ func TestSearchFacets(t *testing.T) {
 		must(t, json.Unmarshal([]byte(f.request("GET", "/api/xdcc/search?"+query, "", "", 200)), &r))
 		return r
 	}
-	all := []string{"#THE.SOURCE", "#ZOMBIE-WAREZ", "#Zombie-Warez"}
+	zombie := db.ChannelRef{NetworkID: n.ID, Channel: "#Zombie-Warez"}
+	elsewhere := []db.ChannelRef{{NetworkID: other.ID, Channel: "#ZOMBIE-WAREZ"}, {NetworkID: third.ID, Channel: "#ZOMBIE-WAREZ"}}
 	for _, c := range []struct {
 		query, channel string
 		count          int
 		bots           []string
 	}{
-		{"q=", "#THE.SOURCE", 500, []string{"Elsewhere", "Source", "ZombieOne", "ZombieTwo"}},
-		{"q=&channel=%23ZOMBIE-WAREZ", "#ZOMBIE-WAREZ", 1, []string{"Elsewhere"}},
+		{"q=", "#THE.SOURCE", 500, []string{"Elsewhere", "Source", "Third", "ZombieOne", "ZombieTwo"}},
+		{"q=&channel=%23ZOMBIE-WAREZ", "#ZOMBIE-WAREZ", 2, []string{"Elsewhere", "Third"}},
+		{"q=&channel=%23ZOMBIE-WAREZ&networkId=" + other.ID, "#ZOMBIE-WAREZ", 1, []string{"Elsewhere"}},
+		{"q=&channel=%23ZOMBIE-WAREZ&networkId=" + third.ID, "#ZOMBIE-WAREZ", 1, []string{"Third"}},
+		{"q=&channel=%23THE.SOURCE&networkId=" + third.ID, "", 0, nil},
+		{"q=&channel=%23Zombie-Warez&networkId=" + n.ID, "#Zombie-Warez", 4, []string{"ZombieOne", "ZombieTwo"}},
 		{"q=&channel=%23Zombie-Warez", "#Zombie-Warez", 4, []string{"ZombieOne", "ZombieTwo"}},
-		{"q=&bot=zombieone", "#Zombie-Warez", 2, []string{"Elsewhere", "Source", "ZombieOne", "ZombieTwo"}},
+		{"q=&bot=zombieone", "#Zombie-Warez", 2, []string{"Elsewhere", "Source", "Third", "ZombieOne", "ZombieTwo"}},
 		{"q=three&channel=%23Zombie-Warez&bot=ZombieTwo", "#Zombie-Warez", 1, []string{"ZombieOne", "ZombieTwo"}},
 		{"q=three&channel=%23Zombie-Warez&bot=ZombieOne", "#Zombie-Warez", 0, []string{"ZombieOne", "ZombieTwo"}},
 	} {
 		got := search(c.query)
+		all := []string{"#THE.SOURCE", "#ZOMBIE-WAREZ", "#Zombie-Warez"}
+		refs := append([]db.ChannelRef{{NetworkID: n.ID, Channel: "#THE.SOURCE"}, zombie}, elsewhere...)
+		if strings.Contains(c.query, "&bot=") {
+			// A bot narrows the channels to its own.
+			all, refs = []string{zombie.Channel}, []db.ChannelRef{zombie}
+		}
 		if len(got.Results) != c.count || !slices.Equal(got.Channels, all) || !slices.Equal(got.Bots, c.bots) {
 			t.Fatalf("%s: %d results, channels %q, bots %q", c.query, len(got.Results), got.Channels, got.Bots)
+		}
+		if len(got.NetworkChannels) != len(refs) {
+			t.Fatalf("%s: network channels %v", c.query, got.NetworkChannels)
+		}
+		for _, ref := range refs {
+			if !slices.Contains(got.NetworkChannels, ref) {
+				t.Fatalf("%s: %v lacks %v", c.query, got.NetworkChannels, ref)
+			}
 		}
 		for _, r := range got.Results {
 			if r.Channel != c.channel {
 				t.Fatalf("%s: unexpected channel %q", c.query, r.Channel)
 			}
+		}
+	}
+	// A bot on two networks lists both channels, also while one is selected.
+	_, err = f.db.SaveMessagesBatch([]models.Message{{NetworkID: third.ID, Target: "#ZOMBIE-WAREZ", DetectedPacks: []models.Pack{{Bot: "Elsewhere", PackNumber: 2, Filename: "both.zip"}}}})
+	must(t, err)
+	for query, count := range map[string]int{"bot=elsewhere": 2, "bot=Elsewhere&channel=%23ZOMBIE-WAREZ&networkId=" + third.ID: 1} {
+		got := search(query)
+		if len(got.Results) != count || len(got.NetworkChannels) != 2 || !slices.Contains(got.NetworkChannels, elsewhere[0]) || !slices.Contains(got.NetworkChannels, elsewhere[1]) {
+			t.Fatalf("%s: %d results, network channels %v", query, len(got.Results), got.NetworkChannels)
 		}
 	}
 	if got := f.request("GET", "/api/xdcc/search?channel=%23none", "", "", 200); !strings.Contains(got, `"bots":[]`) {

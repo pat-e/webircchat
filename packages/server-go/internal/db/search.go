@@ -23,7 +23,10 @@ type SearchOptions struct {
 	Channels []ChannelRef
 }
 
-type ChannelRef struct{ NetworkID, Channel string }
+type ChannelRef struct {
+	NetworkID string `json:"networkId"`
+	Channel   string `json:"channel"`
+}
 
 // PackFacet is one indexed combination of network, channel and bot.
 type PackFacet struct {

@@ -235,6 +235,12 @@ export interface SearchResult extends Pack {
   sizeBytes?: number;
 }
 
+/** A channel on one network. Different networks can use the same channel name. */
+export interface NetworkChannel {
+  networkId: string;
+  channel: string;
+}
+
 export interface ChannelRequestRule {
   id: string;
   host?: string;

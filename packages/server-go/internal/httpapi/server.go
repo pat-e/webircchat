@@ -399,7 +399,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
-	channel := params.Get("channel")
+	channel, network := params.Get("channel"), params.Get("networkId")
 	facets, err := s.db.PackFacets()
 	if err != nil {
 		respond(w, nil, err)
@@ -411,6 +411,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	key := func(network, channel string) db.ChannelRef {
 		return db.ChannelRef{NetworkID: network, Channel: strings.ToLower(channel)}
 	}
+	selected := func(f db.PackFacet) bool {
+		return channel == "" || f.Channel == channel && (network == "" || f.NetworkID == network)
+	}
 	opts := db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")}
 	for i, f := range facets {
 		k := key(f.NetworkID, f.Channel)
@@ -418,9 +421,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			names[k] = f.Channel
 		}
 		facets[i].Channel = names[k]
-		if ref := (db.ChannelRef{NetworkID: f.NetworkID, Channel: f.Channel}); names[k] == channel && channel != "" && !slices.Contains(opts.Channels, ref) {
+		if ref := (db.ChannelRef{NetworkID: f.NetworkID, Channel: f.Channel}); channel != "" && selected(facets[i]) && !slices.Contains(opts.Channels, ref) {
 			opts.Channels = append(opts.Channels, ref)
 		}
+	}
+	if channel != "" && network != "" && len(opts.Channels) == 0 {
+		opts.Channels = []db.ChannelRef{{NetworkID: network, Channel: channel}}
 	}
 	items, err := s.db.SearchFiltered(opts)
 	if err != nil {
@@ -432,19 +438,23 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		items[i].Channel = cmp.Or(names[key(p.NetworkID, p.Channel)], p.Channel)
 	}
 	channels, bots := []string{}, []string{}
+	networkChannels := []db.ChannelRef{}
 	for _, f := range facets {
 		if !s.irc.BotPresent(f.NetworkID, f.Bot, f.Channel) {
 			continue
 		}
-		if f.Channel != "" {
+		if f.Channel != "" && (opts.Bot == "" || strings.EqualFold(f.Bot, opts.Bot)) {
 			channels = append(channels, f.Channel)
+			if ref := (db.ChannelRef{NetworkID: f.NetworkID, Channel: f.Channel}); !slices.Contains(networkChannels, ref) {
+				networkChannels = append(networkChannels, ref)
+			}
 		}
-		if f.Bot != "" && (channel == "" || f.Channel == channel) {
+		if f.Bot != "" && selected(f) {
 			bots = append(bots, f.Bot)
 		}
 	}
 	count, err := s.db.PackCount()
-	respond(w, map[string]any{"results": items, "channels": sortedNames(channels), "bots": sortedNames(bots), "warnings": []string{}, "totalIndexed": count}, err)
+	respond(w, map[string]any{"results": items, "channels": sortedNames(channels), "networkChannels": networkChannels, "bots": sortedNames(bots), "warnings": []string{}, "totalIndexed": count}, err)
 }
 
 // sortedNames orders names ignoring case and drops exact duplicates.
