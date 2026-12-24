@@ -104,7 +104,7 @@ export function Modal({
   );
 }
 
-export function Badge({ children, tone = "zinc", className }: { children: ReactNode; tone?: "zinc" | "emerald" | "indigo" | "amber" | "red" | "sky"; className?: string }) {
+export function Badge({ children, tone = "zinc", className, title }: { title?: string; children: ReactNode; tone?: "zinc" | "emerald" | "indigo" | "amber" | "red" | "sky"; className?: string }) {
   const tones = {
     zinc: "bg-zinc-800 text-zinc-300 border-zinc-700",
     emerald: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
@@ -113,7 +113,7 @@ export function Badge({ children, tone = "zinc", className }: { children: ReactN
     red: "bg-red-500/10 text-red-300 border-red-500/30",
     sky: "bg-sky-500/10 text-sky-300 border-sky-500/30",
   };
-  return <span className={cx("inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none", tones[tone], className)}>{children}</span>;
+  return <span title={title} className={cx("inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none", tones[tone], className)}>{children}</span>;
 }
 
 export function ProgressBar({ value, active, tone = "emerald", className }: { value: number; active?: boolean; tone?: "emerald" | "indigo" | "amber"; className?: string }) {

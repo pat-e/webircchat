@@ -64,6 +64,7 @@ type Message struct {
 	Text          string `json:"text"`
 	Timestamp     int64  `json:"timestamp"`
 	IsMention     bool   `json:"isMention"`
+	IsSearchReply bool   `json:"isSearchReply,omitempty"`
 	DetectedPacks []Pack `json:"detectedPacks"`
 	// RawText holds an unmasked NickServ message for the in-memory debug view.
 	// It is never stored or serialized.
@@ -131,6 +132,7 @@ type Transfer struct {
 	SpeedBps       float64  `json:"speedBps"`
 	ETASeconds     *float64 `json:"etaSeconds"`
 	Retries        int      `json:"retries"`
+	PlainFallback  bool     `json:"plainFallback,omitempty"`
 	CreatedAt      int64    `json:"createdAt"`
 	UpdatedAt      int64    `json:"updatedAt"`
 	CompletedAt    *int64   `json:"completedAt"`

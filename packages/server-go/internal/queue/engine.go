@@ -111,10 +111,15 @@ func (q *Queue) tick() {
 	for i, t := range q.items {
 		if t.Status == "requesting" && q.waitingForBot(t) &&
 			now()-t.UpdatedAt > int64(s.RequestTimeoutSec)*1000 {
-			if q.usesSSL(t.ID) {
-				q.state(t.ID).plain = true // The bot may ignore unknown commands.
+			if q.usesSSL(t.ID) && t.PackNumber > 0 {
+				q.state(t.ID).plain = true
+				q.set(i, func(t *models.Transfer) {
+					t.Status, t.StatusMessage, t.PlainFallback = "requesting", "No reply to SSEND — falling back to unencrypted DCC", true
+				})
+				q.request(i)
+			} else {
+				q.fail(i, "Request timed out", true)
 			}
-			q.fail(i, "Request timed out", true)
 		}
 		if t = q.items[i]; busy(t) {
 			active++
@@ -235,7 +240,8 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 	case requesting && q.usesSSL(id) && noSSL.MatchString(text):
 		q.state(id).plain = true
 		q.set(i, func(t *models.Transfer) {
-			t.StatusMessage = "Bot does not support SSEND — falling back to plain DCC"
+			t.StatusMessage = "Bot does not support SSEND — falling back to unencrypted DCC"
+			t.PlainFallback = true
 		})
 		q.request(i)
 	case requesting && noCommand.MatchString(text):

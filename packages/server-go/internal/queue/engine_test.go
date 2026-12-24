@@ -293,7 +293,7 @@ func TestSSLFallback(t *testing.T) {
 		t.Fatal(calls)
 	}
 	f.HandleNotice(f.net, "Bot", "** Unknown command: SSEND")
-	if v := f.get(id); f.calls() != "Bot: xdcc send #1" || v.Status != "requesting" || v.Retries != 0 || !strings.Contains(v.StatusMessage, "falling back") {
+	if v := f.get(id); f.calls() != "Bot: xdcc send #1" || v.Status != "requesting" || v.Retries != 0 || !v.PlainFallback || !strings.Contains(v.StatusMessage, "falling back") {
 		t.Fatal(v)
 	}
 	// Refusing plain SEND as well is final.
@@ -305,16 +305,25 @@ func TestSSLFallback(t *testing.T) {
 	_, err = f.Retry(id)
 	check(t, err)
 	f.expire()
-	if v := f.get(id); v.Retries != 1 || f.calls() != "connect,Bot: xdcc ssend #1,Bot: xdcc send #1" {
+	if v := f.get(id); v.Retries != 0 || v.Status != "requesting" || !v.PlainFallback || f.calls() != "connect,Bot: xdcc ssend #1,Bot: xdcc send #1" {
+		t.Fatal(v)
+	}
+	f.expire()
+	if v := f.get(id); v.Retries != 1 {
 		t.Fatal(v)
 	}
 	_, err = f.Cancel(id)
 	check(t, err)
 	f.settings(map[string]any{"preferSslDcc": true})
 	f.calls()
-	f.add(2)
+	second := f.add(2)
 	if calls := f.calls(); !strings.HasSuffix(calls, "Bot: xdcc ssend #2") {
 		t.Fatal(calls)
+	}
+	f.expire()
+	f.HandleNotice(f.net, "Bot", "Preparing file from pack #2")
+	if v := f.get(second.ID); v.Status != "waiting_bot" || v.Retries != 0 || !v.PlainFallback {
+		t.Fatal(v)
 	}
 }
 

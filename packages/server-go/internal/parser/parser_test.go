@@ -185,3 +185,33 @@ func TestSubscriptionAnnounces(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchParsing(t *testing.T) {
+	for text, want := range map[string]int{
+		"jack52: Found 5 result(s) (5 online):": 5, "Found 12 results": 12, "Found 0 results": 0,
+		"Showing 3 matches": 3, "Displaying 4 files": 4, "Top 1 hit": 1, "No packs found": 0,
+		"no matches found": 0, "Found 5 people": -1,
+	} {
+		if got, ok := ParseSearchResultCount(text); ok != (want >= 0) || ok && got != want {
+			t.Errorf("%q: %d %v", text, got, ok)
+		}
+	}
+	for _, text := range []string{"NEW MOVIE: film", "NEW TV: show", "[NEW] release", "New Pack: file",
+		"NUKED: Some.Release.2026", "Some.Release.2026 has been UN-NUKED",
+		"SUBS: Found 3 Online Users With Subscriptions for anime", "2 slots open", "** bot status **", "For a listing type !list"} {
+		if !IsBroadcastAnnounce(text) {
+			t.Error(text)
+		}
+	}
+	if !IsSearchCommand("\x02@FiNd film") || IsSearchCommand("!stuff") || !IsNumberedSearchResult("12. foo") || IsNumberedSearchResult("123) foo") || IsBroadcastAnnounce("1) movie - /msg Bot xdcc send #42") {
+		t.Fatal("bad search classification")
+	}
+	if !AddressesNick("hi [Jack]-52, here", "[jack]-52") || AddressesNick("xjack52 jack52-away", "jack52") {
+		t.Fatal("nick boundaries")
+	}
+	for text, want := range map[string]string{"\x02Jack52: hi": "Jack52", "[nick], hi": "[nick]", "NEW: hi": "", "SUBS: hi": "", "1: hi": "", "nick:hi": ""} {
+		if got := AddressedPrefixNick(text); got != want {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}

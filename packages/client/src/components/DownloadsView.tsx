@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import type { PendingDccOffer, Transfer } from "@webircchat/shared";
 import { api, type ParsedPaste } from "../lib/api";
-import { formatBytes, formatDateTime, formatEta, formatSpeed } from "../lib/format";
+import { dayKey, formatBytes, formatDateTime, formatEta, formatSpeed, formatTime } from "../lib/format";
 import { confirmDownloads, errText, guard, toast, useStore } from "../lib/store";
 import { ACTIVE_STATUSES } from "./Sidebar";
 import { Badge, Btn, Card, cx, Empty, Field, inputCls, PageHeader, ProgressBar } from "./ui";
@@ -305,6 +305,10 @@ function ActiveList({ active }: { active: Transfer[] }) {
 
 function ActiveRow({ t }: { t: Transfer }) {
   const net = useStore((s) => s.networks.find((n) => n.id === t.networkId)?.name);
+  const preferSsl = useStore((s) => s.settings?.preferSslDcc);
+  const unencryptedFallback = !!t.plainFallback || (!!preferSsl && (t.mode === "active" || t.mode === "passive"));
+  const ssl = t.mode === "active_ssl" || t.mode === "passive_ssl";
+  const passive = t.mode === "passive" || t.mode === "passive_ssl";
   const meta = statusMeta[t.status];
   const pct = t.status === "extracting" ? 100 : t.totalBytes ? (t.receivedBytes / t.totalBytes) * 100 : 0;
   const dl = t.status === "downloading";
@@ -319,26 +323,18 @@ function ActiveRow({ t }: { t: Transfer }) {
           {ext && <Loader2 size={11} className="animate-spin" />}
           {meta.label}
         </Badge>
-        {t.mode && !ext && (
+        {!ext && t.mode && (
           <Badge
-            tone={
-              t.mode === "active_ssl" || t.mode === "passive_ssl"
-                ? "emerald"
-                : t.mode === "passive"
-                  ? "indigo"
-                  : "zinc"
-            }
+            tone={ssl ? "emerald" : unencryptedFallback ? "amber" : passive ? "indigo" : "zinc"}
+            title={!ssl && unencryptedFallback ? "Prefer SSL DCC is enabled, but this bot used plain unencrypted DCC" : undefined}
           >
-            {(t.mode === "active_ssl" || t.mode === "passive_ssl") && (
-              <Lock size={11} className="mr-1 inline-block" />
-            )}
-            {t.mode === "active_ssl"
-              ? "Active SSL"
-              : t.mode === "passive_ssl"
-                ? "Passive SSL"
-                : t.mode === "passive"
-                  ? "Passive DCC"
-                  : "Active DCC"}
+            {ssl && <Lock size={11} className="mr-1 inline-block" />}
+            {passive ? "Passive" : "Active"} {ssl ? "SSL" : unencryptedFallback ? "DCC (unencrypted)" : "DCC"}
+          </Badge>
+        )}
+        {!ext && !t.mode && t.plainFallback && (
+          <Badge tone="amber" title="Bot did not accept SSL (SSEND) — using plain unencrypted DCC">
+            Unencrypted DCC
           </Badge>
         )}
         {!ext && (
@@ -375,6 +371,12 @@ function ActiveRow({ t }: { t: Transfer }) {
         </span>
         {dl && <span className="tabular-nums text-emerald-300">{formatSpeed(t.speedBps)}</span>}
         {dl && <span className="tabular-nums">ETA {formatEta(t.etaSeconds)}</span>}
+        {t.createdAt > 0 && (
+          <span className="tabular-nums text-zinc-500">Queued {dayKey(t.createdAt)} {formatTime(t.createdAt)}</span>
+        )}
+        {t.updatedAt > 0 && t.updatedAt - t.createdAt >= 1000 && !dl && (
+          <span className="tabular-nums text-zinc-500">Updated {dayKey(t.updatedAt)} {formatTime(t.updatedAt)}</span>
+        )}
         {t.queuePosition != null && <span className="text-amber-300">Bot queue position {t.queuePosition}</span>}
         <span className="text-zinc-500">
           {t.bot} {t.packNumber > 0 ? `#${t.packNumber}` : "· direct DCC"} · {net ?? "?"}
@@ -432,6 +434,7 @@ function History({ transfers }: { transfers: Transfer[] }) {
 }
 
 function HistoryRow({ t }: { t: Transfer }) {
+  const end = t.completedAt ?? t.updatedAt;
   const meta = statusMeta[t.status];
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
@@ -444,7 +447,9 @@ function HistoryRow({ t }: { t: Transfer }) {
         </div>
         <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-zinc-500">
           <span>{formatBytes(t.status === "completed" ? (t.totalBytes ?? t.receivedBytes) : t.totalBytes)}</span>
-          <span>{formatDateTime(t.completedAt ?? t.updatedAt)}</span>
+          <span title={`Queued ${dayKey(t.createdAt)} ${formatTime(t.createdAt)} · ${t.completedAt != null ? "Finished" : "Updated"} ${dayKey(end)} ${formatTime(end)}`}>
+            {formatDateTime(end)}
+          </span>
           <span>
             {t.bot} {t.packNumber > 0 ? `#${t.packNumber}` : "· direct DCC"}
           </span>

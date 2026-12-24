@@ -39,7 +39,7 @@ func (d *DB) Message(m models.Message) (models.Message, error) {
 	return saved[0], err
 }
 
-const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce) VALUES(?,?,?,?,?,?,?,?,?)"
+const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce,isSearchReply) VALUES(?,?,?,?,?,?,?,?,?,?)"
 
 const deleteNukedPacks = `DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=?
  AND (lower(filename)=? OR lower(filename) LIKE ? ESCAPE '\')`
@@ -123,7 +123,7 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 			if err != nil {
 				return err
 			}
-			res, err := insert.Exec(m.NetworkID, m.Target, m.Type, m.FromNick, m.Text, m.Timestamp, m.IsMention, string(packs), m.IsAnnounce)
+			res, err := insert.Exec(m.NetworkID, m.Target, m.Type, m.FromNick, m.Text, m.Timestamp, m.IsMention, string(packs), m.IsAnnounce, m.IsSearchReply)
 			if err != nil {
 				return err
 			}
@@ -297,7 +297,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 	return list(d.sql, func(r scanner) (models.Message, error) {
 		var m models.Message
 		var packs string
-		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs, &m.IsAnnounce)
+		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs, &m.IsAnnounce, &m.IsSearchReply)
 		if err == nil {
 			err = json.Unmarshal([]byte(packs), &m.DetectedPacks)
 		}
@@ -309,7 +309,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 			}
 		}
 		return m, err
-	}, `SELECT id,networkId,target,type,fromNick,text,CAST(timestamp AS INTEGER),CAST(isMention AS INTEGER),detectedPacks,isAnnounce FROM messages
+	}, `SELECT id,networkId,target,type,fromNick,text,CAST(timestamp AS INTEGER),CAST(isMention AS INTEGER),detectedPacks,isAnnounce,isSearchReply FROM messages
  WHERE networkId=? AND target=? AND `+filter, append([]any{id, target}, args...)...)
 }
 

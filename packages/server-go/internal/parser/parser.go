@@ -86,6 +86,8 @@ func ParseSmartPaste(text, defaultBot string) SmartPaste {
 	return out
 }
 
+const nickStart = `[a-zA-Z_\[\]\\^{}|\x60~]`
+
 var (
 	controls           = regexp.MustCompile(`\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]`)
 	packLine           = regexp.MustCompile(`(?i)^[^\w#\[/]*\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$`)
@@ -96,8 +98,17 @@ var (
 		regexp.MustCompile(`\s*(?:::|--|\||-)\s*$`),
 		regexp.MustCompile(`(?i)[\[(]\s*[\d.]+\s*[KMGT]i?B?\s*[\])]\s*$`),
 	}
-	announce = regexp.MustCompile(`(?i)\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^SUBS:\s+Found\s+\d+\s+Online\s+Users?\s+With\s+Subscriptions?\s+for\b|^\*{2,}\s+\S.*\s+\*{2,}$`)
-	wait     = regexp.MustCompile(`(?i)(using this nick|connected|online|wait|try again|cooldown|please wait).{0,45}?(?:at least\s+|for\s+|in\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?)\b`)
+	broadcast       = regexp.MustCompile(`(?i)\b(?:total offered|to request a file,? type|packs offered|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^SUBS:\s+Found\s+\d+\s+Online\s+Users?\s+With\s+Subscriptions?\s+for\b|^\*{2,}\s+\S.*\s+\*{2,}$`)
+	announce        = regexp.MustCompile(`(?i)\bxdcc\s+(?:s?send|s?batch|list|info|stop|queue)\b`)
+	broadcastPrefix = regexp.MustCompile(`(?i)^(?:NEW\s+[A-Z0-9_-]{2,16}:|\[(?:NEW|PACK|XDCC|NUKE|NUKED|UNNUKE|UN-NUKE)\])`)
+	searchCommand   = regexp.MustCompile(`(?i)^[!@](?:s|search|find|xdcc|pack|packs|list|movies|tv|series|anime|books|music|games|apps)\b`)
+	searchCount     = regexp.MustCompile(`(?i)\b(?:found|showing|displaying|top)\s+(\d+)\s+(?:result|match|pack|file|hit)(?:e?s|\(e?s\))?\b`)
+	noResults       = regexp.MustCompile(`(?i)\bno\s+(?:packs?|results?|match(?:es)?)\s+found\b`)
+	numbered        = regexp.MustCompile(`^\d{1,2}[.)]\s+\S`)
+	nickToken       = regexp.MustCompile(`(?:` + nickStart + `|[0-9-])+`)
+	prefixNick      = regexp.MustCompile(`^(` + nickStart + `(?:` + nickStart + `|[0-9-])*)[:,]\s`)
+
+	wait = regexp.MustCompile(`(?i)(using this nick|connected|online|wait|try again|cooldown|please wait).{0,45}?(?:at least\s+|for\s+|in\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?)\b`)
 )
 
 func clean(text string) string { return strings.TrimSpace(controls.ReplaceAllString(text, "")) }
@@ -159,7 +170,47 @@ func IsXdccAnnounce(m models.Message) bool {
 		return true
 	}
 	text := clean(m.Text)
-	return announce.MatchString(text) || matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text)
+	return announce.MatchString(text) || broadcast.MatchString(text) || matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text)
+}
+
+func IsSearchCommand(text string) bool { return searchCommand.MatchString(clean(text)) }
+
+func IsBroadcastAnnounce(text string) bool {
+	text = clean(text)
+	return broadcastPrefix.MatchString(text) || broadcast.MatchString(text) ||
+		matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text)
+}
+
+func ParseSearchResultCount(text string) (int, bool) {
+	text = clean(text)
+	if m := searchCount.FindStringSubmatch(text); m != nil {
+		n, err := strconv.Atoi(m[1])
+		return n, err == nil
+	}
+	return 0, noResults.MatchString(text)
+}
+
+func IsNumberedSearchResult(text string) bool { return numbered.MatchString(clean(text)) }
+
+func AddressesNick(text, nick string) bool {
+	text = clean(text)
+	if nick == "" || !strings.Contains(strings.ToLower(text), strings.ToLower(nick)) {
+		return false
+	}
+	for _, token := range nickToken.FindAllString(text, -1) {
+		if strings.EqualFold(token, nick) {
+			return true
+		}
+	}
+	return false
+}
+
+func AddressedPrefixNick(text string) string {
+	m := prefixNick.FindStringSubmatch(clean(text))
+	if m == nil || strings.EqualFold(m[1], "NEW") || strings.EqualFold(m[1], "SUBS") {
+		return ""
+	}
+	return m[1]
 }
 
 type WaitDuration struct {

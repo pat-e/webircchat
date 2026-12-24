@@ -434,6 +434,7 @@ func (q *Queue) stop(i int, status, message string) error {
 	}
 	if err := q.update(i, func(t *models.Transfer) {
 		t.Status, t.StatusMessage = status, message
+		t.PlainFallback = false
 		t.SpeedBps, t.ETASeconds, t.QueuePosition = 0, nil, nil
 	}); err != nil {
 		return err
@@ -572,6 +573,7 @@ func (q *Queue) Retry(id string) (models.Transfer, error) {
 		l.retryAt, l.plain = time.Time{}, false
 		return errors.Join(q.alerts.ResolveByKey("xdcc:"+id, "Retrying"), q.update(i, func(t *models.Transfer) {
 			t.Status, t.StatusMessage, t.Retries, t.Error = "queued", "", 0, nil
+			t.PlainFallback = false
 		}))
 	})
 	if err != nil {

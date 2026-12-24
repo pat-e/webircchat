@@ -68,7 +68,7 @@ func TestLegacyMigrationAndNodeNumericTypes(t *testing.T) {
 	c := conf(t)
 	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
 	check(t, err)
-	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "", ",isAnnounce INTEGER NOT NULL DEFAULT 0", "").Replace(schema)
+	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "", ",isAnnounce INTEGER NOT NULL DEFAULT 0", "", ",isSearchReply INTEGER NOT NULL DEFAULT 0", "").Replace(schema)
 	_, err = old.Exec(legacy + `
  INSERT INTO networks VALUES('n','name','host',6697,1.0,0.0,'nick','','user','real','pw','account','secret','[]','[]',1.0,1700000000000.0);
  INSERT INTO messages VALUES(1,'n','#a','notice','nick','test',1700000000001.0,1.0,'[]');
@@ -443,5 +443,29 @@ func TestAnnounceMigration(t *testing.T) {
 		var name string
 		check(t, d.sql.QueryRow("SELECT name FROM sqlite_master WHERE type='index' AND name='messages_prune'").Scan(&name))
 		check(t, d.Close())
+	}
+}
+
+func TestSearchReplyMigration(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	id := network(t, d).ID
+	m := models.Message{NetworkID: id, Target: "#chat", Type: "privmsg", Text: "old"}
+	_, err := d.Message(m)
+	check(t, err)
+	_, err = d.sql.Exec("ALTER TABLE messages DROP COLUMN isSearchReply")
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	m.IsSearchReply = true
+	_, err = d.Message(m)
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	defer d.Close()
+	rows, err := d.History(id, "#chat", 1<<50, 10)
+	check(t, err)
+	if len(rows) != 2 || rows[0].IsSearchReply || !rows[1].IsSearchReply {
+		t.Fatal(rows)
 	}
 }

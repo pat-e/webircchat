@@ -578,7 +578,7 @@ function upsertBuffer(ns: NetworkState | undefined, networkId: string, b: Buffer
 
 const EVENT_TYPES = new Set(["join", "part", "quit", "nick"]);
 export function messageVisible(m: Message, hideAnnounces: boolean, hideEvents: boolean) {
-  return !(hideEvents && EVENT_TYPES.has(m.type)) && !(hideAnnounces && isXdccAnnounce(m));
+  return !(hideEvents && EVENT_TYPES.has(m.type)) && !(hideAnnounces && !m.isSearchReply && isXdccAnnounce(m));
 }
 
 /** Archived messages have negative IDs. */

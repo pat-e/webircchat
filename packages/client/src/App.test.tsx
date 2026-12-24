@@ -173,6 +173,48 @@ it("directs incoming offers to Downloads and waits for explicit approval", async
   expect(host.textContent).not.toContain("pending.bin");
 });
 
+it("marks unencrypted DCC while waiting and downloading without counting fallback as a retry", async () => {
+  const { App } = await import("./App");
+  const { handleEvent } = await import("./lib/store");
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  const downloads = [...host.querySelectorAll("nav button")].find((b) => b.textContent?.includes("Downloads"))!;
+  await act(async () => downloads.click());
+  const transfer = { ...state.transfers[0], plainFallback: true };
+  act(() => handleEvent({ type: "transfer_update", data: { ...transfer, status: "waiting_bot", mode: null } }));
+  expect(host.textContent).toContain("Unencrypted DCC");
+  expect(host.textContent).not.toContain("retry 1");
+  act(() => handleEvent({ type: "transfer_update", data: transfer }));
+  expect(host.textContent).toContain("Active DCC (unencrypted)");
+  act(() => handleEvent({ type: "transfer_update", data: state.transfers[0] }));
+  expect(host.textContent).not.toContain("Active DCC (unencrypted)");
+  act(() => handleEvent({ type: "settings_update", data: { ...state.settings, preferSslDcc: true } }));
+  expect(host.textContent).toContain("Active DCC (unencrypted)");
+});
+
+it("shows queue and update times to the second while waiting and hides updates during download", async () => {
+  const { App } = await import("./App");
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  const downloads = [...host.querySelectorAll("nav button")].find((b) => b.textContent?.includes("Downloads"))!;
+  await act(async () => downloads.click());
+  const createdAt = new Date(2026, 0, 5, 12, 34, 56).getTime();
+  const update = (status: string) => act(async () => {
+    const data = { ...state.transfers[0], status, createdAt, updatedAt: createdAt + 1000 };
+    FakeWS.last!.onmessage!({ data: JSON.stringify({ type: "transfer_update", data }) });
+  });
+  await update("waiting_bot");
+  expect(host.textContent).toContain("Queued 2026-01-05 12:34:56");
+  expect(host.textContent).toContain("Updated 2026-01-05 12:34:57");
+  await update("downloading");
+  expect(host.textContent).toContain("Queued 2026-01-05 12:34:56");
+  expect(host.textContent).not.toContain("Updated 2026-01-05 12:34:57");
+});
+
 it("keeps Remove without a Download button on completed transfers", async () => {
   const { App } = await import("./App");
   root = createRoot(host);
@@ -1332,6 +1374,30 @@ it("marks where the last visit ended, jumps there and resets the marker on every
   expect(saved()).toBeUndefined();
   expect(store.getState().visitReadMarker).toBeNull();
   expect(divider()).toBeNull();
+});
+
+it("keeps search replies and Queue buttons visible in history and live chat while hiding announces", async () => {
+  const { store, open, rows, log } = await mountForScroll(true);
+  const result = (id: number) => msg(id, {
+    fromNick: "XDCC-SEARCH", text: "1) Mortal Kombat - /msg windoxDCC xdcc send #" + id,
+    isSearchReply: true, detectedPacks: [{ bot: "windoxDCC", packNumber: id }],
+  });
+  rows["#chat"] = [result(22416)];
+  act(() => store.setPrefs({ hideAnnounces: true }));
+  await open("#chat");
+  act(() => {
+    for (const data of [
+      result(22417),
+      { ...result(22418), isSearchReply: false, text: "NEW MOVIE: Chainsaw Man" },
+      msg(22419, { fromNick: "zoe81", text: "!s another search" }),
+      { ...result(22420), isSearchReply: false },
+    ]) store.handleEvent({ type: "message", data });
+  });
+  const buttons = [...log().querySelectorAll("button")].filter((b) => b.textContent?.includes("Queue #"));
+  expect(buttons.map((b) => b.textContent?.split("·")[0])).toEqual(["Queue #22416", "Queue #22417"]);
+  expect(buttons.every((b) => !b.disabled)).toBe(true);
+  expect(log().textContent).not.toContain("Chainsaw Man");
+  expect(log().textContent).toContain("!s another search");
 });
 
 it("keeps visible history through a full cache of hidden live announcements", async () => {

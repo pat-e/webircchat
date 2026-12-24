@@ -43,6 +43,7 @@ type Transport interface {
 
 type network struct {
 	models.NetworkState
+	searches    map[string]*searchSession
 	usersTimers map[string]*time.Timer
 	// Channels with a complete user list. Presence is unknown for the others.
 	listed    map[string]bool
@@ -119,7 +120,7 @@ func (s *Store) network(id string) (*network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &network{usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
+	n := &network{searches: map[string]*searchSession{}, usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
 		NetworkID: id, Nick: saved.Nick, Status: Disconnected, Buffers: []models.BufferState{newBuffer(models.Status)},
 	}}
 	s.networks[id] = n
@@ -147,6 +148,7 @@ func (n *network) leaveAll() {
 	n.Identified, n.ConnectedAt, n.NickSince = false, 0, 0
 	n.cancelAllUsers()
 	clear(n.listed)
+	clear(n.searches)
 	for i := range n.Buffers {
 		n.Buffers[i].Joined = false
 		n.Buffers[i].Users = []models.User{}
@@ -283,6 +285,7 @@ func (s *Store) SetJoined(id, target string, joined bool) error {
 		key := strings.ToLower(b.Target)
 		n.cancelUsers(key)
 		delete(n.listed, key)
+		delete(n.searches, key)
 	}
 	s.publish(id, *b)
 	return nil
@@ -390,14 +393,18 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 	}
 	incoming := !own && (kind == "privmsg" || kind == "notice" || kind == "action")
 	channel := isChannel(target)
-	announce := false
 	if channel && incoming {
 		m.DetectedPacks = parser.ParsePackAnnouncements(m.Text, from)
-		announce = parser.IsXdccAnnounce(m)
+		m.IsAnnounce = parser.IsXdccAnnounce(m)
 	}
-	m.IsAnnounce = announce
-	m.IsMention = incoming && !announce && kind != "notice" &&
+	if channel && (kind == "privmsg" || kind == "notice") {
+		n.trackSearch(target, &m, own, time.Now())
+	}
+	m.IsMention = incoming && !m.IsAnnounce && kind != "notice" &&
 		(target != models.Status && !channel || strings.Contains(strings.ToLower(m.Text), strings.ToLower(n.Nick)))
+	if m.IsSearchReply {
+		m.IsMention = kind != "notice" && parser.AddressesNick(m.Text, n.Nick)
+	}
 	b := n.buffer(target)
 	m.Target = b.Target
 	if incoming && (target != models.Status || kind != "notice") {
@@ -470,7 +477,7 @@ func (s *Store) FilteredHistory(id, target string, before int64, limit int, filt
 			if m.IsChannelEvent() {
 				return !filter.HideEvents
 			}
-			return !hideAnnounces || !parser.IsXdccAnnounce(m)
+			return !hideAnnounces || m.IsSearchReply || !parser.IsXdccAnnounce(m)
 		})
 	}
 	if err != nil || !s.db.Settings().DebugShowPasswords {

@@ -63,6 +63,7 @@ export interface Message {
   text: string;
   timestamp: number;
   isMention: boolean;
+  isSearchReply?: boolean;
   detectedPacks: Pack[];
 }
 export interface User {
@@ -127,6 +128,7 @@ export interface Transfer {
   speedBps: number;
   etaSeconds: number | null;
   retries: number;
+  plainFallback?: boolean;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;

@@ -69,6 +69,7 @@ func (d *DB) initialize() error {
 		for _, m := range []struct{ table, column, kind string }{
 			{"xdcc_transfers", "autoResume", "INTEGER"}, {"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
 			{"messages", "isAnnounce", "INTEGER NOT NULL"},
+			{"messages", "isSearchReply", "INTEGER NOT NULL"},
 		} {
 			var exists bool
 			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", m.table, m.column).Scan(&exists); err != nil {

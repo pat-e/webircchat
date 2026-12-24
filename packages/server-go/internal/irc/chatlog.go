@@ -69,6 +69,11 @@ func (s *Store) Clear(id, target string, export *bool) (models.ClearResult, erro
 		if err = s.db.ClearMessages(id, target); err != nil {
 			return err
 		}
+		s.mu.Lock()
+		if n := s.networks[id]; n != nil {
+			delete(n.searches, strings.ToLower(target))
+		}
+		s.mu.Unlock()
 		s.push("cleared", map[string]string{"networkId": id, "target": target})
 		text := clearedNotice
 		if result.Exported {
