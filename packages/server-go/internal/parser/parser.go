@@ -96,11 +96,28 @@ var (
 		regexp.MustCompile(`\s*(?:::|--|\||-)\s*$`),
 		regexp.MustCompile(`(?i)[\[(]\s*[\d.]+\s*[KMGT]i?B?\s*[\])]\s*$`),
 	}
-	announce = regexp.MustCompile(`(?i)\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^\*{2,}\s+\S.*\s+\*{2,}$`)
+	announce = regexp.MustCompile(`(?i)\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^\*{2,}\s+\S.*\s+\*{2,}$`)
 	wait     = regexp.MustCompile(`(?i)(using this nick|connected|online|wait|try again|cooldown|please wait).{0,45}?(?:at least\s+|for\s+|in\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?)\b`)
 )
 
 func clean(text string) string { return strings.TrimSpace(controls.ReplaceAllString(text, "")) }
+
+var nukedRelease = regexp.MustCompile(`(?i)^(?:(\S{10,})\s+has\s+been\s+NUKED\b|\[?NUKED?\]?:?\s+(\S{10,})(?:\s|$))`)
+
+func ParseNukedRelease(text string) string {
+	match := nukedRelease.FindStringSubmatch(clean(text))
+	if match == nil {
+		return ""
+	}
+	release := match[1]
+	if release == "" {
+		release = match[2]
+	}
+	if !strings.ContainsAny(release, "._-") {
+		return ""
+	}
+	return release
+}
 
 func ParsePackAnnouncements(text, bot string) []models.Pack {
 	text = clean(text)

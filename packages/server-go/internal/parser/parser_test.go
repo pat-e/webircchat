@@ -69,6 +69,7 @@ func TestAnnouncements(t *testing.T) {
 		"  \x0304,01** \x02BEAST\x02 **\x0f  ", "\x02** Welcome to the \x0312b0nez Yard **\x0f",
 		"For a listing type /msg Bot xdcc list", "To stop this listing type /msg Bot xdcc stop", "To request details type /msg Bot xdcc info",
 		"Total transferred: 12 GB", "Current bandwidth: 150 KB/s", "Record bandwidth: 800 KB/s", "/msg Bot xdcc queue",
+		"** 6980 packs ** 0 of 1 slot open, Queue: 0/100, Record: 24865.3kB/s",
 	} {
 		t.Run(text, func(t *testing.T) {
 			for _, kind := range []string{"privmsg", "notice", "action"} {
@@ -115,6 +116,26 @@ func TestMasks(t *testing.T) {
 	} {
 		if got := MaskNickServReply(in, []string{"custom", "xy"}); got != want {
 			t.Errorf("%s: %s", in, got)
+		}
+	}
+}
+
+func TestParseNukedRelease(t *testing.T) {
+	const rel = "Thieves.Highway.2025.2160p.HDR.WEB.H265-MEE"
+	for text, want := range map[string]string{
+		"\x0304" + rel + "\x0f has been \x02NUKED!\x02 [mislabeled.HDR.2160p_rule.19.4]": rel,
+		"[NUKE] Some.Release.2026-GRP reason":                                            "Some.Release.2026-GRP",
+		"nuked: Some_Release":                                                            "Some_Release",
+		"short.txt has been NUKED!":                                                      "",
+		"[NUKE] conversation":                                                            "",
+		"I heard " + rel + " has been NUKED!":                                            "",
+		"Anyone around?":                                                                 "",
+	} {
+		if got := ParseNukedRelease(text); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+		if IsXdccAnnounce(models.Message{Target: "#ELITEWAREZ", Type: "privmsg", Text: text}) {
+			t.Errorf("hidden chat message: %q", text)
 		}
 	}
 }

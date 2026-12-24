@@ -55,6 +55,7 @@ it.each([
   "Total transferred: 12 GB",
   "Current bandwidth: 150 KB/s",
   "Record bandwidth: 800 KB/s",
+  "** 6980 packs ** 0 of 1 slot open, Queue: 0/100, Record: 24865.3kB/s",
   "/msg Bot xdcc queue",
 ])("recognizes iroffer announce %s", (text) => {
   expect(isXdccAnnounce({ type: "privmsg", text })).toBe(true);

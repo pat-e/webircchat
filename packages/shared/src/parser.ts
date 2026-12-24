@@ -78,7 +78,7 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   return reqs;
 }
 const ANNOUNCE_RE =
-  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b/i;
+  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b/i;
 export function isXdccAnnounce(m: {
   type: string;
   text: string;

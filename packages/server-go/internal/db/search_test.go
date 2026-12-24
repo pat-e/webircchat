@@ -218,3 +218,43 @@ func BenchmarkSearch(b *testing.B) {
 		})
 	}
 }
+
+func TestNukedRelease(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	const rel = "Thieves.Highway.2025.2160p.HDR.WEB.H265-MEE"
+	addPacks(t, d, n.ID, "#ELITEWAREZ", "Bot", 1, rel, rel+".mkv", rel+".tar", rel+"2.mkv")
+	addPacks(t, d, n.ID, "#Other", "Bot", 5, rel+".mkv")
+	if got := names(t, d, "Thieves"); len(got) != 5 {
+		t.Fatal(got)
+	}
+	_, err := d.Message(models.Message{NetworkID: n.ID, Target: "#elitewarez", Type: "privmsg", Text: strings.ToLower(rel) + " has been NUKED! [mislabeled.HDR.2160p_rule.19.4]"})
+	check(t, err)
+	var count int
+	check(t, d.sql.QueryRow("SELECT count(*) FROM channel_packs WHERE channel='#ELITEWAREZ'").Scan(&count))
+	if count != 1 {
+		t.Fatal(count)
+	}
+	if got := names(t, d, "Thieves"); !slices.Equal(got, []string{rel + ".mkv", rel + "2.mkv"}) {
+		t.Fatal(got)
+	}
+	integrity(t, d)
+}
+
+func TestNukeBatchOrder(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	pack := func(num int, name string) models.Message {
+		return models.Message{NetworkID: n.ID, Target: "&test", DetectedPacks: []models.Pack{{Bot: "Bot", PackNumber: num, Filename: name}}}
+	}
+	_, err := d.SaveMessagesBatch([]models.Message{
+		pack(1, "Some_Release.part1.rar"), pack(2, "SomeXRelease.tar"),
+		{NetworkID: n.ID, Target: "&test", Type: "notice", Text: "[NUKE] Some_Release reason"},
+		pack(3, "Some_Release.mkv"),
+	})
+	check(t, err)
+	if got := names(t, d, "Release"); !slices.Equal(got, []string{"SomeXRelease.tar", "Some_Release.mkv"}) {
+		t.Fatal(got)
+	}
+	integrity(t, d)
+}

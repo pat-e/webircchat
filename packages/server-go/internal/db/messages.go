@@ -41,6 +41,9 @@ func (d *DB) Message(m models.Message) (models.Message, error) {
 
 const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce) VALUES(?,?,?,?,?,?,?,?,?)"
 
+const deleteNukedPacks = `DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=?
+ AND (lower(filename)=? OR lower(filename) LIKE ? ESCAPE '\')`
+
 const savePack = `INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt)
  VALUES(?,?,?,?,?,NULLIF(?,''),?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET
  channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt`
@@ -131,6 +134,15 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 			added[buffer]++
 			if m.IsAnnounce || m.IsChannelEvent() {
 				hasNoise[buffer] = true
+			}
+			isChannel := strings.HasPrefix(m.Target, "#") || strings.HasPrefix(m.Target, "&")
+			if isChannel && (m.Type == "privmsg" || m.Type == "notice") {
+				if rel := parser.ParseNukedRelease(m.Text); rel != "" {
+					rel = foldASCII(rel)
+					if _, err := tx.Exec(deleteNukedPacks, m.NetworkID, buffer.Target, rel, escapeLike.Replace(rel)+".%"); err != nil {
+						return err
+					}
+				}
 			}
 			for _, p := range m.DetectedPacks {
 				if p.Filename == "" {
