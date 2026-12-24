@@ -96,6 +96,16 @@ func (d *DB) initialize() error {
 		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS messages_prune ON messages(networkId,target,isAnnounce,id)"); err != nil {
 			return err
 		}
+		// Keep browsing and filter facets fast on large pack indexes.
+		for _, index := range []string{
+			"channel_packs_updated ON channel_packs(updatedAt DESC)",
+			"channel_packs_channel_updated ON channel_packs(channel, updatedAt DESC)",
+			"channel_packs_facets ON channel_packs(channel, networkId, bot)",
+		} {
+			if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS " + index); err != nil {
+				return err
+			}
+		}
 		// Create and fill the search index once. It is absent from v1 databases.
 		var indexed bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='pack_search')").Scan(&indexed); err != nil {

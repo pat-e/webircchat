@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -397,12 +398,39 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	items, err := s.db.Search(r.URL.Query().Get("q"))
+	params := r.URL.Query()
+	channel := params.Get("channel")
+	items, err := s.db.SearchFiltered(db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")})
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
 	items = slices.DeleteFunc(items, func(p models.SearchResult) bool { return !s.irc.BotPresent(p.NetworkID, p.Bot, p.Channel) })
+	facets, err := s.db.PackFacets()
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	channels, bots := []string{}, []string{}
+	for _, f := range facets {
+		if !s.irc.BotPresent(f.NetworkID, f.Bot, f.Channel) {
+			continue
+		}
+		if f.Channel != "" {
+			channels = append(channels, f.Channel)
+		}
+		if f.Bot != "" && (channel == "" || f.Channel == channel) {
+			bots = append(bots, f.Bot)
+		}
+	}
 	count, err := s.db.PackCount()
-	respond(w, map[string]any{"results": items, "warnings": []string{}, "totalIndexed": count}, err)
+	respond(w, map[string]any{"results": items, "channels": sortedNames(channels), "bots": sortedNames(bots), "warnings": []string{}, "totalIndexed": count}, err)
+}
+
+// sortedNames orders names ignoring case and drops exact duplicates.
+func sortedNames(names []string) []string {
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
+	})
+	return slices.Compact(names)
 }

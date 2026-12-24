@@ -271,8 +271,12 @@ export const api = {
     if (p.filename) body.filename = p.filename;
     return request<Transfer[]>("POST", "/xdcc/import", body);
   },
-  search: (q: string, source: string, signal?: AbortSignal) =>
-    request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number }>("GET", `/xdcc/search?${new URLSearchParams({ q, source })}`, undefined, signal),
+  search: (q: string, source = "local", signal?: AbortSignal, filters?: { channel?: string; bot?: string }) => {
+    const params = new URLSearchParams({ q, source });
+    if (filters?.channel) params.set("channel", filters.channel);
+    if (filters?.bot) params.set("bot", filters.bot);
+    return request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number; channels?: string[]; bots?: string[] }>("GET", `/xdcc/search?${params}`, undefined, signal);
+  },
   settings: () => request<PublicSettings>("GET", "/settings"),
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
   getExtractPasswords: () => request<{ content: string; count: number; path: string }>("GET", "/extract-passwords"),

@@ -912,6 +912,46 @@ it("shows live cooldown timers in NickServModal and ChannelListModal", async () 
   expect(text).toContain("Auto-send when ready");
 });
 
+it("lists server-provided Search channels and filters by channel on the server", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const pack = (channel: string, bot: string, filename: string) => ({ source: "local", host: "irc.example.net", networkId: "n1", channel, bot, packNumber: 1, filename });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes("/xdcc/search")) return original(url, init);
+    calls.push(`GET ${url}`);
+    const quiet = new URL(String(url), "http://x").searchParams.get("channel") === "#zombie-warez";
+    return Response.json({
+      results: [quiet ? pack("#zombie-warez", "ZombieBot", "quiet.mkv") : pack("#THE.SOURCE", "SourceBot", "busy.mkv")],
+      channels: ["#THE.SOURCE", "#zombie-warez"],
+      bots: quiet ? ["ZombieBot"] : ["SourceBot", "ZombieBot"],
+    });
+  });
+  setState({ view: "search" });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const select = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  const choose = async (label: string, value: string) => {
+    await act(async () => {
+      select(label).value = value;
+      select(label).dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
+  const lastSearch = () => new URL(calls.filter((c) => c.includes("/xdcc/search")).at(-1)!.slice(4), "http://x").searchParams;
+  expect([...select("Filter by channel").options].map((o) => o.value)).toEqual(["", "#THE.SOURCE", "#zombie-warez"]);
+  await choose("Filter by bot", "SourceBot");
+  expect(lastSearch().get("bot")).toBe("SourceBot");
+  await choose("Filter by channel", "#zombie-warez");
+  expect(calls.some((c) => c.includes("channel=%23zombie-warez"))).toBe(true);
+  expect(lastSearch().has("bot")).toBe(false);
+  expect(select("Filter by bot").value).toBe("");
+  expect(host.textContent).toContain("quiet.mkv");
+  await click("Refresh");
+  expect(lastSearch().get("channel")).toBe("#zombie-warez");
+});
+
 it("uses custom request rules from state in Search and reloads them on Refresh", async () => {
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");

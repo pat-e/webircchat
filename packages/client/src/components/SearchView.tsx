@@ -19,21 +19,25 @@ export function SearchView() {
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
+  const [serverChannels, setServerChannels] = useState<string[] | null>(null);
+  const [serverBots, setServerBots] = useState<string[] | null>(null);
   const [error, setError] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [queued, setQueued] = useState<Record<string, true>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
 
-  const run = useCallback(async (term: string) => {
+  const run = useCallback(async (term: string, channel: string, bot: string) => {
     abort.current?.abort();
     const ac = (abort.current = new AbortController());
     void refreshRequestRules(ac.signal);
     setLoading(true);
     setError("");
     try {
-      const r = await api.search(term.trim(), "local", ac.signal);
+      const r = await api.search(term.trim(), "local", ac.signal, { channel, bot });
       setResults(Array.isArray(r?.results) ? r.results : []);
+      setServerChannels(Array.isArray(r?.channels) ? r.channels : null);
+      setServerBots(Array.isArray(r?.bots) ? r.bots : null);
       setTotalIndexed(typeof r?.totalIndexed === "number" ? r.totalIndexed : null);
     } catch (e) {
       if (ac.signal.aborted) return;
@@ -46,11 +50,11 @@ export function SearchView() {
 
   // Auto-load captured packs whenever the user opens the Search / Pack Browser tab.
   useEffect(() => {
-    if (view === "search") void run(q);
+    if (view === "search") void run(q, chanFilter, botFilter);
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const bots = useMemo(() => [...new Set((results ?? []).map((r) => r.bot).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results]);
-  const channels = useMemo(() => [...new Set((results ?? []).map((r) => r.channel).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results]);
+  const bots = useMemo(() => serverBots ?? [...new Set((results ?? []).map((r) => r.bot).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results, serverBots]);
+  const channels = useMemo(() => serverChannels ?? [...new Set((results ?? []).map((r) => r.channel).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results, serverChannels]);
 
   const filtered = useMemo(() => {
     if (!results) return null;
@@ -104,7 +108,7 @@ export function SearchView() {
         icon={<Search size={18} />}
         subtitle="Browse and search XDCC packs announced in your joined channels"
         actions={
-          <Btn kind="outline" onClick={() => void run(q)} disabled={loading}>
+          <Btn kind="outline" onClick={() => void run(q, chanFilter, botFilter)} disabled={loading}>
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
           </Btn>
         }
@@ -114,7 +118,7 @@ export function SearchView() {
           className="flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(q);
+            void run(q, chanFilter, botFilter);
           }}
         >
           <div className="relative min-w-[14rem] flex-1">
@@ -130,7 +134,7 @@ export function SearchView() {
                 type="button"
                 onClick={() => {
                   setQ("");
-                  void run("");
+                  void run("", chanFilter, botFilter);
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
                 aria-label="Clear search"
@@ -139,18 +143,28 @@ export function SearchView() {
               </button>
             )}
           </div>
-          {channels.length > 1 && (
-            <select className={cx(inputCls, "!w-auto !py-2")} value={chanFilter} onChange={(e) => setChanFilter(e.target.value)} aria-label="Filter by channel">
+          {(channels.length > 1 || !!chanFilter) && (
+            <select className={cx(inputCls, "!w-auto !py-2")} value={chanFilter} onChange={(e) => {
+              const next = e.target.value;
+              setChanFilter(next);
+              setBotFilter("");
+              void run(q, next, "");
+            }} aria-label="Filter by channel">
               <option value="">All channels</option>
-              {channels.map((c) => (
+              {/* Keep the selection visible if its channel no longer has live packs. */}
+              {(chanFilter && !channels.includes(chanFilter) ? [chanFilter, ...channels] : channels).map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
           )}
-          {bots.length > 0 && (
-            <select className={cx(inputCls, "!w-auto !py-2")} value={botFilter} onChange={(e) => setBotFilter(e.target.value)} aria-label="Filter by bot">
+          {(bots.length > 0 || !!botFilter) && (
+            <select className={cx(inputCls, "!w-auto !py-2")} value={botFilter} onChange={(e) => {
+              const next = e.target.value;
+              setBotFilter(next);
+              void run(q, chanFilter, next);
+            }} aria-label="Filter by bot">
               <option value="">All bots ({bots.length})</option>
-              {bots.map((b) => (
+              {(botFilter && !bots.includes(botFilter) ? [botFilter, ...bots] : bots).map((b) => (
                 <option key={b} value={b}>{b}</option>
               ))}
             </select>

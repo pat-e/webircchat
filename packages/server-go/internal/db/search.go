@@ -13,16 +13,39 @@ var escapeLike = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 // newest to oldest then finds 500 results sooner than sorting every match.
 var broadSearch = 5000
 
-// Search returns packs whose filename, bot or channel contains every term.
+// SearchOptions narrows a pack search. Empty fields match everything.
+type SearchOptions struct {
+	Query, Channel, Bot string
+}
+
+// PackFacet is one indexed combination of network, channel and bot.
+type PackFacet struct {
+	NetworkID, Channel, Bot string
+}
+
+func (d *DB) Search(q string) ([]models.SearchResult, error) {
+	return d.SearchFiltered(SearchOptions{Query: q})
+}
+
+func (d *DB) PackFacets() ([]PackFacet, error) {
+	return list(d.sql, func(r scanner) (PackFacet, error) {
+		var f PackFacet
+		err := r.Scan(&f.NetworkID, &f.Channel, &f.Bot)
+		return f, err
+	}, "SELECT DISTINCT networkId,channel,bot FROM channel_packs")
+}
+
+// SearchFiltered returns packs whose filename, bot or channel contains every term.
 //
-// LIKE defines the result. Terms of three or more characters first narrow the
+// Channel matches exactly and bot ignores ASCII case.
+// For the query, LIKE defines the result. Terms of three or more characters first narrow the
 // candidates through the trigram index, which matches a superset of LIKE
 // because it also folds non-ASCII case. Shorter terms have no trigram.
-func (d *DB) Search(q string) ([]models.SearchResult, error) {
+func (d *DB) SearchFiltered(opts SearchOptions) ([]models.SearchResult, error) {
 	var terms, phrases []string
 	var args []any
 	seen := map[string]bool{}
-	for _, term := range strings.Fields(q) {
+	for _, term := range strings.Fields(opts.Query) {
 		if seen[term] {
 			continue
 		}
@@ -36,6 +59,14 @@ func (d *DB) Search(q string) ([]models.SearchResult, error) {
 		if len(terms) == 20 {
 			break
 		}
+	}
+	if opts.Channel != "" {
+		terms = append(terms, "p.channel = ?")
+		args = append(args, opts.Channel)
+	}
+	if opts.Bot != "" {
+		terms = append(terms, "p.bot = ?")
+		args = append(args, opts.Bot)
 	}
 	from := "channel_packs p"
 	if len(phrases) > 0 {

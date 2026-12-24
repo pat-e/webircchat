@@ -258,3 +258,38 @@ func TestNukeBatchOrder(t *testing.T) {
 	}
 	integrity(t, d)
 }
+
+func TestSearchFiltered(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	addPacks(t, d, n.ID, "#zombie-warez", "ZombieOne", 1, "old.one.zip", "old.two.zip")
+	addPacks(t, d, n.ID, "#zombie-warez", "ZombieTwo", 3, "old.three.zip")
+	busy := make([]string, 501)
+	for i := range busy {
+		busy[i] = fmt.Sprintf("new.%d.zip", i)
+	}
+	addPacks(t, d, n.ID, "#THE.SOURCE", "Source", 100, busy...)
+	for _, c := range []struct {
+		opts SearchOptions
+		want int
+	}{
+		{SearchOptions{}, 500},
+		{SearchOptions{Channel: "#zombie-warez"}, 3},
+		{SearchOptions{Channel: "#ZOMBIE-WAREZ"}, 0},
+		{SearchOptions{Bot: "zombieone"}, 2},
+		{SearchOptions{Query: "old", Channel: "#zombie-warez", Bot: "ZombieTwo"}, 1},
+		{SearchOptions{Query: "new", Channel: "#zombie-warez"}, 0},
+		{SearchOptions{Query: "ol", Channel: "#zombie-warez"}, 3},
+	} {
+		got, err := d.SearchFiltered(c.opts)
+		check(t, err)
+		if len(got) != c.want {
+			t.Errorf("%+v: got %d, want %d", c.opts, len(got), c.want)
+		}
+	}
+	facets, err := d.PackFacets()
+	check(t, err)
+	if len(facets) != 3 {
+		t.Fatal(facets)
+	}
+}

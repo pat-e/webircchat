@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -474,6 +475,91 @@ func TestSearchLivePresence(t *testing.T) {
 	f.request("POST", "/api/reset", "", "", 200)
 	if _, err = os.Stat(filepath.Join(f.files.Dir, "session.yml")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestSearchFacets(t *testing.T) {
+	f := setup(t, "", "", "")
+	must(t, f.irc.Start(f.files, irc.Hooks{}))
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	must(t, err)
+	defer listener.Close()
+	network := f.request("POST", "/api/networks", fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"nick":"me","autoConnect":true}`, listener.Addr().(*net.TCPAddr).Port), "", 200)
+	var n models.PublicNetwork
+	must(t, json.Unmarshal([]byte(network), &n))
+	must(t, listener.SetDeadline(time.Now().Add(4*time.Second)))
+	conn, err := listener.Accept()
+	must(t, err)
+	defer conn.Close()
+	must(t, conn.SetDeadline(time.Now().Add(4*time.Second)))
+	lines := []string{":irc.test 001 me :OK"}
+	for channel, users := range map[string]string{
+		"#THE.SOURCE": "Source", "#zombie-warez": "ZombieOne ZombieTwo", "#HorribleSubs": "Idle", "#offline": "Other",
+	} {
+		lines = append(lines, ":me!u@h JOIN "+channel, ":irc.test 353 me = "+channel+" :me "+users, ":irc.test 366 me "+channel+" :end")
+	}
+	_, err = io.WriteString(conn, strings.Join(lines, "\r\n")+"\r\nPING :sync\r\n")
+	must(t, err)
+	scanner := bufio.NewScanner(conn)
+	synced := false
+	for !synced && scanner.Scan() {
+		synced = scanner.Text() == "PONG :sync"
+	}
+	if !synced {
+		t.Fatal("no PONG", scanner.Err())
+	}
+
+	var batch []models.Message
+	add := func(channel, bot, name string, number int) {
+		batch = append(batch, models.Message{NetworkID: n.ID, Target: channel, Timestamp: int64(number),
+			DetectedPacks: []models.Pack{{Bot: bot, PackNumber: number, Filename: name}}})
+	}
+	add("#zombie-warez", "ZombieOne", "old.one.zip", 1)
+	add("#zombie-warez", "ZombieOne", "old.two.zip", 2)
+	add("#zombie-warez", "ZombieTwo", "old.three.zip", 3)
+	add("#zombie-warez", "Gone", "gone.zip", 4)
+	add("#offline", "Absent", "absent.zip", 5)
+	for i := range 501 {
+		add("#THE.SOURCE", "Source", fmt.Sprintf("new.%d.zip", i), 100+i)
+	}
+	_, err = f.db.SaveMessagesBatch(batch)
+	must(t, err)
+
+	type response struct {
+		Results  []models.SearchResult
+		Channels []string
+		Bots     []string
+	}
+	search := func(query string) response {
+		t.Helper()
+		var r response
+		must(t, json.Unmarshal([]byte(f.request("GET", "/api/xdcc/search?"+query, "", "", 200)), &r))
+		return r
+	}
+	all := []string{"#THE.SOURCE", "#zombie-warez"}
+	for _, c := range []struct {
+		query, channel string
+		count          int
+		bots           []string
+	}{
+		{"q=", "#THE.SOURCE", 500, []string{"Source", "ZombieOne", "ZombieTwo"}},
+		{"q=&channel=%23zombie-warez", "#zombie-warez", 3, []string{"ZombieOne", "ZombieTwo"}},
+		{"q=&bot=zombieone", "#zombie-warez", 2, []string{"Source", "ZombieOne", "ZombieTwo"}},
+		{"q=three&channel=%23zombie-warez&bot=ZombieTwo", "#zombie-warez", 1, []string{"ZombieOne", "ZombieTwo"}},
+		{"q=three&channel=%23zombie-warez&bot=ZombieOne", "#zombie-warez", 0, []string{"ZombieOne", "ZombieTwo"}},
+	} {
+		got := search(c.query)
+		if len(got.Results) != c.count || !slices.Equal(got.Channels, all) || !slices.Equal(got.Bots, c.bots) {
+			t.Fatalf("%s: %d results, channels %q, bots %q", c.query, len(got.Results), got.Channels, got.Bots)
+		}
+		for _, r := range got.Results {
+			if r.Channel != c.channel {
+				t.Fatalf("%s: unexpected channel %q", c.query, r.Channel)
+			}
+		}
+	}
+	if got := f.request("GET", "/api/xdcc/search?channel=%23none", "", "", 200); !strings.Contains(got, `"bots":[]`) {
+		t.Fatal(got)
 	}
 }
 
