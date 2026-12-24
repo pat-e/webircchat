@@ -84,6 +84,20 @@ func TestSearchTerms(t *testing.T) {
 		" \t ":                  6,
 		"#movies":               6,
 		"show" + "\u00a0" + "e": 2,
+		"show !720p":            1,
+		"!720P show":            1,
+		"show !720p !1080p":     0,
+		"!show":                 4, // only an exclusion
+		"!sh !10":               2, // short terms
+		"!bot|one":              0, // the bot
+		"!#movies":              0, // the channel
+		"!-done":                5,
+		"done !-done":           1,
+		"show !show":            0,
+		"show !absent":          2,
+		"!%":                    5,
+		"!":                     0, // plain text
+		"sh!ow":                 0,
 	} {
 		if got := names(t, d, q); len(got) != want {
 			t.Errorf("%q: got %q, want %d", q, got, want)
@@ -95,6 +109,19 @@ func TestSearchTerms(t *testing.T) {
 		t.Fatal(results)
 	}
 	if got := names(t, d, strings.Repeat("show s01 ", 30)); len(got) != 2 {
+		t.Fatal(got)
+	}
+	addPacks(t, d, n.ID, "#Movies", "Bot|One", 7, "Mamma.Mia!.mkv")
+	if got := names(t, d, "mia! !show"); len(got) != 1 {
+		t.Fatal(got)
+	}
+	// Excluded packs do not use up the result limit.
+	busy := make([]string, maxResults)
+	for i := range busy {
+		busy[i] = fmt.Sprintf("Show.Busy.%d.mkv", i)
+	}
+	addPacks(t, d, n.ID, "#Movies", "Bot|Two", 100, busy...)
+	if got := names(t, d, "show !busy"); len(got) != 2 {
 		t.Fatal(got)
 	}
 }
@@ -128,12 +155,16 @@ func TestSearchMatchesScan(t *testing.T) {
 	defer func(limit int) { broadSearch = limit }(broadSearch)
 	for i := range 200 {
 		broadSearch = []int{5000, 5}[i%2]
-		q := random(1+rand.IntN(4)) + " " + random(1+rand.IntN(4))
+		q := random(1+rand.IntN(4)) + " " + []string{"", "!"}[i/2%2] + random(1+rand.IntN(4))
 		want := []string{}
 	next:
 		for _, name := range files {
 			for _, term := range strings.Fields(q) {
-				if !strings.Contains(lower(name), lower(term)) {
+				word, exclude := strings.CutPrefix(term, "!")
+				if word == "" {
+					word, exclude = term, false
+				}
+				if strings.Contains(lower(name), lower(word)) == exclude {
 					continue next
 				}
 			}

@@ -162,7 +162,8 @@ export function SearchView() {
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search filename, bot or channel (all words, any order)…"
+              placeholder="Search filename, bot or channel (any order, !word excludes)…"
+              title="Finds packs that contain all words in any order. Put ! before a word to exclude it, such as: show 1080p !720p !-GROUP"
               className={cx(inputCls, "!py-2 pl-9 pr-8")}
             />
             {q && (

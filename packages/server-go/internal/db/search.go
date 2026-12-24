@@ -84,6 +84,7 @@ func (d *DB) SearchFiltered(opts SearchOptions) ([]models.SearchResult, error) {
 const maxResults = 500
 
 // search returns packs whose filename, bot or channel contains every term.
+// A term starting with "!" instead excludes packs that contain the rest of it.
 //
 // Channel matches exactly and bot ignores ASCII case.
 // For the query, LIKE defines the result. Terms of three or more characters first narrow the
@@ -98,10 +99,18 @@ func (d *DB) search(opts SearchOptions, networks []any) ([]models.SearchResult, 
 			continue
 		}
 		seen[term] = true
-		pattern := "%" + escapeLike.Replace(term) + "%"
-		terms = append(terms, `(p.filename LIKE ? ESCAPE '\' OR p.bot LIKE ? ESCAPE '\' OR p.channel LIKE ? ESCAPE '\')`)
+		word, exclude := strings.CutPrefix(term, "!")
+		if word == "" {
+			word, exclude = term, false // A lone "!" is plain text.
+		}
+		pattern := "%" + escapeLike.Replace(word) + "%"
+		condition := `(p.filename LIKE ? ESCAPE '\' OR p.bot LIKE ? ESCAPE '\' OR p.channel LIKE ? ESCAPE '\')`
+		if exclude {
+			condition = "NOT " + condition
+		}
+		terms = append(terms, condition)
 		args = append(args, pattern, pattern, pattern)
-		if utf8.RuneCountInString(term) >= 3 && utf8.ValidString(term) && !strings.Contains(term, "\x00") {
+		if !exclude && utf8.RuneCountInString(term) >= 3 && utf8.ValidString(term) && !strings.Contains(term, "\x00") {
 			phrases = append(phrases, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 		}
 		if len(terms) == 20 {

@@ -69,8 +69,9 @@ The `autoAcceptPolicy` setting controls which offers need approval.
 - `all` accepts every offer.
 
 Pack search uses SQLite FTS5 trigrams for terms of at least three characters.
-Every term must match a substring of the filename, bot or channel. Results
-are limited to 500 packs.
+Every term must match a substring of the filename, bot or channel. A term
+starting with `!` excludes packs that contain the rest of it, such as
+`show 1080p !-GROUP`. Results are limited to 500 packs.
 
 `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 
