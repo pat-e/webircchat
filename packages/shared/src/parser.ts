@@ -77,8 +77,17 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   }
   return reqs;
 }
+const NUKE_ANNOUNCE_RE =
+  /^(?:(\S{10,})\s+has\s+been\s+(?:UN-?)?NUKED\b|\[?(?:UN-?)?NUKED?\]?:?\s+(\S{10,})(?:\s|$))/iu;
+
+function isNukeAnnounce(clean: string): boolean {
+  const match = NUKE_ANNOUNCE_RE.exec(clean);
+  const release = match?.[1] ?? match?.[2] ?? "";
+  return /[._-]/.test(release);
+}
+
 const ANNOUNCE_RE =
-  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b/i;
+  /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^SUBS:\s+Found\s+\d+\s+Online\s+Users?\s+With\s+Subscriptions?\s+for\b/i;
 export function isXdccAnnounce(m: {
   type: string;
   text: string;
@@ -89,5 +98,9 @@ export function isXdccAnnounce(m: {
   const clean = m.text
     .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")
     .trim();
-  return ANNOUNCE_RE.test(clean) || /^\*{2,}\s+\S[\s\S]*\s+\*{2,}$/.test(clean);
+  return (
+    ANNOUNCE_RE.test(clean) ||
+    /^\*{2,}\s+\S[\s\S]*\s+\*{2,}$/.test(clean) ||
+    isNukeAnnounce(clean)
+  );
 }

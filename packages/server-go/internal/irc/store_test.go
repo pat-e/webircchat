@@ -267,6 +267,34 @@ func TestFilteredHistoryPagination(t *testing.T) {
 	}
 }
 
+func TestNukeAnnounceUnreadAndSearch(t *testing.T) {
+	s, _, _, id := setup(t, true)
+	const rel = "Thieves.Highway.2025.2160p.HDR.WEB.H265-MEE"
+	checkSearch := func(want int) {
+		t.Helper()
+		check(t, s.batch.Flush())
+		results, err := s.db.Search("Thieves")
+		check(t, err)
+		if len(results) != want {
+			t.Fatalf("got %v, want %d results", results, want)
+		}
+	}
+	check(t, s.Log(id, "#a", "privmsg", "Bot", "#5 10x [1.5G] "+rel+".mkv"))
+	checkSearch(1)
+	check(t, s.MarkRead(id, "#a"))
+	check(t, s.Log(id, "#a", "privmsg", "[EWG]-LOVE", rel+" has been UN-NUKED! [get.dirfix]"))
+	checkSearch(1)
+	if b := buffer(t, s, id, "#a"); b.Unread != 1 || b.AnnounceUnread != 1 || b.Mentions != 0 {
+		t.Fatalf("%+v", b)
+	}
+	check(t, s.MarkRead(id, "#a"))
+	check(t, s.Log(id, "#a", "privmsg", "[EWG]-LOVE", rel+" has been NUKED! [mislabeled.HDR.2160p_rule.19.4]"))
+	checkSearch(0)
+	if b := buffer(t, s, id, "#a"); b.Unread != 1 || b.AnnounceUnread != 1 || b.Mentions != 0 {
+		t.Fatalf("%+v", b)
+	}
+}
+
 func TestCountersHistoryAndClear(t *testing.T) {
 	s, _, f, id := setup(t, true)
 	for _, m := range [][4]string{

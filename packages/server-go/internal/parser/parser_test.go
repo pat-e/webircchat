@@ -125,6 +125,8 @@ func TestParseNukedRelease(t *testing.T) {
 	for text, want := range map[string]string{
 		"\x0304" + rel + "\x0f has been \x02NUKED!\x02 [mislabeled.HDR.2160p_rule.19.4]": rel,
 		"[NUKE] Some.Release.2026-GRP reason":                                            "Some.Release.2026-GRP",
+		rel + " has been NUKED! [mislabeled.HDR.2160p_rule.19.4]":                        rel,
+		"[NUKE] Some.Release.2026-GRP":                                                   "Some.Release.2026-GRP",
 		"nuked: Some_Release":                                                            "Some_Release",
 		"short.txt has been NUKED!":                                                      "",
 		"[NUKE] conversation":                                                            "",
@@ -134,8 +136,52 @@ func TestParseNukedRelease(t *testing.T) {
 		if got := ParseNukedRelease(text); got != want {
 			t.Errorf("%q: got %q, want %q", text, got, want)
 		}
-		if IsXdccAnnounce(models.Message{Target: "#ELITEWAREZ", Type: "privmsg", Text: text}) {
-			t.Errorf("hidden chat message: %q", text)
+		if IsXdccAnnounce(models.Message{Target: "#ELITEWAREZ", Type: "privmsg", Text: text}) != (want != "") {
+			t.Errorf("unexpected announce classification: %q", text)
+		}
+	}
+}
+
+func TestUnnukedAnnounces(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"Thieves.Highway.2025.2160p.HDR.WEB.H265-MEE has been UN-NUKED! [get.dirfix]", true},
+		{"Some.Release.2026-GRP has been UNNUKED!", true},
+		{"[UNNUKE] Some.Release.2026-GRP", true},
+		{"[UN-NUKE] Some.Release.2026-GRP", true},
+		{"\x0304Some.Release.2026-GRP\x0f has been \x02UN-NUKED!\x02", true},
+		{"short.txt has been UN-NUKED!", false},
+		{"[UNNUKE] conversation", false},
+		{"I heard Some.Release.2026-GRP has been UN-NUKED!", false},
+	} {
+		if got := ParseNukedRelease(tc.text); got != "" {
+			t.Errorf("%q: unexpected nuked release %q", tc.text, got)
+		}
+		if IsXdccAnnounce(models.Message{Target: "#ELITEWAREZ", Type: "privmsg", Text: tc.text}) != tc.want {
+			t.Errorf("unexpected announce classification: %q", tc.text)
+		}
+	}
+}
+
+func TestSubscriptionAnnounces(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"SUBS: Found 1 Online User With Subscription for Ranma.1-2.2024.S03E12.1080p.NF.WEB-DL.DDP5.1.H264-GeneMige", true},
+		{"SUBS: Found 2 Online Users With Subscriptions for Emily.in.Paris.S06E09.1080p.WEB.h264-ETHEL", true},
+		{"\x0304SUBS:\x0f Found \x03031\x0f Online User With Subscription for Foo.Bar-GRP", true},
+		{"!search Strike S06", false},
+		{"!sub TV-X265 The.Spot.S01*1080p*MeGusta", false},
+		{"!movies", false},
+		{"anyone have subs for this?", false},
+	} {
+		for _, kind := range []string{"privmsg", "notice"} {
+			if got := IsXdccAnnounce(models.Message{Type: kind, Text: tc.text}); got != tc.want {
+				t.Errorf("%s %q: got %t, want %t", kind, tc.text, got, tc.want)
+			}
 		}
 	}
 }
