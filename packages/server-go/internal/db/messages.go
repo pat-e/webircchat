@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -42,12 +43,34 @@ func (d *DB) Message(m models.Message) (models.Message, error) {
 
 const saveMessage = "INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce,isSearchReply) VALUES(?,?,?,?,?,?,?,?,?,?)"
 
-const deleteNukedPacks = `DELETE FROM channel_packs WHERE networkId=? AND lower(channel)=?
+// The search index finds the few packs of a release, and pack_facets the
+// spellings of the channel. A plain comparison would read every pack of the
+// network while chat waits. The unary plus keeps the planner to that order.
+const deleteNukedPacks = `DELETE FROM channel_packs WHERE id IN (SELECT rowid FROM pack_search WHERE pack_search MATCH ?)
+ AND +networkId=? AND +channel IN (SELECT channel FROM pack_facets WHERE networkId=? AND lower(channel)=?)
  AND (lower(filename)=? OR lower(filename) LIKE ? ESCAPE '\')`
+
+// firstRunes shortens a release to its title for the search index. Each further
+// trigram, such as those of "1080p", costs reading a long list. The conditions
+// on the filename then compare the full name.
+func firstRunes(s string, n int) string {
+	for i := range s {
+		if n--; n < 0 {
+			return s[:i]
+		}
+	}
+	return s
+}
 
 const savePack = `INSERT INTO channel_packs(networkId,channel,bot,packNumber,filename,sizeText,sizeBytes,updatedAt)
  VALUES(?,?,?,?,?,NULLIF(?,''),?,?) ON CONFLICT(networkId,bot,packNumber) DO UPDATE SET
- channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt`
+ channel=excluded.channel,filename=excluded.filename,sizeText=excluded.sizeText,sizeBytes=excluded.sizeBytes,updatedAt=excluded.updatedAt
+ WHERE channel IS NOT excluded.channel OR filename IS NOT excluded.filename OR sizeText IS NOT excluded.sizeText OR sizeBytes IS NOT excluded.sizeBytes
+ OR abs(excluded.updatedAt-COALESCE(updatedAt,0))>=?`
+
+// refreshAfter is how old updatedAt gets before a repeated announcement renews
+// it. Bots announce the same packs all day, and every renewal writes to disk.
+const refreshAfter = 24 * time.Hour
 
 // foldASCII matches the NOCASE collation of targets, which leaves É alone.
 func foldASCII(s string) string {
@@ -95,7 +118,7 @@ func (d *DB) SaveMessagesBatch(batch []models.Message) ([]models.Message, error)
 	}
 	for _, b := range due {
 		// The batch is saved, so its caller must not see an error and retry.
-		if err := d.prune(b.NetworkID, b.Target); err != nil {
+		if err := d.prune(b); err != nil {
 			slog.Error("Cannot prune messages", "target", b.Target, "error", err)
 		}
 	}
@@ -103,11 +126,10 @@ func (d *DB) SaveMessagesBatch(batch []models.Message) ([]models.Message, error)
 }
 
 // insertMessages sets the new IDs in batch and returns the buffers to prune.
-func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
+func (d *DB) insertMessages(batch []models.Message) ([]expired, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	added := map[Buffer]int{}
-	hasNoise := map[Buffer]bool{}
+	counts := map[Buffer]added{}
 	err := d.transaction(func(tx *sql.Tx) error {
 		insert, err := tx.Prepare(saveMessage)
 		if err != nil {
@@ -132,15 +154,18 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 				return err
 			}
 			buffer := Buffer{m.NetworkID, foldASCII(m.Target)}
-			added[buffer]++
+			count := counts[buffer]
 			if m.IsAnnounce || m.IsChannelEvent() {
-				hasNoise[buffer] = true
+				count.noise++
+			} else {
+				count.chat++
 			}
+			counts[buffer] = count
 			isChannel := strings.HasPrefix(m.Target, "#") || strings.HasPrefix(m.Target, "&")
 			if isChannel && (m.Type == "privmsg" || m.Type == "notice") {
 				if rel := parser.ParseNukedRelease(m.Text); rel != "" {
 					rel = foldASCII(rel)
-					if _, err := tx.Exec(deleteNukedPacks, m.NetworkID, buffer.Target, rel, escapeLike.Replace(rel)+".%"); err != nil {
+					if _, err := tx.Exec(deleteNukedPacks, "filename : "+phrase(firstRunes(rel, 24)), m.NetworkID, m.NetworkID, buffer.Target, rel, escapeLike.Replace(rel)+".%"); err != nil {
 						return err
 					}
 				}
@@ -155,7 +180,7 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 					}
 					defer upsert.Close()
 				}
-				if _, err = upsert.Exec(m.NetworkID, m.Target, p.Bot, p.PackNumber, p.Filename, p.Size, sizeBytes(p.Size), m.Timestamp); err != nil {
+				if _, err = upsert.Exec(m.NetworkID, m.Target, p.Bot, p.PackNumber, p.Filename, p.Size, sizeBytes(p.Size), m.Timestamp, refreshAfter.Milliseconds()); err != nil {
 					return err
 				}
 			}
@@ -165,24 +190,51 @@ func (d *DB) insertMessages(batch []models.Message) ([]Buffer, error) {
 	if err != nil {
 		return nil, err
 	}
-	var due []Buffer
-	for b, count := range added {
-		key := b.NetworkID + "\n" + b.Target
-		previous, seen := d.sincePrune[key]
-		count += previous
-		if hasNoise[b] || d.history < 100 || !seen || count >= 100 {
-			due = append(due, b)
+	var due []expired
+	for b, count := range counts {
+		previous, seen := d.sincePrune[b]
+		count.noise += previous.noise
+		count.chat += previous.chat
+		e := expired{Buffer: b, noise: !seen || count.noise >= d.slack(), chat: !seen || count.chat >= d.slack()}
+		if e.noise {
+			count.noise = 0
 		}
-		d.sincePrune[key] = count % 100
+		if e.chat {
+			count.chat = 0
+		}
+		if e.noise || e.chat {
+			due = append(due, e)
+		}
+		d.sincePrune[b] = count
 	}
 	return due, nil
 }
 
+// added counts new rows of a buffer by kind.
+type added struct{ noise, chat int }
+
+// expired names the kinds of rows to prune from a buffer.
+type expired struct {
+	Buffer
+	noise, chat bool
+}
+
+// slack is how many rows of a kind a buffer may gain before it is pruned.
+// Pruning syncs the text archive, so doing it for every message is slow. Small
+// history limits are exact.
+func (d *DB) slack() int {
+	if d.history < 100 {
+		return 1
+	}
+	return 50
+}
+
 // prune deletes the oldest rows beyond the separate limits for conversation
 // and noise (XDCC announces and channel events).
-func (d *DB) prune(id, target string) error {
+func (d *DB) prune(b expired) error {
+	id, target := b.NetworkID, b.Target
 	excess := func(bucket string, keep int) (last int64, err error) {
-		err = d.sql.QueryRow("SELECT id FROM messages WHERE networkId=? AND target=? AND "+bucket+" ORDER BY id DESC LIMIT 1 OFFSET ?", id, target, keep).Scan(&last)
+		err = d.reader.QueryRow("SELECT id FROM messages WHERE networkId=? AND target=? AND "+bucket+" ORDER BY id DESC LIMIT 1 OFFSET ?", id, target, keep).Scan(&last)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
@@ -197,14 +249,20 @@ func (d *DB) prune(id, target string) error {
 		_, err := d.sql.Exec("DELETE FROM messages WHERE networkId=? AND target=? AND "+bucket+" AND id<=?", id, target, p.LastID)
 		return err
 	}
-	last, err := excess(noiseRows, min(d.history, maxNoise))
-	if err == nil && last > 0 {
-		err = remove(noiseRows, Pruned{NetworkID: id, Target: target, Noise: true, LastID: last})
+	if b.noise {
+		last, err := excess(noiseRows, min(d.history, maxNoise))
+		if err == nil && last > 0 {
+			err = remove(noiseRows, Pruned{NetworkID: id, Target: target, Noise: true, LastID: last})
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
+	if !b.chat {
+		return nil
 	}
-	if last, err = excess(conversationRows, d.history); err != nil || last == 0 {
+	last, err := excess(conversationRows, d.history)
+	if err != nil || last == 0 {
 		return err
 	}
 	for {
@@ -284,7 +342,7 @@ type Buffer struct{ NetworkID, Target string }
 
 // BuffersBefore lists the buffers that have messages older than cutoffMs.
 func (d *DB) BuffersBefore(cutoffMs int64) ([]Buffer, error) {
-	return list(d.sql, func(r scanner) (Buffer, error) { var b Buffer; err := r.Scan(&b.NetworkID, &b.Target); return b, err },
+	return list(d.reader, func(r scanner) (Buffer, error) { var b Buffer; err := r.Scan(&b.NetworkID, &b.Target); return b, err },
 		"SELECT networkId,target FROM messages WHERE timestamp < ? GROUP BY networkId,target ORDER BY networkId,target", cutoffMs)
 }
 
@@ -295,7 +353,7 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 	if nickserv {
 		secrets = d.NickServSecrets(id)
 	}
-	return list(d.sql, func(r scanner) (models.Message, error) {
+	return list(d.reader, func(r scanner) (models.Message, error) {
 		var m models.Message
 		var packs string
 		err := r.Scan(&m.ID, &m.NetworkID, &m.Target, &m.Type, &m.FromNick, &m.Text, &m.Timestamp, &m.IsMention, &packs, &m.IsAnnounce, &m.IsSearchReply)
@@ -315,20 +373,23 @@ func (d *DB) messages(id, target, filter string, args ...any) ([]models.Message,
 }
 
 func (d *DB) PackCount() (int, error) {
-	var n int
-	err := d.reader.QueryRow("SELECT COUNT(*) FROM channel_packs").Scan(&n)
+	return d.packCount(context.Background())
+}
+
+func (d *DB) packCount(ctx context.Context) (n int, err error) {
+	err = d.searcher.QueryRowContext(ctx, "SELECT COALESCE(SUM(n),0) FROM pack_facets").Scan(&n)
 	return n, err
 }
 
 func (d *DB) PackInfo(id, bot string, number int) (string, *int64, error) {
 	var name string
 	var size *int64
-	err := d.sql.QueryRow("SELECT filename,CAST(sizeBytes AS INTEGER) FROM channel_packs WHERE networkId=? AND bot=? AND packNumber=?", id, bot, number).Scan(&name, &size)
+	err := d.reader.QueryRow("SELECT filename,CAST(sizeBytes AS INTEGER) FROM channel_packs WHERE networkId=? AND bot=? AND packNumber=?", id, bot, number).Scan(&name, &size)
 	return name, size, err
 }
 
 func (d *DB) ChannelBots(id, channel string) ([]string, error) {
-	facets, err := d.PackFacets()
+	facets, err := d.PackFacets(context.Background())
 	bots := []string{}
 	for _, f := range facets {
 		if f.NetworkID == id && strings.EqualFold(f.Channel, channel) {
@@ -354,7 +415,7 @@ func (d *DB) LeftChannels(id string) (map[string]time.Time, error) {
 		channel string
 		at      int64
 	}
-	rows, err := list(d.sql, func(r scanner) (v row, err error) { err = r.Scan(&v.channel, &v.at); return v, err },
+	rows, err := list(d.reader, func(r scanner) (v row, err error) { err = r.Scan(&v.channel, &v.at); return v, err },
 		"SELECT channel,leftAt FROM left_channels WHERE networkId=?", id)
 	left := map[string]time.Time{}
 	for _, v := range rows {
@@ -379,9 +440,18 @@ func (d *DB) DropPacks(f PackFacet, moveTo string, limit int) (int, error) {
 	return int(n), err
 }
 
-func (d *DB) PruneBotPacks(id, bot, channel string) error {
-	_, err := d.sql.Exec("DELETE FROM channel_packs WHERE networkId=? AND bot=? AND (?='' OR channel=? COLLATE NOCASE)", id, bot, channel, channel)
-	return err
+const pruneBotPacks = `DELETE FROM channel_packs WHERE id IN (SELECT id FROM channel_packs WHERE networkId=? AND bot=?
+ AND channel IN (SELECT channel FROM pack_facets WHERE networkId=? AND bot=? AND (?='' OR channel=? COLLATE NOCASE)) LIMIT ?)`
+
+// PruneBotPacks deletes up to limit packs of a bot, in one channel or in all,
+// and returns their number.
+func (d *DB) PruneBotPacks(id, bot, channel string, limit int) (int, error) {
+	res, err := d.sql.Exec(pruneBotPacks, id, bot, id, bot, channel, channel, limit)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 // SaveNickServLogin replaces the network's NickServ IDENTIFY perform command.

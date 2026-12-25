@@ -28,6 +28,8 @@ together when upgrading or moving hosts.
 | `DCC_PASSIVE_PORT_MIN` | `50000` | Start of the TCP port range used for Passive DCC listeners. |
 | `DCC_PASSIVE_PORT_MAX` | `50020` | End of the TCP port range used for Passive DCC listeners. |
 | `DCC_PUBLIC_IP` | *(auto-detect)* | Public IPv4 address advertised to bots during Passive DCC. |
+| `WEBIRCCHAT_DB_WARMUP` | `1` | Read `webircchat.db` at startup and once a minute, so that it stays in the page cache and Search does not wait for a hard disk. Skipped while the file is larger than half of the available RAM, or than 4 GB. `0` turns it off. |
+| `WEBIRCCHAT_DB_CACHE_MB` | *(auto)* | Page cache of the database writer, from 16 to 256 MB. By default 128 MB, or an eighth of the RAM on hosts with less than 1 GB. It is an upper limit, not reserved memory. |
 
 Settings changed in the web UI are persisted in SQLite and take precedence over environment defaults.
 
@@ -162,7 +164,8 @@ back through them.
 
 1. **SQLite** keeps the newest `HISTORY_LIMIT` conversation messages per buffer.
    XDCC bot announces and `join`, `part`, `quit` and `nick` events share a separate
-   limit of 200 rows (or `HISTORY_LIMIT` if lower).
+   limit of 200 rows (or `HISTORY_LIMIT` if lower). From a `HISTORY_LIMIT` of 100
+   on, up to 50 more rows of each kind wait to be moved or deleted together.
 2. **Text archive:** `CHATLOG_DIR/archive/<network>/<target>.txt` receives older
    conversation messages. Bot announces and those four events are excluded from
    both `.txt` and `.gz` archives. The format is the

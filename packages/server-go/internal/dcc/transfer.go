@@ -16,6 +16,7 @@ import (
 
 const (
 	spliceChunk  = 8 << 20
+	fastLowat    = 256 << 10 // SO_RCVLOWAT of a fast transfer
 	bufferSize   = 2 << 20
 	tick         = 200 * time.Millisecond // longest wait before data is acknowledged
 	ackEvery     = 200 * time.Millisecond
@@ -35,9 +36,12 @@ type mover func(limit int64) (int64, error)
 // LimitedReader and calls splice(2) from the socket to a pipe to the file. The
 // connection must stay a bare *net.TCPConn for that.
 func spliced(file *os.File, conn *net.TCPConn) mover {
+	watermark := rcvLowat{set: func(n int) error { return setRcvLowat(conn, n) }, current: 1}
 	return func(limit int64) (int64, error) {
+		watermark.before(limit)
 		limit = min(limit, spliceChunk)
 		n, err := io.Copy(file, io.LimitReader(conn, limit))
+		watermark.fast = err == nil && n == spliceChunk
 		if err == nil && n < limit {
 			err = io.EOF
 		}
@@ -46,6 +50,30 @@ func spliced(file *os.File, conn *net.TCPConn) mover {
 			err = path.Err // It names the file even if the socket failed.
 		}
 		return n, err
+	}
+}
+
+// rcvLowat makes the kernel wake a fast transfer once per fastLowat bytes
+// instead of once per packet, which saves CPU time. A transfer is fast if the
+// last read filled a whole spliceChunk before the deadline, i.e. within one tick
+// (40 MB/s). Otherwise every byte wakes the reader, as usual.
+type rcvLowat struct {
+	set     func(int) error
+	current int
+	fast    bool
+}
+
+// before runs ahead of each read, with the number of bytes left in the file.
+// The end of the file must not wait for bytes that never come, so at least
+// fastLowat bytes have to follow the next chunk.
+func (l *rcvLowat) before(left int64) {
+	want := 1
+	if l.fast && left >= spliceChunk+fastLowat {
+		want = fastLowat
+	}
+	// This is only an optimization, so a refusal is ignored and tried again.
+	if want != l.current && l.set(want) == nil {
+		l.current = want
 	}
 }
 

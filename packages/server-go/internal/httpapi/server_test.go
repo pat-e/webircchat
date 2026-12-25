@@ -217,7 +217,12 @@ func TestFilteredHistory(t *testing.T) {
 	if got := get(alias + "&hideAnnounces=true&hideEvents=true"); len(got) != 2 || got[0].ID != rows[0].ID || got[1].ID != rows[1].ID {
 		t.Fatalf("alias page: %+v", got)
 	}
-	for query, want := range map[string]int{"": 202, "&hideAnnounces=1": 6, "&hideEvents=true": 198} {
+	// Up to 50 announcements over the limit of 200 wait for the next pruning.
+	all := len(get(path + "&limit=500"))
+	if all < 202 || all > 252 {
+		t.Errorf("got %d rows", all)
+	}
+	for query, want := range map[string]int{"&hideAnnounces=1": 6, "&hideEvents=true": all - 4} {
 		if got := len(get(path + "&limit=500" + query)); got != want {
 			t.Errorf("%s: got %d rows, want %d", query, got, want)
 		}

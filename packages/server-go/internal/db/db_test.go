@@ -51,7 +51,7 @@ func network(t testing.TB, d *DB) models.Network {
 
 func TestSchema(t *testing.T) {
 	d := open(t, conf(t))
-	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "busy_timeout": "5000", "cache_size": "-16000", "temp_store": "2", "foreign_keys": "1", "auto_vacuum": "2", "journal_size_limit": "16777216"} {
+	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "busy_timeout": "5000", "wal_autocheckpoint": "8000", "temp_store": "2", "foreign_keys": "1", "auto_vacuum": "2", "journal_size_limit": "33554432"} {
 		var got string
 		check(t, d.sql.QueryRow("PRAGMA "+name).Scan(&got))
 		if got != want {
@@ -183,7 +183,7 @@ func TestBatchedPruning(t *testing.T) {
 			t.Fatalf("got %d want %d", len(rows), want)
 		}
 	}
-	add(199, 199)
+	add(150, 149) // pruned to the limit once for every 50 new rows
 	add(1, 100)
 	add(3, 103)
 	check(t, d.Close())
@@ -325,6 +325,7 @@ func TestMessagesBefore(t *testing.T) {
 }
 
 func TestAnnouncesHaveTheirOwnLimit(t *testing.T) {
+	t.Parallel()
 	c := conf(t)
 	c.History = 2000
 	d := open(t, c)

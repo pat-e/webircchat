@@ -59,7 +59,7 @@ func (s *Store) Start(files *yamlstore.Store, hooks Hooks) error {
 	if err != nil {
 		return err
 	}
-	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, grace: 10 * time.Second, leave: time.Minute, workers: map[string]*worker{}}
+	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, grace: 10 * time.Minute, leave: time.Minute, workers: map[string]*worker{}}
 	s.session, s.ui, s.transport = session, files.UI, e
 	if err := s.findLeft(); err != nil {
 		return err

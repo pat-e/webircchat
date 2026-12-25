@@ -106,14 +106,14 @@ func TestSweptMessagesAreNotUnread(t *testing.T) {
 }
 
 func TestChannelEventsShareAnnounceLimit(t *testing.T) {
-	t.Setenv("HISTORY_LIMIT", "200")
+	t.Setenv("HISTORY_LIMIT", "80") // below 100, pruning is exact
 	s, d, _, id := setup(t, true)
 	const target = "#busy"
 	log := func(kind, text string) {
 		t.Helper()
 		check(t, s.Log(id, target, kind, "bob", text))
 	}
-	for i := range 200 {
+	for i := range 80 {
 		log("privmsg", fmt.Sprintf("chat %d", i))
 	}
 	kinds := []string{"join", "part", "quit", "nick"}
@@ -123,11 +123,11 @@ func TestChannelEventsShareAnnounceLimit(t *testing.T) {
 	check(t, s.batch.Flush())
 	rows, err := d.History(id, target, 1<<50, 1000)
 	check(t, err)
-	if len(rows) != 400 {
-		t.Fatalf("got %d rows, want 200 chat and 200 events", len(rows))
+	if len(rows) != 160 {
+		t.Fatalf("got %d rows, want 80 chat and 80 events", len(rows))
 	}
 	for i, m := range rows {
-		if m.IsAnnounce || (i < 200 && m.Text != fmt.Sprintf("chat %d", i)) || (i >= 200 && m.Type != kinds[i%4]) {
+		if m.IsAnnounce || (i < 80 && m.Text != fmt.Sprintf("chat %d", i)) || (i >= 80 && m.Type != kinds[i%4]) {
 			t.Fatalf("unexpected row %d: %+v", i, m)
 		}
 	}
@@ -136,20 +136,20 @@ func TestChannelEventsShareAnnounceLimit(t *testing.T) {
 	if info.HasTxt || len(info.DeepArchives) != 0 {
 		t.Fatal(info)
 	}
-	for range 99 {
+	for range 39 {
 		log("privmsg", announcement)
 	}
 	check(t, s.batch.Flush())
 	rows, err = d.History(id, target, 1<<50, 1000)
 	check(t, err)
-	if len(rows) != 400 || rows[300].IsAnnounce || !rows[301].IsAnnounce {
-		t.Fatal("expected 200 chat messages, 101 events and 99 announces")
+	if len(rows) != 160 || rows[120].IsAnnounce || !rows[121].IsAnnounce {
+		t.Fatal("expected 80 chat messages, 41 events and 39 announces")
 	}
 	log("privmsg", "new chat")
 	check(t, s.batch.Flush())
 	rows, err = d.History(id, target, 1<<50, 1000)
 	check(t, err)
-	if len(rows) != 400 || rows[0].Text != "chat 1" {
+	if len(rows) != 160 || rows[0].Text != "chat 1" {
 		t.Fatal("expected only the oldest chat message to spill")
 	}
 	stem, err := s.archiveStem(id, target)

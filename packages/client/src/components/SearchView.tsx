@@ -57,7 +57,10 @@ export function SearchView() {
 
   // Auto-load captured packs whenever the user opens the Search / Pack Browser tab.
   useEffect(() => {
-    if (view === "search") void run(q, chanFilter, botFilter);
+    if (view !== "search") return;
+    void run(q, chanFilter, botFilter);
+    // The server stops reading the disk for a search that nobody waits for.
+    return () => abort.current?.abort();
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bots = useMemo(() => serverBots ?? [...new Set((results ?? []).map((r) => r.bot).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results, serverBots]);

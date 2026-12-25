@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -92,19 +93,21 @@ func run() error {
 	}
 	srv := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	swept := make(chan struct{})
-	go func() {
-		defer close(swept)
+	var background sync.WaitGroup
+	background.Go(func() {
 		every(ctx, time.Minute, 24*time.Hour, func() {
 			if err := chat.Sweep(ctx, time.Now()); err != nil && ctx.Err() == nil {
 				slog.Error("Cannot clean up old messages", "error", err)
 			}
 		})
-	}()
-	maintained := make(chan struct{})
-	go func() { defer close(maintained); d.Maintain(ctx) }()
-	// Finish both before the deferred calls above close the database.
-	defer func() { stop(); <-swept; <-maintained }()
+	})
+	background.Go(func() { d.Maintain(ctx) })
+	background.Go(func() { d.KeepCheckpointed(ctx) })
+	if c.DBWarmup {
+		background.Go(func() { d.KeepWarm(ctx) })
+	}
+	// Finish all before the deferred calls above close the database.
+	defer func() { stop(); background.Wait() }()
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
 	slog.Info("WebIRCChat listening", "address", srv.Addr, "basePath", c.BasePath)

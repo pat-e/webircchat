@@ -400,7 +400,9 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
 	channel, network := params.Get("channel"), params.Get("networkId")
-	facets, err := s.db.PackFacets()
+	// The browser cancels a search when the user starts another one.
+	ctx := r.Context()
+	facets, err := s.db.PackFacets(ctx)
 	if err != nil {
 		respond(w, nil, err)
 		return
@@ -415,7 +417,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return channel == "" || f.Channel == channel && (network == "" || f.NetworkID == network)
 	}
 	opts := db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")}
+	total := 0
+	present := make([]bool, len(facets))
 	for i, f := range facets {
+		total += f.Packs
+		if present[i] = s.irc.BotPresent(f.NetworkID, f.Bot, f.Channel); !present[i] {
+			opts.Hidden = append(opts.Hidden, f)
+		}
 		k := key(f.NetworkID, f.Channel)
 		if names[k] == "" {
 			names[k] = f.Channel
@@ -428,19 +436,18 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if channel != "" && network != "" && len(opts.Channels) == 0 {
 		opts.Channels = []db.ChannelRef{{NetworkID: network, Channel: channel}}
 	}
-	items, err := s.db.SearchFiltered(opts)
+	items, err := s.db.SearchFiltered(ctx, opts)
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
-	items = slices.DeleteFunc(items, func(p models.SearchResult) bool { return !s.irc.BotPresent(p.NetworkID, p.Bot, p.Channel) })
 	for i, p := range items {
 		items[i].Channel = cmp.Or(names[key(p.NetworkID, p.Channel)], p.Channel)
 	}
 	channels, bots := []string{}, []string{}
 	networkChannels := []db.ChannelRef{}
-	for _, f := range facets {
-		if !s.irc.BotPresent(f.NetworkID, f.Bot, f.Channel) {
+	for i, f := range facets {
+		if !present[i] {
 			continue
 		}
 		if f.Channel != "" && (opts.Bot == "" || strings.EqualFold(f.Bot, opts.Bot)) {
@@ -453,8 +460,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			bots = append(bots, f.Bot)
 		}
 	}
-	count, err := s.db.PackCount()
-	respond(w, map[string]any{"results": items, "channels": sortedNames(channels), "networkChannels": networkChannels, "bots": sortedNames(bots), "warnings": []string{}, "totalIndexed": count}, err)
+	respond(w, map[string]any{"results": items, "channels": sortedNames(channels), "networkChannels": networkChannels, "bots": sortedNames(bots), "warnings": []string{}, "totalIndexed": total}, nil)
 }
 
 // sortedNames orders names ignoring case and drops exact duplicates.

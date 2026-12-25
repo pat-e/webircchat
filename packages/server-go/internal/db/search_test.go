@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
@@ -46,6 +47,7 @@ func integrity(t *testing.T, d *DB) {
 }
 
 func TestSearchTerms(t *testing.T) {
+	t.Parallel()
 	d := open(t, conf(t))
 	n := network(t, d)
 	addPacks(t, d, n.ID, "#Movies", "Bot|One", 1,
@@ -152,9 +154,12 @@ func TestSearchMatchesScan(t *testing.T) {
 			return r
 		}, s)
 	}
-	defer func(limit int) { broadSearch = limit }(broadSearch)
-	for i := range 200 {
-		broadSearch = []int{5000, 5}[i%2]
+	defer func(sorted, common, recent int) { sortedPacks, commonTerm, recentPacks = sorted, common, recent }(sortedPacks, commonTerm, recentPacks)
+	for i := range 600 {
+		// Sort all candidates, walk through them, or try the newest packs first.
+		// The last mode also finds maxResults rows never, so it has to fall back.
+		mode := []struct{ sorted, common, recent int }{{1000, 4, 4000}, {0, 1, 5}, {0, 400, 5}}[i%3]
+		sortedPacks, commonTerm, recentPacks = mode.sorted, mode.common, mode.recent
 		q := random(1+rand.IntN(4)) + " " + []string{"", "!"}[i/2%2] + random(1+rand.IntN(4))
 		want := []string{}
 	next:
@@ -191,7 +196,9 @@ func TestSearchIndexFollowsPacks(t *testing.T) {
 		t.Fatal(names(t, d, "moved"))
 	}
 	integrity(t, d)
-	check(t, d.PruneBotPacks(n.ID, "BOT", "#MOVED"))
+	if n, err := d.PruneBotPacks(n.ID, "BOT", "#MOVED", 10); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
 	if len(names(t, d, "second")) != 0 {
 		t.Fatal("pruned pack is indexed")
 	}
@@ -292,6 +299,7 @@ func TestNukeBatchOrder(t *testing.T) {
 }
 
 func TestSearchFiltered(t *testing.T) {
+	t.Parallel()
 	d := open(t, conf(t))
 	n := network(t, d)
 	addPacks(t, d, n.ID, "#zombie-warez", "ZombieOne", 1, "old.one.zip", "old.two.zip")
@@ -313,13 +321,13 @@ func TestSearchFiltered(t *testing.T) {
 		{SearchOptions{Query: "new", Channel: "#zombie-warez"}, 0},
 		{SearchOptions{Query: "ol", Channel: "#zombie-warez"}, 3},
 	} {
-		got, err := d.SearchFiltered(c.opts)
+		got, err := d.SearchFiltered(t.Context(), c.opts)
 		check(t, err)
 		if len(got) != c.want {
 			t.Errorf("%+v: got %d, want %d", c.opts, len(got), c.want)
 		}
 	}
-	facets, err := d.PackFacets()
+	facets, err := d.PackFacets(context.Background())
 	check(t, err)
 	if len(facets) != 3 {
 		t.Fatal(facets)
@@ -328,7 +336,7 @@ func TestSearchFiltered(t *testing.T) {
 
 func TestFacetsMatchDistinct(t *testing.T) {
 	d := open(t, conf(t))
-	if got, err := d.PackFacets(); err != nil || len(got) != 0 {
+	if got, err := d.PackFacets(context.Background()); err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
 	for range 3 {
@@ -338,12 +346,12 @@ func TestFacetsMatchDistinct(t *testing.T) {
 		}
 	}
 	want, err := list(d.sql, func(r scanner) (f PackFacet, err error) {
-		err = r.Scan(&f.NetworkID, &f.Channel, &f.Bot)
+		err = r.Scan(&f.NetworkID, &f.Channel, &f.Bot, &f.Packs)
 		return f, err
 	},
-		"SELECT DISTINCT networkId,channel,bot FROM channel_packs ORDER BY channel,networkId,bot")
+		"SELECT networkId,channel,bot,COUNT(*) FROM channel_packs GROUP BY channel,networkId,bot ORDER BY channel,networkId,bot")
 	check(t, err)
-	got, err := d.PackFacets()
+	got, err := d.PackFacets(context.Background())
 	check(t, err)
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -362,7 +370,7 @@ func TestSearchDoesNotNeedTheWriter(t *testing.T) {
 	done := make(chan string, 1)
 	go func() {
 		found, err := d.Search("file")
-		facets, err2 := d.PackFacets()
+		facets, err2 := d.PackFacets(context.Background())
 		count, err3 := d.PackCount()
 		done <- fmt.Sprint(len(found), len(facets), count, err, err2, err3)
 	}()
@@ -374,28 +382,89 @@ func TestSearchDoesNotNeedTheWriter(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("search waits for the writer")
 	}
-	if _, err = d.reader.Exec("DELETE FROM channel_packs"); err == nil {
-		t.Fatal("reader can write")
+	for _, pool := range []*sql.DB{d.reader, d.searcher} {
+		if _, err = pool.Exec("DELETE FROM channel_packs"); err == nil {
+			t.Fatal("reader can write")
+		}
 	}
 }
 
-// Without these seeks, every search reads the whole index.
+// Without these seeks, every search reads the whole index or table.
 func TestSearchPlans(t *testing.T) {
 	d := open(t, conf(t))
 	for query, want := range map[string][]string{
-		"SELECT id FROM channel_packs p WHERE p.bot = 'Bot' ORDER BY p.updatedAt DESC LIMIT 500": {"channel_packs_bot_updated (bot=?)"},
-		packFacets: {"channel_packs_facets (channel=? AND networkId=? AND bot>?)", "channel_packs_facets (channel=? AND networkId>?)", "channel_packs_facets (channel>?)"},
+		"SELECT id FROM channel_packs p WHERE p.bot = 'Bot' ORDER BY p.updatedAt DESC LIMIT 500":                                                                                                        {"channel_packs_bot_updated (bot=?)"},
+		"SELECT p.id FROM channel_packs p WHERE +p.id IN (SELECT rowid FROM pack_search WHERE pack_search MATCH 'abc') AND p.filename LIKE 'x' ORDER BY p.updatedAt DESC LIMIT 500":                     {"SCAN p USING INDEX channel_packs_updated"},
+		"SELECT p.id FROM channel_packs p WHERE +p.id IN (SELECT rowid FROM pack_search WHERE pack_search MATCH 'abc') AND p.channel='#a' AND p.networkId IN ('n') ORDER BY p.updatedAt DESC LIMIT 500": {"channel_packs_channel_updated (channel=?)"},
+		"SELECT p.id FROM channel_packs p WHERE p.updatedAt >= (SELECT updatedAt FROM channel_packs ORDER BY updatedAt DESC LIMIT 1 OFFSET 9) ORDER BY p.updatedAt DESC LIMIT 500":                      {"channel_packs_updated (updatedAt>?)", "COVERING INDEX channel_packs_updated"},
+		deleteNukedPacks: {"SEARCH channel_packs USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH pack_facets USING PRIMARY KEY (networkId=?)"},
+		pruneBotPacks:    {"channel_packs_facets (channel=? AND networkId=? AND bot=?)"},
 	} {
-		plan, err := list(d.reader, func(r scanner) (step string, err error) {
+		plan, err := list(d.searcher, func(r scanner) (step string, err error) {
 			var skip int
 			err = r.Scan(&skip, &skip, &skip, &step)
 			return step, err
-		}, "EXPLAIN QUERY PLAN "+query)
+		}, "EXPLAIN QUERY PLAN "+query, make([]any, strings.Count(query, "?"))...)
 		check(t, err)
 		for _, seek := range want {
 			if !strings.Contains(strings.Join(plan, "\n"), seek) || strings.Contains(strings.Join(plan, "\n"), "TEMP B-TREE") {
 				t.Errorf("%s:\n%s", seek, strings.Join(plan, "\n"))
 			}
 		}
+	}
+}
+
+// Packs of offline bots stay in the database for a while. They must not push
+// visible ones out of the result limit.
+func TestHiddenPacksDoNotCount(t *testing.T) {
+	t.Parallel()
+	d := open(t, conf(t))
+	n := network(t, d)
+	files := make([]string, maxResults+100)
+	for i := range files {
+		files[i] = fmt.Sprintf("show.%d.zip", i)
+	}
+	addPacks(t, d, n.ID, "#a", "Online", 1, files[:20]...)
+	addPacks(t, d, n.ID, "#a", "Offline", 1000, files...)
+	hidden := []PackFacet{{NetworkID: n.ID, Channel: "#a", Bot: "OFFLINE"}}
+	for _, q := range []string{"", "show", "sh", "show zip", "!absent"} {
+		got, err := d.SearchFiltered(t.Context(), SearchOptions{Query: q, Hidden: hidden})
+		check(t, err)
+		if len(got) != 20 || got[0].Bot != "Online" || got[0].PackNumber != 20 {
+			t.Fatalf("%q: %d", q, len(got))
+		}
+	}
+}
+
+func TestSearchStopsWhenCanceled(t *testing.T) {
+	d := open(t, conf(t))
+	n := network(t, d)
+	addPacks(t, d, n.ID, "#a", "Bot", 1, "file.zip")
+	// All connections busy: a canceled search must give up its place in the queue.
+	for range 4 {
+		conn, err := d.searcher.Conn(t.Context())
+		check(t, err)
+		defer conn.Close()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := d.SearchFiltered(ctx, SearchOptions{Query: "file"}); err != context.DeadlineExceeded {
+		t.Fatal(err)
+	}
+}
+
+// An endless query shows that the driver interrupts SQLite itself.
+func TestQueriesAreInterrupted(t *testing.T) {
+	d := open(t, conf(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := listContext(ctx, d.searcher, func(r scanner) (n int, err error) { return n, r.Scan(&n) },
+		"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c) SELECT count(*) FROM c")
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatal(err, time.Since(start))
+	}
+	if _, err = d.Search("file"); err != nil {
+		t.Fatal(err)
 	}
 }

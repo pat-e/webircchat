@@ -1,6 +1,7 @@
 package irc
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"time"
@@ -8,8 +9,8 @@ import (
 	"webircchat/internal/db"
 )
 
-// dropStep limits how many packs are removed per second.
-const dropStep = 1000
+// dropStep limits how many packs are removed per second and network.
+var dropStep = 1000
 
 // left records that the user left a channel. A kick or a lost connection does
 // not count, because the user did not choose it.
@@ -58,7 +59,7 @@ func (s *Store) findLeft() error {
 	if err != nil {
 		return err
 	}
-	facets, err := s.db.PackFacets()
+	facets, err := s.db.PackFacets(context.Background())
 	if err != nil {
 		return err
 	}
@@ -112,7 +113,7 @@ func (c *connection) pruneLeft(now time.Time) {
 	if channel == "" {
 		return
 	}
-	facets, err := s.db.PackFacets()
+	facets, err := s.db.PackFacets(context.Background())
 	budget := dropStep
 	for _, f := range facets {
 		if f.NetworkID != c.ID || strings.ToLower(f.Channel) != channel {

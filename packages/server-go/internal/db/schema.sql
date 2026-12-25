@@ -1,11 +1,10 @@
 -- Only a new file accepts this directly. allowShrinking converts older ones.
 PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
-PRAGMA journal_size_limit = 16777216;
+PRAGMA journal_size_limit = 33554432;
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
-PRAGMA cache_size = -16000;
 PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,key TEXT,category TEXT,networkId TEXT,networkName TEXT,target TEXT,title TEXT,message TEXT,status TEXT,resolutionNote TEXT,count INTEGER,createdAt INTEGER,updatedAt INTEGER,resolvedAt INTEGER);
 CREATE TABLE IF NOT EXISTS networks(id TEXT PRIMARY KEY,name,host,port INTEGER,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt);

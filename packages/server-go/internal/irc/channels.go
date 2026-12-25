@@ -318,17 +318,25 @@ func (c *connection) returned(ch, bot string) {
 	delete(c.prune, departure{"", key})
 }
 
+// pruneDeparted removes at most dropStep packs per tick, so that a bot with a
+// long list does not hold up chat. A bot that returns keeps the rest.
 func (c *connection) pruneDeparted(now time.Time) {
+	budget := dropStep
 	for d, until := range c.prune {
 		if now.Before(until) {
 			continue
 		}
-		delete(c.prune, d)
 		if c.BotPresent(c.ID, d.bot, d.channel) {
+			delete(c.prune, d)
 			continue
 		}
-		if err := c.db.PruneBotPacks(c.ID, d.bot, d.channel); err != nil {
+		dropped, err := c.db.PruneBotPacks(c.ID, d.bot, d.channel, budget)
+		if err != nil {
 			slog.Warn("Cannot prune departed bot packs", "error", err)
 		}
+		if budget -= dropped; budget <= 0 {
+			return // Continue on the next tick.
+		}
+		delete(c.prune, d)
 	}
 }

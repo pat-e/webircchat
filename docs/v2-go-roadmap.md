@@ -26,9 +26,10 @@ migration details.
   records. Passwords and perform commands stay out of public network objects.
 - `internal/parser` parses IRC URLs, XDCC requests, announcements and wait
   messages. History masks NickServ credentials when reading old messages.
-- `internal/db` uses one SQLite connection through `database/sql` and
-  `modernc.org/sqlite`, without CGO. It holds the pack search index and the
-  batched message writer described below.
+- `internal/db` uses `database/sql` and `modernc.org/sqlite`, without CGO. One
+  connection writes. Reads, searches and checkpoints have their own connections
+  and do not wait for it. It holds the pack search index and the batched message
+  writer described below.
 - `internal/yamlstore` loads the editable files and saves changes by atomic
   rename.
 - `internal/alerts` raises, delays, resolves, acknowledges, purges and exports
@@ -63,14 +64,39 @@ index if the database has none.
 A pack matches if every term is a substring of its filename, bot or channel.
 `LIKE` defines the result, with ASCII case folding and literal `%`, `_` and
 `\`. Terms of three or more characters narrow the candidates through the index
-first. Terms of one or two characters have no trigram and use `LIKE` alone. If
-the index reports 5,000 or more candidates, the search scans packs from newest
-to oldest instead, which fills the 500-result limit sooner.
+first. Shorter terms have no trigram and only filter the candidates of the other
+terms. What makes a search slow on a hard disk is the number of packs it reads,
+so the number of candidates decides how to find the newest 500:
 
-On a Ryzen 9 7940HS with 100,000 packs, a selective search takes about 1 ms, a
-term that matches every pack about 2 ms, and a one or two character term with
-no match about 40 ms, because it scans the table. Reproduce with
-`go test -run XXX -bench . ./internal/db`.
+- Up to 1,000 candidates are all read and sorted.
+- With more, the search walks the index of `updatedAt` from newest to oldest and
+  reads only packs that are candidates.
+- If a quarter of all packs or more are candidates, or if every term is short,
+  it first tries the newest 4,000 packs, which is usually enough. Without a
+  longer term, the fallback reads the whole table in order.
+
+`pack_facets` holds the number of packs for each network, channel and bot.
+Triggers keep it current. Search takes the filters and the total from it, and
+excludes packs of bots that are offline before it applies the limit. The browser
+cancels a search when the user starts another one or leaves the page, and the
+server then interrupts SQLite.
+
+`go test -run XXX -bench . ./internal/db` measures searches in 100,000 packs.
+
+### Hard disks
+
+- The database file is read once a minute to keep it in the page cache. See
+  `WEBIRCCHAT_DB_WARMUP` in [configuration](configuration.md). Its descriptor
+  stays open until shutdown, because closing it would drop SQLite's file locks.
+- A repeated announcement writes nothing to the pack index if the pack is
+  unchanged and its `updatedAt` is less than 24 hours old.
+- The writer has a page cache of up to 128 MB for the pages that ingestion keeps
+  changing. A larger one would mostly duplicate the page cache of the kernel. See
+  `WEBIRCCHAT_DB_CACHE_MB`.
+- A background connection checkpoints the write-ahead log every two minutes. The
+  writer does so itself only at 8,000 pages.
+- Packs of offline bots are hidden at once and deleted after 10 minutes, at most
+  1,000 per second.
 
 ### Batched writes
 
@@ -80,6 +106,7 @@ it, so a slow disk slows producers instead of growing memory. The callback
 receives committed messages in order with their IDs. If a batch fails, its
 messages are saved one by one so that one bad row does not lose the others.
 Pruning follows in separate steps, so that rows are archived before they are deleted.
+It runs once for every 50 new rows of a kind in a buffer.
 `Flush` commits everything added so far and `Close` drains the buffer. Batches
 of 50 store about 20,000 announcements per second on the same machine, against
 3,000 with one transaction each.
@@ -168,6 +195,12 @@ matter. The file must not be opened with `O_APPEND`, because Go then silently
 copies through user space, so resumed downloads seek instead. The connection must
 not be wrapped. TLS and speed-limited downloads use a buffer of up to 2 MiB. If a
 file system rejects spliced data, the retry and later downloads use it too.
+
+On Linux, a transfer that fills a whole 8 MiB chunk within one 200 ms deadline
+(40 MB/s) sets `SO_RCVLOWAT` to 256 KiB, so that the kernel wakes the reader once
+per 256 KiB instead of once per packet. Any shorter chunk and the end of the file
+set it back to 1, so slow transfers and the last bytes are never held back. If the
+kernel refuses the option, the transfer continues without it.
 
 `TestSpliceIsUsed` guards this with the `rchar` counter of `/proc/self/io`: about
 150 bytes of a 64 MiB download pass through user space, against all of them with

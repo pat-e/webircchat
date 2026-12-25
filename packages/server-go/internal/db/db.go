@@ -2,15 +2,18 @@ package db
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,18 +29,30 @@ var schema string
 //go:embed search.sql
 var searchSchema string
 
+//go:embed facets.sql
+var facetsSchema string
+
 type DB struct {
+	// sql is the only connection that writes.
 	sql *sql.DB
-	// reader serves pack searches, so that a slow one cannot hold up chat.
-	reader *sql.DB
+	// Reads never wait for the writer. Searches have their own connections, so
+	// that slow ones cannot hold up chat.
+	reader, searcher *sql.DB
+	checkpointer     *sql.DB
+	// file stays open until Close. Closing any descriptor of the database drops
+	// all POSIX locks that SQLite holds on it in this process.
+	path   string
+	file   *os.File
 	shrink chan struct{}
 	// UntrackedLeft is set once, when the database predates left_channels.
 	UntrackedLeft bool
 	// Serialize read-modify-write operations and advance pruning only on commit.
-	mu                 sync.Mutex
-	settings, defaults models.Settings
-	history            int
-	sincePrune         map[string]int
+	mu       sync.Mutex
+	settings atomic.Pointer[models.Settings] // read without waiting for a write
+	defaults models.Settings
+	history  int
+	// sincePrune counts the rows added to each buffer since it was last pruned.
+	sincePrune map[Buffer]added
 	// pruning serializes reading, archiving and deleting expired rows. Always
 	// take it before mu.
 	pruning sync.Mutex
@@ -52,31 +67,62 @@ func Open(c config.Config) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(c.ConfigDir, "webircchat.db")
-	conn, err := sql.Open("sqlite", path)
+	// A transaction that reads first would fail instead of wait if the
+	// checkpointer holds the write lock, so take the lock at the start.
+	conn, err := sql.Open("sqlite", path+"?_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	// v1 uses one connection. Keep its connection-local PRAGMAs on all queries.
 	conn.SetMaxOpenConns(1)
-	d := &DB{sql: conn, defaults: c.Defaults, history: c.History, sincePrune: map[string]int{}, shrink: make(chan struct{}, 1)}
-	if err = d.initialize(); err != nil {
-		conn.Close()
+	d := &DB{sql: conn, path: path, defaults: c.Defaults, history: c.History, sincePrune: map[Buffer]added{}, shrink: make(chan struct{}, 1)}
+	total, _ := memory()
+	if _, err = conn.Exec(fmt.Sprintf("PRAGMA cache_size=%d; PRAGMA wal_autocheckpoint=%d", -1024*writerCache(c.DBCacheMB, total), autoCheckpoint)); err == nil {
+		err = d.initialize()
+	}
+	if err != nil {
+		d.Close()
 		return nil, err
 	}
 	if err = d.allowShrinking(path); err != nil {
 		slog.Warn("Cannot convert the database yet, so it will not shrink", "error", err)
 	}
-	d.reader, err = sql.Open("sqlite", path+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(2)&_pragma=cache_size(-8000)")
-	if err != nil {
-		conn.Close()
-		return nil, err
+	const reads = "?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(2)&_pragma=cache_size(-8000)"
+	for _, pool := range []struct {
+		db    **sql.DB
+		query string
+		size  int
+	}{
+		{&d.reader, reads, 4},
+		{&d.searcher, reads, 4},
+		// The timeout limits how long a RESTART can hold up the writer.
+		{&d.checkpointer, "?_pragma=busy_timeout(250)&_pragma=synchronous(1)", 1},
+	} {
+		if *pool.db, err = sql.Open("sqlite", path+pool.query); err != nil {
+			d.Close()
+			return nil, err
+		}
+		(*pool.db).SetMaxOpenConns(pool.size)
+		(*pool.db).SetMaxIdleConns(pool.size)
 	}
-	d.reader.SetMaxOpenConns(4)
 	return d, nil
 }
 
 // Close ends with the writer, whose last connection checkpoints the WAL.
-func (d *DB) Close() error { return errors.Join(d.reader.Close(), d.sql.Close()) }
+func (d *DB) Close() error {
+	var failures []error
+	for _, pool := range []*sql.DB{d.reader, d.searcher, d.checkpointer, d.sql} {
+		if pool != nil {
+			failures = append(failures, pool.Close())
+		}
+	}
+	if d.file != nil {
+		if err := d.file.Close(); !errors.Is(err, os.ErrClosed) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
 
 func (d *DB) initialize() error {
 	var tracked bool
@@ -87,7 +133,13 @@ func (d *DB) initialize() error {
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
 	}
-	return d.transaction(func(tx *sql.Tx) error {
+	var err error
+	if d.file, err = os.Open(d.path); err != nil {
+		return err
+	}
+	start := time.Now()
+	upgraded := false
+	err = d.transaction(func(tx *sql.Tx) error {
 		for _, m := range []struct{ table, column, kind string }{
 			{"xdcc_transfers", "autoResume", "INTEGER"}, {"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
 			{"messages", "isAnnounce", "INTEGER NOT NULL"},
@@ -133,13 +185,24 @@ func (d *DB) initialize() error {
 		if _, err := tx.Exec("DROP INDEX IF EXISTS recent_packs"); err != nil {
 			return err
 		}
-		// Create and fill the search index once. It is absent from v1 databases.
-		var indexed bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='pack_search')").Scan(&indexed); err != nil {
-			return err
-		}
-		if !indexed {
-			if _, err := tx.Exec(searchSchema); err != nil {
+		// Create and fill these once. Older databases have no pack_facets, and v1
+		// databases have neither.
+		for _, table := range []struct{ name, schema string }{{"pack_search", searchSchema}, {"pack_facets", facetsSchema}} {
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?)", table.name).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			if !upgraded {
+				// Read the file in order first. Filling the tables from a hard disk
+				// takes several times as long otherwise.
+				_, available := memory()
+				d.warm(context.Background(), available)
+			}
+			upgraded = true
+			if _, err := tx.Exec(table.schema); err != nil {
 				return err
 			}
 		}
@@ -164,19 +227,24 @@ func (d *DB) initialize() error {
 			saved["debugShowPasswords"] = json.RawMessage("false")
 			changed["debugShowPasswords"] = saved["debugShowPasswords"]
 		}
-		d.settings = d.defaults
-		if err = saved.Apply(&d.settings, true); err != nil {
+		s := d.defaults
+		if err = saved.Apply(&s, true); err != nil {
 			return err
 		}
-		if err = config.ValidateSettings(d.settings); err != nil {
+		if err = config.ValidateSettings(s); err != nil {
 			return err
 		}
-		if d.settings.DefaultUsername == "" {
-			d.settings.DefaultUsername = config.RandomWirc()
-			changed["defaultUsername"], _ = json.Marshal(d.settings.DefaultUsername)
+		if s.DefaultUsername == "" {
+			s.DefaultUsername = config.RandomWirc()
+			changed["defaultUsername"], _ = json.Marshal(s.DefaultUsername)
 		}
+		d.settings.Store(&s)
 		return saveFields(tx, changed)
 	})
+	if elapsed := time.Since(start); err == nil && upgraded && elapsed > time.Second {
+		slog.Info("Database upgraded", "elapsed", elapsed.Round(time.Millisecond))
+	}
+	return err
 }
 
 // markAnnounces classifies the rows of a database from before isAnnounce, so
@@ -230,32 +298,28 @@ func saveFields(tx *sql.Tx, p config.Patch) error {
 	return nil
 }
 
-func (d *DB) Settings() models.Settings {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.settings
-}
+func (d *DB) Settings() models.Settings { return *d.settings.Load() }
 
 func (d *DB) UpdateSettings(p config.Patch) (models.Settings, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := d.settings
+	s := d.Settings()
 	delete(p, "hasDefaultNickServPassword")
 	if err := p.Apply(&s, true); err != nil {
-		return d.settings, err
+		return d.Settings(), err
 	}
 	if err := config.ValidateSettings(s); err != nil {
-		return d.settings, err
+		return d.Settings(), err
 	}
 	fields, err := config.Fields(s)
 	if err != nil {
-		return d.settings, err
+		return d.Settings(), err
 	}
 	err = d.transaction(func(tx *sql.Tx) error { return saveFields(tx, fields) })
 	if err == nil {
-		d.settings = s
+		d.settings.Store(&s)
 	}
-	return d.settings, err
+	return d.Settings(), err
 }
 
 func (d *DB) Reset() error {
@@ -271,7 +335,7 @@ func (d *DB) Reset() error {
 		return saveFields(tx, config.Patch{"defaultUsername": name})
 	})
 	if err == nil {
-		d.settings = s
+		d.settings.Store(&s)
 		clear(d.sincePrune)
 	}
 	return err
@@ -280,7 +344,11 @@ func (d *DB) Reset() error {
 type scanner interface{ Scan(...any) error }
 
 func list[T any](db *sql.DB, read func(scanner) (T, error), query string, args ...any) ([]T, error) {
-	rows, err := db.Query(query, args...)
+	return listContext(context.Background(), db, read, query, args...)
+}
+
+func listContext[T any](ctx context.Context, db *sql.DB, read func(scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -334,11 +402,11 @@ func readNetwork(r scanner) (models.Network, error) {
 }
 
 func (d *DB) Networks() ([]models.Network, error) {
-	return list(d.sql, readNetwork, networkSelect)
+	return list(d.reader, readNetwork, networkSelect)
 }
 
 func (d *DB) Network(id string) (models.Network, error) {
-	n, err := readNetwork(d.sql.QueryRow(networkSelect+" WHERE id=?", id))
+	n, err := readNetwork(d.reader.QueryRow(networkSelect+" WHERE id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errors.New("Unknown network")
 	}
@@ -356,7 +424,7 @@ func (d *DB) SaveNetwork(id string, p config.Patch) (models.Network, error) {
 			return n, err
 		}
 	} else {
-		s := d.settings
+		s := d.Settings()
 		n.PublicNetwork = models.PublicNetwork{
 			ID: uuid.NewString(), CreatedAt: time.Now().UnixMilli(),
 			Nick: cmp.Or(s.DefaultNick, config.RandomWirc()), AltNick: s.DefaultAltNick,

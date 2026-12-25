@@ -18,7 +18,7 @@ func readTransfer(r scanner) (models.Transfer, error) {
 }
 
 func (d *DB) Transfers() ([]models.Transfer, error) {
-	return list(d.sql, readTransfer, `SELECT id,networkId,channel,bot,CAST(packNumber AS INTEGER),filename,
+	return list(d.reader, readTransfer, `SELECT id,networkId,channel,bot,CAST(packNumber AS INTEGER),filename,
  CAST(totalBytes AS INTEGER),CAST(receivedBytes AS INTEGER),autoResume,status,mode,
  CAST(queuePosition AS INTEGER),statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,
  CAST(createdAt AS INTEGER),CAST(updatedAt AS INTEGER),CAST(completedAt AS INTEGER)
@@ -46,7 +46,7 @@ func readAlert(r scanner) (models.Alert, error) {
 }
 
 func (d *DB) Alerts() ([]models.Alert, error) {
-	return list(d.sql, readAlert, "SELECT "+alertColumns+" FROM alerts ORDER BY updatedAt DESC,rowid DESC")
+	return list(d.reader, readAlert, "SELECT "+alertColumns+" FROM alerts ORDER BY updatedAt DESC,rowid DESC")
 }
 
 func (d *DB) SaveAlert(v models.Alert) error {
@@ -62,7 +62,7 @@ func (d *DB) DeleteTransfer(id string) error {
 }
 
 func (d *DB) ActiveAlerts() ([]models.Alert, error) {
-	return list(d.sql, readAlert, "SELECT "+alertColumns+" FROM alerts WHERE status='active'")
+	return list(d.reader, readAlert, "SELECT "+alertColumns+" FROM alerts WHERE status='active'")
 }
 
 func (d *DB) DeleteAlerts(ids []string) error {
@@ -88,7 +88,7 @@ func (d *DB) PruneAlerts() (int64, error) {
 // then a missing file means an upgrade, and afterwards that the user removed it.
 func (d *DB) QueueSaved() (bool, error) {
 	var version int
-	err := d.sql.QueryRow("PRAGMA user_version").Scan(&version)
+	err := d.reader.QueryRow("PRAGMA user_version").Scan(&version)
 	return version != 0, err
 }
 

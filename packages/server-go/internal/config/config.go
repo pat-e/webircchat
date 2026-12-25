@@ -21,7 +21,11 @@ type Config struct {
 	Host, BasePath, Username, Password, ExternalAuth string
 	ConfigDir, DownloadDir, IncompleteDir            string
 	ChatlogDir, DebugLogDir                          string
-	Defaults                                         models.Settings
+	// DBCacheMB is the page cache of the database writer. Zero selects it by the
+	// RAM of the host. DBWarmup keeps the whole file in the cache of the kernel.
+	DBCacheMB int
+	DBWarmup  bool
+	Defaults  models.Settings
 }
 
 func number(s string) (int, error) {
@@ -77,6 +81,16 @@ func Load() (Config, error) {
 		DefaultRealname: "WebIRC", CTCPVersion: models.DefaultCTCPVersion,
 		ChatlogAutoExportOnClear: true, ChatlogExcludeAnnounces: true, ChatlogArchivePruned: true,
 		ChatRetentionIncludeArchives: false,
+	}
+	c.DBWarmup = true
+	switch strings.ToLower(strings.TrimSpace(env("WEBIRCCHAT_DB_WARMUP"))) {
+	case "0", "false", "no", "off":
+		c.DBWarmup = false
+	}
+	if value := env("WEBIRCCHAT_DB_CACHE_MB"); value != "" {
+		if c.DBCacheMB, err = number(value); err != nil || c.DBCacheMB < 1 {
+			return c, errors.New("invalid WEBIRCCHAT_DB_CACHE_MB")
+		}
 	}
 	switch strings.ToLower(env("DCC_PASSIVE_ENABLED")) {
 	case "true", "1", "yes":

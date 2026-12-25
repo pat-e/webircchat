@@ -44,6 +44,7 @@ func TestConvertsOldDatabaseOnce(t *testing.T) {
 }
 
 func TestShrink(t *testing.T) {
+	t.Parallel()
 	c := conf(t)
 	d := open(t, c)
 	n := network(t, d)
@@ -63,7 +64,7 @@ func TestShrink(t *testing.T) {
 		t.Fatal("a clean database counts as unused", unused, full)
 	}
 	for ch := 1; ch < 10; ch++ {
-		_, err = d.DropPacks(PackFacet{n.ID, fmt.Sprintf("#%d", ch), "Bot"}, "", total)
+		_, err = d.DropPacks(PackFacet{NetworkID: n.ID, Channel: fmt.Sprintf("#%d", ch), Bot: "Bot"}, "", total)
 		check(t, err)
 	}
 	size, unused, err := d.usage()

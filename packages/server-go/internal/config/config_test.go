@@ -7,7 +7,7 @@ import (
 )
 
 func clearEnv(t *testing.T) {
-	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR DEBUG_LOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH") {
+	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR DEBUG_LOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH WEBIRCCHAT_DB_WARMUP WEBIRCCHAT_DB_CACHE_MB") {
 		t.Setenv(key, "")
 	}
 }
@@ -78,5 +78,23 @@ func TestInvalidConfig(t *testing.T) {
 				t.Fatal(v)
 			}
 		})
+	}
+}
+
+func TestDatabaseOptions(t *testing.T) {
+	clearEnv(t)
+	if c, err := Load(); err != nil || !c.DBWarmup || c.DBCacheMB != 0 {
+		t.Fatal(c, err)
+	}
+	t.Setenv("WEBIRCCHAT_DB_WARMUP", "0")
+	t.Setenv("WEBIRCCHAT_DB_CACHE_MB", "64")
+	if c, err := Load(); err != nil || c.DBWarmup || c.DBCacheMB != 64 {
+		t.Fatal(c, err)
+	}
+	for _, bad := range []string{"0", "-1", "big"} {
+		t.Setenv("WEBIRCCHAT_DB_CACHE_MB", bad)
+		if _, err := Load(); err == nil {
+			t.Fatal(bad)
+		}
 	}
 }

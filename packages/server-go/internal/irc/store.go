@@ -177,17 +177,16 @@ func (s *Store) publish(id string, b models.BufferState) {
 }
 
 func (s *Store) State(id string) (models.NetworkState, error) {
+	// Read before taking mu, which every message and Search needs.
+	saved, savedErr := s.db.Network(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, err := s.network(id)
 	if err != nil {
 		return models.NetworkState{}, err
 	}
-	if n.Status == Disconnected {
-		// Show nickname edits before the next connection.
-		if saved, err := s.db.Network(id); err == nil {
-			n.Nick = saved.Nick
-		}
+	if n.Status == Disconnected && savedErr == nil {
+		n.Nick = saved.Nick // Show nickname edits before the next connection.
 	}
 	state := n.NetworkState
 	state.Buffers = slices.Clone(state.Buffers)

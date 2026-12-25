@@ -86,7 +86,7 @@ func (d *DB) Maintain(ctx context.Context) {
 // usage returns the size of the database and an estimate of its unused part.
 func (d *DB) usage() (size, unused int64, err error) {
 	var free, index, text int64
-	err = d.reader.QueryRow(`SELECT page_count*page_size, freelist_count*page_size,
+	err = d.searcher.QueryRow(`SELECT page_count*page_size, freelist_count*page_size,
  (SELECT COALESCE(SUM(LENGTH(block)),0) FROM pack_search_data),
  (SELECT COALESCE(SUM(LENGTH(filename)+LENGTH(bot)+LENGTH(channel)),0) FROM channel_packs)
  FROM pragma_page_count, pragma_page_size, pragma_freelist_count`).Scan(&size, &free, &index, &text)
@@ -98,7 +98,7 @@ func (d *DB) usage() (size, unused int64, err error) {
 // after each, so that chat goes on.
 func (d *DB) Shrink(ctx context.Context, minBytes int64, pause time.Duration) error {
 	var mode int
-	if err := d.reader.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode != 2 {
+	if err := d.searcher.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode != 2 {
 		return err
 	}
 	size, unused, err := d.usage()

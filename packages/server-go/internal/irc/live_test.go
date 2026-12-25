@@ -563,3 +563,42 @@ func TestLiveDebugTrace(t *testing.T) {
 		}
 	}
 }
+
+func TestDepartedBotLosesPacksInSteps(t *testing.T) {
+	defer func(step int) { dropStep = step }(dropStep)
+	dropStep = 10
+	m := mock(t, map[string]any{"autoJoin": []string{"#room"}}, Hooks{})
+	if grace := m.transport.(*engine).grace; grace != 10*time.Minute {
+		t.Fatal(grace)
+	}
+	m.transport.(*engine).grace = 0
+	m.index("#room", "Bot", 1, slices.Repeat([]string{"file.zip"}, 45)...)
+	m.connect()
+	m.expect("NICK me", userLine)
+	m.send(welcome)
+	m.expect("JOIN #room")
+	m.sync(m.enter("#room", "Bot")...)
+	count := func() int { n, err := m.db.PackCount(); check(t, err); return n }
+	m.sync(":Bot!u@h QUIT :gone")
+	if m.BotPresent(m.id, "Bot", "#room") {
+		t.Fatal("packs of a departed bot are visible")
+	}
+	m.wait(func() bool { return count() < 45 })
+	if left := count(); left%10 != 5 || left < 15 {
+		t.Fatal(left)
+	}
+	// A bot that returns keeps the rest.
+	m.sync(":Bot!u@h JOIN #room")
+	left := count()
+	time.Sleep(1200 * time.Millisecond)
+	if left == 0 || count() != left {
+		t.Fatal(left, count())
+	}
+	m.sync(":Bot!u@h PART #room")
+	m.wait(func() bool { return count() < left })
+	for deadline := time.Now().Add(8 * time.Second); count() > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(count())
+		}
+	}
+}
