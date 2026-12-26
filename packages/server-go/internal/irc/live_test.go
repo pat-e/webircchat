@@ -291,6 +291,10 @@ func TestLiveCTCPAndDCC(t *testing.T) {
 	check(t, err)
 	m.send(":bot!u@h PRIVMSG me :\x01VERSION\x01", ":bot!u@h PRIVMSG me :\x01PING 123\x01")
 	m.expect("NOTICE bot :\x01VERSION Client 42\x01", "NOTICE bot :\x01PING 123\x01")
+	_, err = m.db.UpdateSettings(patch(t, `{"ctcpVersion":" "}`))
+	check(t, err)
+	m.send(":bot!u@h PRIVMSG me :\x01VERSION\x01")
+	m.expect("NOTICE bot :\x01VERSION " + models.DefaultCTCPVersion + "\x01")
 	for _, text := range []string{"DCC SEND f 123 456 789", "DCC SSEND f 123 456 789", "DCC ACCEPT f 456 12"} {
 		m.sync(":bot!u@h PRIVMSG #room :\x01"+text+"\x01", ":bot!u@h PRIVMSG me :\x01"+text+"\x01")
 		if len(offers) != 1 || <-offers != m.id+" bot "+text {

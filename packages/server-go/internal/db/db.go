@@ -221,6 +221,10 @@ func (d *DB) initialize() error {
 		if err = saved.Apply(&s, true); err != nil {
 			return err
 		}
+		if v := models.StoredCTCPVersion(s.CTCPVersion); v != s.CTCPVersion {
+			s.CTCPVersion = v
+			changed["ctcpVersion"], _ = json.Marshal(v)
+		}
 		if err = config.ValidateSettings(s); err != nil {
 			return err
 		}
@@ -322,6 +326,7 @@ func (d *DB) UpdateSettings(p config.Patch) (models.Settings, error) {
 	if err := p.Apply(&s, true); err != nil {
 		return d.Settings(), err
 	}
+	s.CTCPVersion = models.StoredCTCPVersion(s.CTCPVersion) // from a tab that is still open from v1.2
 	if err := config.ValidateSettings(s); err != nil {
 		return d.Settings(), err
 	}

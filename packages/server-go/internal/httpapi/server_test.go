@@ -695,7 +695,7 @@ func TestDebugSettings(t *testing.T) {
 	save := func(on string) { f.request("PATCH", "/api/settings", `{"debugLogEnabled":`+on+`}`, "", 200) }
 	save("true")
 	first := api.debug.Path()
-	if v := f.request("GET", "/api/config", "", "", 200); !strings.Contains(v, `"debugLogDir":"`+api.cfg.DebugLogDir+`"`) || !strings.Contains(v, `"debugLogFile":"`+first+`"`) {
+	if v := f.request("GET", "/api/config", "", "", 200); !strings.Contains(v, `"debugLogDir":"`+api.cfg.DebugLogDir+`"`) || !strings.Contains(v, `"debugLogFile":"`+first+`"`) || !strings.Contains(v, `"defaultCtcpVersion":"`+models.DefaultCTCPVersion+`"`) {
 		t.Fatal(v)
 	}
 	api.debug.Log("TEST", "", "first case")

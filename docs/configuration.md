@@ -51,7 +51,7 @@ Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgr
 
 ## Client identity & CTCP VERSION
 
-On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to `WebIRCChat 1.2` with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
+On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to the current release (for example `WebIRCChat 1.3`, updating automatically on future minor/major releases), with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
 
 ## Manual channel requests
 

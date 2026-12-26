@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10" },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10" },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -788,7 +788,8 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 
   const versionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="CTCP VERSION preset"]')!;
-  expect(versionSelect.value).toBe("WebIRCChat 1.2");
+  expect(versionSelect.value).toBe("");
+  expect(versionSelect.selectedOptions[0].textContent).toBe("WebIRCChat 1.3 (Default)");
   await act(async () => {
     versionSelect.value = "HexChat 2.16.1";
     versionSelect.dispatchEvent(new Event("change", { bubbles: true }));
@@ -818,6 +819,63 @@ it("opens the First-start setup guide and Factory reset confirmation from Settin
   await click("Save passwords");
   await flush();
   expect(lastPayload("/extract-passwords")).toMatchObject({ content: "#change_me\nexample.org\n" });
+});
+
+it("saves the default CTCP VERSION as empty and keeps presets and custom text", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/api/config")) return Response.json({ basePath: "", defaultCtcpVersion: "WebIRCChat 1.4" });
+    // Like the server, return the saved settings.
+    if (String(url).endsWith("/settings") && init?.body) return Response.json({ ...state.settings, ...JSON.parse(String(init.body)) });
+    return base(url, init);
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const load = async (ctcpVersion: string) => {
+    await act(async () => setState({ view: "settings", settings: { ...state.settings, ctcpVersion } }));
+    await flush();
+  };
+  const select = () => host.querySelector<HTMLSelectElement>('select[aria-label="CTCP VERSION preset"]')!;
+  const custom = () => host.querySelector<HTMLInputElement>('input[aria-label="Custom CTCP VERSION"]');
+  const pick = (value: string) =>
+    act(async () => {
+      select().value = value;
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const saved = async () => {
+    await click("Save");
+    await flush();
+    return lastPayload("/settings").ctcpVersion;
+  };
+
+  await load("");
+  expect(select().value).toBe("");
+  expect(select().options[0].textContent).toBe("WebIRCChat 1.4 (Default)");
+  await load("WebIRCChat 1.4");
+  expect(select().value).toBe("");
+  await load("My client 7");
+  expect(select().value).toBe("__custom__");
+  expect(custom()!.value).toBe("My client 7");
+
+  await pick("");
+  expect(custom()).toBeNull();
+  expect(await saved()).toBe("");
+  await pick("mIRC v7.75");
+  expect(await saved()).toBe("mIRC v7.75");
+  expect(select().value).toBe("mIRC v7.75");
+
+  await pick("__custom__");
+  typeValue(custom()!, "");
+  expect(select().value).toBe("__custom__");
+  typeValue(custom()!, " Client 42 ");
+  expect(await saved()).toBe("Client 42");
+  expect(select().value).toBe("__custom__");
+  typeValue(custom()!, "");
+  expect(await saved()).toBe("");
+  expect(select().value).toBe("");
 });
 
 it("marks banned channels in ChannelListModal and confirms before joining", async () => {

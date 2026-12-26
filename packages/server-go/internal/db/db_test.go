@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -131,6 +132,33 @@ func TestSettingsAndNetworks(t *testing.T) {
 		`{"packSnapshotTime":""}`, `{"packSnapshotTime":"24:00"}`, `{"packSnapshotTime":"4:10"}`, `{"packSnapshotTime":"04:60"}`, `{"packSnapshotTime":"04:10\n"}`, `{"packSnapshotTime":null}`, `{"packSnapshotEnabled":"yes"}`} {
 		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
 			t.Error(body)
+		}
+	}
+}
+
+func TestCTCPVersionSetting(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	if s := d.Settings(); s.CTCPVersion != "" {
+		t.Fatal(s.CTCPVersion)
+	}
+	for saved, want := range map[string]string{
+		"WebIRCChat 1.2": "", "": "", "HexChat 2.16.1": "HexChat 2.16.1", "AdiIRC 4.2": "AdiIRC 4.2", "My client 1.2": "My client 1.2",
+	} {
+		value, _ := json.Marshal(saved)
+		_, err := d.sql.Exec("INSERT OR REPLACE INTO settings VALUES('ctcpVersion',?)", string(value))
+		check(t, err)
+		check(t, d.Close())
+		d = open(t, c)
+		var stored string
+		check(t, d.sql.QueryRow("SELECT value FROM settings WHERE key='ctcpVersion'").Scan(&stored))
+		if got := d.Settings().CTCPVersion; got != want || stored != strconv.Quote(want) {
+			t.Errorf("%q: got %q, stored %s", saved, got, stored)
+		}
+		s, err := d.UpdateSettings(config.Patch{"ctcpVersion": value})
+		check(t, err)
+		if s.CTCPVersion != want {
+			t.Errorf("update %q: %q", saved, s.CTCPVersion)
 		}
 	}
 }

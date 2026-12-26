@@ -16,7 +16,7 @@ func TestDefaults(t *testing.T) {
 	clearEnv(t)
 	c, err := Load()
 	dir, _ := filepath.Abs("data/config")
-	if err != nil || c.ConfigDir != dir || c.Host != "0.0.0.0" || c.Port != 9000 || c.History != 2000 || c.BasePath != "" || c.Defaults.PassivePortMax != 50020 || c.Defaults.CTCPVersion != "WebIRCChat 1.2" {
+	if err != nil || c.ConfigDir != dir || c.Host != "0.0.0.0" || c.Port != 9000 || c.History != 2000 || c.BasePath != "" || c.Defaults.PassivePortMax != 50020 || c.Defaults.CTCPVersion != "" {
 		t.Fatal(c, err)
 	}
 	t.Setenv("NODE_ENV", "production")

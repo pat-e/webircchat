@@ -133,9 +133,9 @@ export interface Transfer {
   updatedAt: number;
   completedAt: number | null;
 }
-export const DEFAULT_CTCP_VERSION = "WebIRCChat 1.2";
+/** Shown until the server reports its own `defaultCtcpVersion`. */
+export const DEFAULT_CTCP_VERSION = "WebIRCChat 1.3";
 export const CTCP_VERSION_PRESETS = [
-  { value: "WebIRCChat 1.2", label: "WebIRCChat 1.2 (Default)" },
   { value: "HexChat 2.16.1", label: "HexChat 2.16.1" },
   { value: "mIRC v7.75", label: "mIRC v7.75" },
   { value: "Irssi 1.4.5", label: "Irssi 1.4.5" },
@@ -161,6 +161,7 @@ export interface Settings {
   defaultAltNick: string;
   defaultUsername: string;
   defaultRealname: string;
+  /** Empty follows the current release. */
   ctcpVersion: string;
   defaultNickServEmail: string;
   defaultNickServPassword: string;

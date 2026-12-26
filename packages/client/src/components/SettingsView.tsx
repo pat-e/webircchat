@@ -59,7 +59,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   defaultAltNick: s.defaultAltNick ?? "",
   defaultUsername: s.defaultUsername ?? "",
   defaultRealname: s.defaultRealname ?? "WebIRC",
-  ctcpVersion: s.ctcpVersion || DEFAULT_CTCP_VERSION,
+  ctcpVersion: s.ctcpVersion ?? "",
   defaultNickServEmail: s.defaultNickServEmail ?? "",
   debugShowPasswords: !!s.debugShowPasswords,
   debugLogEnabled: !!s.debugLogEnabled,
@@ -90,10 +90,7 @@ export function SettingsView() {
   const settings = useStore((s) => s.settings);
   const prefs = useStore((s) => s.prefs);
   const [draft, setDraft] = useState<Draft | null>(settings ? toDraft(settings) : null);
-  const [customVersion, setCustomVersion] = useState<boolean>(() => {
-    const v = settings?.ctcpVersion || DEFAULT_CTCP_VERSION;
-    return !CTCP_VERSION_PRESETS.some((p) => p.value === v);
-  });
+  const [customVersion, setCustomVersion] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -124,9 +121,8 @@ export function SettingsView() {
   }, [settings?.debugLogEnabled]);
   useEffect(() => {
     if (settings && !dirty) {
-      const next = toDraft(settings);
-      setDraft(next);
-      setCustomVersion(!CTCP_VERSION_PRESETS.some((p) => p.value === next.ctcpVersion));
+      setDraft(toDraft(settings));
+      setCustomVersion(false);
     }
   }, [settings, dirty]);
 
@@ -140,6 +136,10 @@ export function SettingsView() {
     setDraft({ ...draft, [k]: v });
     setDirty(true);
   };
+  const defaultVersion = cfg?.defaultCtcpVersion || DEFAULT_CTCP_VERSION;
+  // Empty follows the current release, so never save its name.
+  const version = draft.ctcpVersion.trim() === defaultVersion ? "" : draft.ctcpVersion.trim();
+  const isCustom = customVersion || (version !== "" && !CTCP_VERSION_PRESETS.some((p) => p.value === version));
   const savedPassword = settings.hasDefaultNickServPassword && draft.defaultNickServPassword === undefined;
   const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
 
@@ -162,7 +162,7 @@ export function SettingsView() {
       defaultAltNick: draft.defaultAltNick.trim(),
       defaultUsername: draft.defaultUsername.trim() || settings.defaultUsername,
       defaultRealname: draft.defaultRealname.trim() || "WebIRC",
-      ctcpVersion: draft.ctcpVersion.trim() || DEFAULT_CTCP_VERSION,
+      ctcpVersion: version,
       defaultNickServEmail: draft.defaultNickServEmail.trim(),
       defaultNickServPassword: draft.defaultNickServPassword,
       debugShowPasswords: draft.debugShowPasswords,
@@ -242,12 +242,8 @@ export function SettingsView() {
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <select
                     aria-label="CTCP VERSION preset"
-                    className={cx(inputCls, customVersion && "sm:w-44 sm:shrink-0")}
-                    value={
-                      customVersion || !CTCP_VERSION_PRESETS.some((p) => p.value === draft.ctcpVersion)
-                        ? "__custom__"
-                        : draft.ctcpVersion
-                    }
+                    className={cx(inputCls, isCustom && "sm:w-44 sm:shrink-0")}
+                    value={isCustom ? "__custom__" : version}
                     onChange={(e) => {
                       if (e.target.value === "__custom__") {
                         setCustomVersion(true);
@@ -257,17 +253,21 @@ export function SettingsView() {
                       }
                     }}
                   >
+                    <option value="">{defaultVersion} (Default)</option>
                     {CTCP_VERSION_PRESETS.map((p) => (
                       <option key={p.value} value={p.value}>{p.label}</option>
                     ))}
                     <option value="__custom__">Custom…</option>
                   </select>
-                  {customVersion && (
+                  {isCustom && (
                     <input
                       className={inputCls}
                       value={draft.ctcpVersion}
-                      onChange={(e) => set("ctcpVersion", e.target.value)}
-                      placeholder={DEFAULT_CTCP_VERSION}
+                      onChange={(e) => {
+                        setCustomVersion(true); // also while the text is empty or a preset
+                        set("ctcpVersion", e.target.value);
+                      }}
+                      placeholder={defaultVersion}
                       aria-label="Custom CTCP VERSION"
                     />
                   )}

@@ -16,7 +16,9 @@ COPY packages/server-go/go.mod packages/server-go/go.sum ./
 RUN go mod download
 COPY packages/server-go/ ./
 ARG TARGETOS TARGETARCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /webircchat ./cmd/webircchat
+# The release tag, for the default CTCP VERSION reply.
+ARG APP_VERSION=1.3
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X webircchat/internal/models.AppVersion=${APP_VERSION}" -o /webircchat ./cmd/webircchat
 
 FROM alpine:3.23
 WORKDIR /app

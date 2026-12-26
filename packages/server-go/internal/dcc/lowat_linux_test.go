@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestRcvLowatThreshold(t *testing.T) {
@@ -49,7 +50,9 @@ func TestRcvLowatThreshold(t *testing.T) {
 	}
 }
 
-// The value of the socket after a read is the one that the read used.
+// The value of the socket after a read is the one that the read used. As in a real
+// transfer, a read with fastLowat always has at least that many bytes behind its
+// chunk. Without them, a shorter rest of the chunk would not wake the reader.
 func TestSpliceLowat(t *testing.T) {
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	check(t, err)
@@ -65,17 +68,39 @@ func TestSpliceLowat(t *testing.T) {
 	defer file.Close()
 
 	move := spliced(file, conn)
-	step := func(name string, send, limit int64, wait time.Duration, want int, wantErr error) {
+	raw, err := conn.SyscallConn()
+	check(t, err)
+	// arrived waits until n bytes are in the socket.
+	arrived := func(n int64) {
+		t.Helper()
+		var queued int32
+		for end := time.Now().Add(10 * time.Second); int64(queued) < n; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("only", queued, "bytes arrived")
+			}
+			var errno syscall.Errno
+			check(t, raw.Control(func(fd uintptr) {
+				_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCINQ, uintptr(unsafe.Pointer(&queued)))
+			}))
+			if errno != 0 {
+				t.Fatal(errno)
+			}
+		}
+	}
+	step := func(name string, send, limit, read int64, wantErr error, want int) {
 		t.Helper()
 		sent := make(chan error, 1)
 		go func() { _, err := peer.Write(make([]byte, send)); sent <- err }()
+		wait := 10 * time.Second
+		if wantErr != nil { // The read has to run into its deadline, but with all bytes.
+			arrived(read)
+			wait = 500 * time.Millisecond
+		}
 		check(t, conn.SetReadDeadline(time.Now().Add(wait)))
-		if n, err := move(limit); n != send || !errors.Is(err, wantErr) {
+		if n, err := move(limit); n != read || !errors.Is(err, wantErr) {
 			t.Fatal(name, n, err)
 		}
 		check(t, <-sent)
-		raw, err := conn.SyscallConn()
-		check(t, err)
 		var got int
 		check(t, raw.Control(func(fd uintptr) { got, err = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVLOWAT) }))
 		check(t, err)
@@ -83,14 +108,13 @@ func TestSpliceLowat(t *testing.T) {
 			t.Errorf("%s: SO_RCVLOWAT is %d, want %d", name, got, want)
 		}
 	}
-	const long, short = 10 * time.Second, 100 * time.Millisecond
-	step("first chunk", spliceChunk, math.MaxInt64, long, 1, nil)
-	step("fast", spliceChunk, math.MaxInt64, long, fastLowat, nil)
-	step("speed drops", fastLowat, math.MaxInt64, short, fastLowat, os.ErrDeadlineExceeded)
-	step("slow", 1000, math.MaxInt64, short, 1, os.ErrDeadlineExceeded)
-	step("fast again", spliceChunk, math.MaxInt64, long, 1, nil)
-	step("fast again", spliceChunk, 3*spliceChunk, long, fastLowat, nil)
-	step("end of the file", spliceChunk, spliceChunk, long, 1, nil)
+	step("first chunk", spliceChunk, math.MaxInt64, spliceChunk, nil, 1)
+	step("fast", spliceChunk+fastLowat, math.MaxInt64, spliceChunk, nil, fastLowat)
+	step("speed drops", 0, math.MaxInt64, fastLowat, os.ErrDeadlineExceeded, fastLowat)
+	step("slow", 1000, math.MaxInt64, 1000, os.ErrDeadlineExceeded, 1)
+	step("full chunk", spliceChunk, math.MaxInt64, spliceChunk, nil, 1)
+	step("fast again", spliceChunk+fastLowat, 2*spliceChunk, spliceChunk, nil, fastLowat)
+	step("end of the file", spliceChunk-fastLowat, spliceChunk, spliceChunk, nil, 1)
 
 	// A closed socket cannot take the option, and the read reports that itself.
 	conn.Close()

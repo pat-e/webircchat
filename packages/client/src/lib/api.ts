@@ -165,6 +165,8 @@ export interface ServerConfig {
   /** Current or most recent debug trace. Empty before the first. */
   debugLogFile?: string;
   configDir?: string;
+  /** CTCP VERSION reply while `ctcpVersion` is empty. */
+  defaultCtcpVersion?: string;
   historyLimit?: number;
   authEnabled?: boolean;
   authUsernameEnabled?: boolean;
