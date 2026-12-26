@@ -258,6 +258,43 @@ func TestNewestFirst(t *testing.T) {
 	}
 }
 
+func TestOldestFirst(t *testing.T) {
+	x, _ := Open(t.TempDir(), 0)
+	for i, at := range rand.Perm(3000) {
+		x.Apply([]Announcement{announce("n", "#a", "Bot", i, "file", "", int64(at/3))}) // Three have no time.
+	}
+	found, err := x.Search(t.Context(), SearchOptions{Query: "file", Oldest: true})
+	check(t, err)
+	if len(found) != MaxResults || found[0].UpdatedAt != 1 {
+		t.Fatal(len(found))
+	}
+	for i, r := range found[1:] {
+		if p := found[i]; p.UpdatedAt > r.UpdatedAt || p.UpdatedAt == r.UpdatedAt && p.PackNumber >= r.PackNumber {
+			t.Fatal(p, r)
+		}
+	}
+	if last := found[MaxResults-1].UpdatedAt; last != 1+MaxResults/3 {
+		t.Fatal(last)
+	}
+
+	// Packs without a time come last in both orders.
+	x, _ = Open(t.TempDir(), 0)
+	for number, at := range []int64{0, 20, 10} {
+		x.Apply([]Announcement{announce("n", "#a", "Bot", number, "file", "", at)})
+	}
+	for oldest, want := range map[bool][]int64{false: {20, 10, 0}, true: {10, 20, 0}} {
+		found, err := x.Search(t.Context(), SearchOptions{Oldest: oldest})
+		check(t, err)
+		got := []int64{}
+		for _, r := range found {
+			got = append(got, r.UpdatedAt)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("oldest %v: got %v, want %v", oldest, got, want)
+		}
+	}
+}
+
 // expiring ends after a number of checks, in the middle of a search.
 type expiring struct {
 	context.Context

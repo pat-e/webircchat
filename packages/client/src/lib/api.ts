@@ -272,11 +272,13 @@ export const api = {
     if (p.filename) body.filename = p.filename;
     return request<Transfer[]>("POST", "/xdcc/import", body);
   },
-  search: (q: string, source = "local", signal?: AbortSignal, filters?: { networkId?: string; channel?: string; bot?: string }) => {
+  /** The server returns at most 500 matches: the newest ones, or the oldest ones of the whole index with order "oldest". */
+  search: (q: string, source = "local", signal?: AbortSignal, filters?: { networkId?: string; channel?: string; bot?: string; order?: "newest" | "oldest" }) => {
     const params = new URLSearchParams({ q, source });
     if (filters?.networkId) params.set("networkId", filters.networkId);
     if (filters?.channel) params.set("channel", filters.channel);
     if (filters?.bot) params.set("bot", filters.bot);
+    if (filters?.order === "oldest") params.set("order", "oldest");
     return request<{ results: SearchResult[]; warnings: string[]; totalIndexed?: number; channels?: string[]; networkChannels?: NetworkChannel[]; bots?: string[] }>("GET", `/xdcc/search?${params}`, undefined, signal);
   },
   settings: () => request<PublicSettings>("GET", "/settings"),

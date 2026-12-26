@@ -416,7 +416,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	selected := func(f db.PackFacet) bool {
 		return channel == "" || f.Channel == channel && (network == "" || f.NetworkID == network)
 	}
-	opts := db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot")}
+	// Any other order means newest first.
+	opts := db.SearchOptions{Query: params.Get("q"), Channel: channel, Bot: params.Get("bot"), Oldest: params.Get("order") == "oldest"}
 	total := 0
 	present := make([]bool, len(facets))
 	for i, f := range facets {

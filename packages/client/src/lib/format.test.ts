@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAgo,
   formatBytes,
   formatEta,
   formatSpeed,
@@ -10,6 +11,24 @@ import {
   splitUrls,
   stripFormat,
 } from "./format";
+
+describe("formatAgo", () => {
+  const now = new Date(2026, 11, 26, 12).getTime();
+  const min = 60_000, hour = 60 * min, day = 24 * hour;
+  it("shows a compact age", () => {
+    const ages = [-hour, 0, min - 1, min, hour - 1, hour, day - 1, day, 7 * day - 1];
+    expect(ages.map((age) => formatAgo(now - age, now))).toEqual(["just now", "just now", "just now", "1m ago", "59m ago", "1h ago", "23h ago", "1d ago", "6d ago"]);
+  });
+  it("shows a date after a week, with the year only if it differs", () => {
+    const old = formatAgo(now - 7 * day, now);
+    expect(old).toContain("19");
+    expect(old).not.toContain("2026");
+    expect(formatAgo(new Date(2025, 11, 24).getTime(), now)).toContain("2025");
+  });
+  it("shows a dash for an unknown time", () => {
+    expect([formatAgo(0), formatAgo(undefined), formatAgo(null)]).toEqual(["—", "—", "—"]);
+  });
+});
 
 describe("parseIrcFormat", () => {
   it("handles toggles and reset", () => {

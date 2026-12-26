@@ -260,7 +260,7 @@ type SearchResult struct {
 	NetworkID  string  `json:"networkId,omitempty"`
 	Channel    string  `json:"channel"`
 	SizeBytes  *int64  `json:"sizeBytes"`
-	UpdatedAt  int64   `json:"-"`
+	UpdatedAt  int64   `json:"updatedAt,omitempty"` // in milliseconds
 }
 
 type ChannelRequestRule struct {

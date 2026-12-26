@@ -53,7 +53,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/offers/:id/reject` | Discard the offer and cancel its matched transfer, if any. |
 | `POST /xdcc/parse` | Parse pasted text (`{ text, bot? }`) into `irc://` URLs and XDCC pack requests. |
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
-| `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs; optional `channel` (as listed in `channels`), `networkId` (narrows `channel` to one network) and `bot` (case-insensitive) filters). Filters by live channel presence and returns `{ results, channels, networkChannels, bots, warnings, totalIndexed }`. `channels` lists every channel with live indexed packs (only those of `bot` if given), with different spellings on one network merged, `networkChannels` the same channels per network as `{ networkId, channel }`, and `bots` the live bots in the selected channel (or all channels). |
+| `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; optional `channel`, `networkId`, `bot` (case-insensitive), and `order=oldest` to return the oldest 500 matches instead of the newest 500). Filters by live channel presence and returns `{ results, channels, networkChannels, bots, warnings, totalIndexed }`, with each result including `updatedAt` (Unix ms of its last announcement/refresh). `channels` merges case variants per network, `networkChannels` lists `{ networkId, channel }` entries, and `bots` lists live bots in the selected channel (or all channels). |
 | `GET /settings` | Read current settings. Set `debugLogEnabled` via PATCH or PUT to trace private messages, queue events and DCC connections with passwords masked. Each enable starts a new `debug-YYYY-MM-DD_HHMMSS.txt` in `debugLogDir`, and `debugLogFile` in `GET /config` names the current or latest one. Old files are never overwritten or deleted. A restart resumes the current file. At 5 MB tracing stops and raises a debug notice. |
 | `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled), `packSnapshotEnabled` (boolean, default `true`), `packSnapshotTime` (`"HH:MM"` from `00:00` to `23:59` in the server's time zone, default `"04:10"`)). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
@@ -68,11 +68,7 @@ The `autoAcceptPolicy` setting controls which offers need approval.
 - `prompt` requires approval for every offer. Accepting a match preserves the transfer ID and pack number. Expiry after `requestTimeoutSec` fails the matching transfer without an automatic retry.
 - `all` accepts every offer.
 
-Every term of a pack search must match a substring of the filename, bot or
-channel, ignoring ASCII case. A term
-starting with `!` excludes packs that contain the rest of it, such as
-`show 1080p !-GROUP`. Results are the
-newest 500 packs.
+Every term in a pack search matches a case-insensitive (ASCII) substring of the filename, bot, or channel. Prefix a term with `!` to exclude it (for example, `show 1080p !-GROUP`). Queries return up to 500 matches, newest first by default (or oldest first with `order=oldest`).
 
 `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 

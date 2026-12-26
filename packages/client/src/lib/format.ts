@@ -178,6 +178,19 @@ export function dayKey(ts: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** Compact age such as "3h ago", or a short date after a week. "—" if the time is unknown. */
+export function formatAgo(ts: number | null | undefined, now = Date.now()): string {
+  if (!ts) return "—";
+  const min = Math.floor((now - ts) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min}m ago`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)}h ago`;
+  if (min < 7 * 24 * 60) return `${Math.floor(min / 60 / 24)}d ago`;
+  const d = new Date(ts);
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: sameYear ? undefined : "numeric" });
+}
+
 export function formatBytes(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];

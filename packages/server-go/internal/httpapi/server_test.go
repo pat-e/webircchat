@@ -593,6 +593,24 @@ func TestSearchFacets(t *testing.T) {
 			}
 		}
 	}
+	// The order applies to all packs, not only to the newest 500.
+	for query, want := range map[string][]int{
+		"q=": {600, 599, 598, 597, 596}, "q=&order=newest": {600, 599, 598, 597, 596}, "q=&order=other": {600, 599, 598, 597, 596},
+		"q=&order=oldest": {1, 2, 3, 6, 100},
+	} {
+		got := search(query)
+		if len(got.Results) != 500 {
+			t.Fatalf("%s: %d results", query, len(got.Results))
+		}
+		for i, number := range want {
+			if r := got.Results[i]; r.PackNumber != number || r.UpdatedAt != int64(number) {
+				t.Fatalf("%s: result %d is %+v, not pack %d", query, i, r, number)
+			}
+		}
+	}
+	if got := f.request("GET", "/api/xdcc/search?q=old.four", "", "", 200); !strings.Contains(got, `"updatedAt":6`) {
+		t.Fatal(got)
+	}
 	// A bot on two networks lists both channels, also while one is selected.
 	_, err = f.db.SaveMessagesBatch([]models.Message{{NetworkID: third.ID, Target: "#ZOMBIE-WAREZ", DetectedPacks: []models.Pack{{Bot: "Elsewhere", PackNumber: 2, Filename: "both.zip"}}}})
 	must(t, err)

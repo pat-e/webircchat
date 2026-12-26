@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Download, Loader2, MessageSquare, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { findChannelRequestRule, type NetworkChannel, type SearchResult } from "@webircchat/shared";
 import { api } from "../lib/api";
-import { formatBytes, parseSizeText } from "../lib/format";
+import { formatAgo, formatBytes, parseSizeText } from "../lib/format";
 import { confirmDownloads, errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
-type SortKey = "filename" | "size" | "bot" | "packNumber";
+type SortKey = "filename" | "size" | "bot" | "packNumber" | "announced";
+type Sort = { key: SortKey; dir: 1 | -1 } | null;
+// The server picks the 500 matches by time. Every other sorting is of the newest ones.
+const orderOf = (sort: Sort) => (sort?.key === "announced" && sort.dir === 1 ? "oldest" : "newest");
 const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumber}`;
 // Neither network ids nor channel names contain spaces.
 const channelKey = (c: NetworkChannel) => `${c.networkId} ${c.channel}`;
@@ -29,19 +32,22 @@ export function SearchView() {
   const [serverChannels, setServerChannels] = useState<NetworkChannel[] | null>(null);
   const [serverBots, setServerBots] = useState<string[] | null>(null);
   const [error, setError] = useState("");
-  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
+  const [sort, setSort] = useState<Sort>(null); // null is newest first.
+  const order = orderOf(sort);
   const [queued, setQueued] = useState<Record<string, true>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
 
-  const run = useCallback(async (term: string, channel: string, bot: string) => {
+  const run = useCallback(async (term: string, channel: string, bot: string, order: "newest" | "oldest") => {
     abort.current?.abort();
     const ac = (abort.current = new AbortController());
     void refreshRequestRules(ac.signal);
     setLoading(true);
     setError("");
     try {
-      const r = await api.search(term.trim(), "local", ac.signal, { ...parseChannel(channel), bot });
+      const r = await api.search(term.trim(), "local", ac.signal, { ...parseChannel(channel), bot, order });
       setResults(Array.isArray(r?.results) ? r.results : []);
       setServerChannels(Array.isArray(r?.networkChannels) ? r.networkChannels : null);
       setServerBots(Array.isArray(r?.bots) ? r.bots : null);
@@ -58,10 +64,22 @@ export function SearchView() {
   // Auto-load captured packs whenever the user opens the Search / Pack Browser tab.
   useEffect(() => {
     if (view !== "search") return;
-    void run(q, chanFilter, botFilter);
+    void run(q, chanFilter, botFilter, order);
     // The server stops reading the disk for a search that nobody waits for.
     return () => abort.current?.abort();
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every finished search sets a new results array, so this also runs after a Refresh.
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+    setScrolled(false);
+  }, [results, sort, chanFilter, botFilter]);
+
+  const backToTop = () => {
+    const el = scroller.current;
+    if (typeof el?.scrollTo === "function") el.scrollTo({ top: 0, behavior: "smooth" });
+    else if (el) el.scrollTop = 0;
+  };
 
   const bots = useMemo(() => serverBots ?? [...new Set((results ?? []).map((r) => r.bot).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })), [results, serverBots]);
   const channels = useMemo(() => {
@@ -83,7 +101,8 @@ export function SearchView() {
   }, [results, botFilter, chanFilter]);
 
   const sorted = useMemo(() => {
-    if (!filtered || !sort) return filtered;
+    // The server already sorts by time.
+    if (!filtered || !sort || sort.key === "announced") return filtered;
     const { key, dir } = sort;
     return filtered.slice().sort((a, b) => {
       const v = key === "size" ? sizeOf(a) - sizeOf(b) : key === "packNumber" ? a.packNumber - b.packNumber : String(a[key] ?? "").localeCompare(String(b[key] ?? ""), undefined, { sensitivity: "base", numeric: true });
@@ -91,7 +110,15 @@ export function SearchView() {
     });
   }, [filtered, sort]);
 
-  const toggleSort = (key: SortKey) => setSort((s) => (s?.key === key ? (s.dir === 1 ? { key, dir: -1 } : null) : { key, dir: 1 }));
+  const toggleSort = (key: SortKey) => {
+    let next: Sort;
+    // Announced switches between newest and oldest. Coming from another column, it starts with newest.
+    if (key === "announced") next = sort ? null : { key, dir: 1 };
+    else if (sort?.key === key) next = sort.dir === 1 ? { key, dir: -1 } : null;
+    else next = { key, dir: 1 };
+    setSort(next);
+    if (orderOf(next) !== order) void run(q, chanFilter, botFilter, orderOf(next));
+  };
 
   const queue = async (r: SearchResult) => {
     const k = keyOf(r);
@@ -118,22 +145,26 @@ export function SearchView() {
     setChanFilter("");
     setBotFilter("");
     setSort(null);
-    void run("", "", "");
+    void run("", "", "", "newest");
   };
 
   const clearBot = () => {
     setBotFilter("");
-    void run(q, chanFilter, "");
+    void run(q, chanFilter, "", order);
   };
 
-  const SortHead = ({ k, children, className }: { k: SortKey; children: React.ReactNode; className?: string }) => (
-    <th className={cx("px-3 py-2 text-left font-medium", className)}>
-      <button onClick={() => toggleSort(k)} className="inline-flex items-center gap-1 hover:text-white">
-        {children}
-        {sort?.key === k && (sort.dir === 1 ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-      </button>
-    </th>
-  );
+  const SortHead = ({ k, children, className }: { k: SortKey; children: React.ReactNode; className?: string }) => {
+    const active = sort ?? { key: "announced", dir: -1 };
+    const dir = active.key === k ? active.dir : 0;
+    return (
+      <th className={cx("px-3 py-2 text-left font-medium", className)} aria-sort={dir === 1 ? "ascending" : dir === -1 ? "descending" : undefined}>
+        <button onClick={() => toggleSort(k)} className="inline-flex items-center gap-1 hover:text-white">
+          {children}
+          {dir === 1 ? <ArrowUp size={12} /> : dir === -1 ? <ArrowDown size={12} /> : null}
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -146,7 +177,7 @@ export function SearchView() {
             <Btn kind="outline" onClick={reset} disabled={!q && !chanFilter && !botFilter && !sort} title="Clear the search text, channel, bot and sorting">
               <RotateCcw size={14} /> <span>Reset<span className="hidden sm:inline"> search</span></span>
             </Btn>
-            <Btn kind="outline" onClick={() => void run(q, chanFilter, botFilter)} disabled={loading}>
+            <Btn kind="outline" onClick={() => void run(q, chanFilter, botFilter, order)} disabled={loading}>
               <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
             </Btn>
           </>
@@ -157,7 +188,7 @@ export function SearchView() {
           className="flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(q, chanFilter, botFilter);
+            void run(q, chanFilter, botFilter, order);
           }}
         >
           <div className="relative min-w-[14rem] flex-1">
@@ -174,7 +205,7 @@ export function SearchView() {
                 type="button"
                 onClick={() => {
                   setQ("");
-                  void run("", chanFilter, botFilter);
+                  void run("", chanFilter, botFilter, order);
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
                 aria-label="Clear search"
@@ -187,7 +218,7 @@ export function SearchView() {
             <select className={cx(inputCls, "!w-auto max-w-full !py-2")} value={chanFilter} onChange={(e) => {
               const next = e.target.value;
               setChanFilter(next);
-              void run(q, next, botFilter);
+              void run(q, next, botFilter, order);
             }} aria-label="Filter by channel">
               <option value="">{botFilter ? `All channels of ${botFilter} (${channels.length})` : "All channels"}</option>
               {channels.map((c) => (
@@ -200,7 +231,7 @@ export function SearchView() {
               <select className={cx(inputCls, "!w-auto min-w-0 !py-2")} value={botFilter} onChange={(e) => {
                 const next = e.target.value;
                 setBotFilter(next);
-                void run(q, chanFilter, next);
+                void run(q, chanFilter, next, order);
               }} aria-label="Filter by bot">
                 <option value="">All bots ({bots.length})</option>
                 {(botFilter && !bots.includes(botFilter) ? [botFilter, ...bots] : bots).map((b) => (
@@ -220,7 +251,7 @@ export function SearchView() {
         </form>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div ref={scroller} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 200)} className="min-h-0 flex-1 overflow-auto">
         {error && <div className="m-3 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300 sm:mx-5">{error}</div>}
         {loading && !results && <Empty icon={<Loader2 size={32} className="animate-spin" />} title="Loading packs…" />}
         {sorted && sorted.length === 0 && !loading && (
@@ -231,13 +262,14 @@ export function SearchView() {
           </Empty>
         )}
         {sorted && sorted.length > 0 && (
-          <table className="w-full min-w-[40rem] border-collapse text-sm">
+          <table className="w-full min-w-[40rem] sm:min-w-[46rem] border-collapse text-sm">
             <thead className="sticky top-0 z-10 bg-zinc-950 text-xs uppercase tracking-wide text-zinc-500">
               <tr className="border-b border-zinc-800">
                 <SortHead k="filename" className="sm:pl-5">Filename</SortHead>
                 <SortHead k="size">Size</SortHead>
                 <SortHead k="bot">Bot</SortHead>
                 <SortHead k="packNumber">Pack</SortHead>
+                <SortHead k="announced" className="hidden sm:table-cell">Announced</SortHead>
                 <th className="hidden px-3 py-2 text-left font-medium md:table-cell">Network / Channel</th>
                 <th className="px-3 py-2 sm:pr-5" />
               </tr>
@@ -255,6 +287,9 @@ export function SearchView() {
                     <td className="whitespace-nowrap px-3 py-2 tabular-nums text-zinc-300">{r.size || formatBytes(r.sizeBytes ?? null)}</td>
                     <td className="px-3 py-2 text-emerald-300">{r.bot}</td>
                     <td className="px-3 py-2 font-mono tabular-nums text-zinc-300">#{r.packNumber}</td>
+                    <td className="hidden whitespace-nowrap px-3 py-2 tabular-nums text-zinc-400 sm:table-cell" title={r.updatedAt ? new Date(r.updatedAt).toLocaleString() : undefined}>
+                      {formatAgo(r.updatedAt)}
+                    </td>
                     <td className="hidden px-3 py-2 text-zinc-400 md:table-cell">
                       <div className="truncate">{r.host}</div>
                       <div className="truncate text-xs text-zinc-500">{r.channel}</div>
@@ -301,10 +336,17 @@ export function SearchView() {
         )}
       </div>
       {sorted && sorted.length > 0 && (
-        <div className="border-t border-zinc-800 bg-zinc-950 px-5 py-1.5 text-xs text-zinc-500">
-          {sorted.length} pack{sorted.length === 1 ? "" : "s"}
-          {results && sorted.length !== results.length ? ` (filtered from ${results.length})` : ""}
-          {totalIndexed !== null && totalIndexed > (results?.length ?? 0) ? ` · ${totalIndexed.toLocaleString()} total indexed` : ""}
+        <div className="flex items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-950 px-5 py-1.5 text-xs text-zinc-500">
+          <span>
+            {sorted.length} pack{sorted.length === 1 ? "" : "s"}
+            {results && sorted.length !== results.length ? ` (filtered from ${results.length})` : ""}
+            {totalIndexed !== null && totalIndexed > (results?.length ?? 0) ? ` · ${totalIndexed.toLocaleString()} total indexed` : ""}
+          </span>
+          {scrolled && (
+            <button type="button" onClick={backToTop} className="inline-flex shrink-0 items-center gap-1 text-zinc-400 hover:text-white">
+              <ArrowUp size={12} /> Back to top
+            </button>
+          )}
         </div>
       )}
     </div>

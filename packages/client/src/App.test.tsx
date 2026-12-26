@@ -1018,6 +1018,115 @@ it("lists Search channels with their network and filters by both on the server",
   expect(resetButton().disabled).toBe(true);
 });
 
+it("shows when Search packs were announced and gets the oldest ones from the server", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const pack = (packNumber: number, filename: string, sizeBytes: number, updatedAt?: number) => ({ source: "local", host: "irc.example.net", networkId: "n1", channel: "#warez", bot: "Bot", packNumber, filename, sizeBytes, updatedAt });
+  const hour = 3_600_000, recent = Date.now() - 3 * hour;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes("/xdcc/search")) return original(url, init);
+    calls.push(`GET ${url}`);
+    return Response.json({
+      results: String(url).includes("order=oldest") ? [pack(1, "ancient.mkv", 5, 1_000_000_000_000), pack(2, "old.mkv", 4, 1_100_000_000_000)] : [pack(9, "new.mkv", 2, recent), pack(8, "newish.mkv", 1, recent - 48 * hour), pack(7, "undated.mkv", 3)],
+    });
+  });
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const searches = () => calls.filter((c) => c.includes("/xdcc/search"));
+  const lastOrder = () => new URL(searches().at(-1)!.slice(4), "http://x").searchParams.get("order");
+  const names = () => [...host.querySelectorAll("tbody tr")].map((row) => row.querySelector("td")!.textContent);
+  const sorting = () => [...host.querySelectorAll("th[aria-sort]")].map((th) => `${th.textContent} ${th.getAttribute("aria-sort")}`);
+  const resetButton = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Reset search")!;
+  const expectDefault = () => {
+    expect(lastOrder()).toBeNull();
+    expect(names()).toEqual(["new.mkv", "newish.mkv", "undated.mkv"]);
+    expect(sorting()).toEqual(["Announced descending"]);
+    expect(resetButton().disabled).toBe(true);
+  };
+  expectDefault();
+  const cells = [...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[4]);
+  expect(cells.map((c) => c.textContent)).toEqual(["3h ago", "2d ago", "—"]);
+  expect(cells.map((c) => c.getAttribute("title"))).toEqual([new Date(recent).toLocaleString(), new Date(recent - 48 * hour).toLocaleString(), null]);
+
+  await click("Announced");
+  await flush();
+  expect(lastOrder()).toBe("oldest");
+  expect(names()).toEqual(["ancient.mkv", "old.mkv"]);
+  expect(sorting()).toEqual(["Announced ascending"]);
+  expect(resetButton().disabled).toBe(false);
+  await click("Refresh");
+  await flush();
+  expect(lastOrder()).toBe("oldest");
+  await click("Announced");
+  await flush();
+  expectDefault();
+
+  // Other columns sort the newest packs, without another request.
+  await click("Announced");
+  await flush();
+  await click("Size");
+  await flush();
+  expect(lastOrder()).toBeNull();
+  expect(names()).toEqual(["newish.mkv", "new.mkv", "undated.mkv"]);
+  const before = searches().length;
+  await click("Size");
+  await flush();
+  expect(names()).toEqual(["undated.mkv", "new.mkv", "newish.mkv"]);
+  await click("Announced");
+  await flush();
+  expect(searches().length).toBe(before);
+  expectDefault();
+
+  await click("Announced");
+  await flush();
+  await click("Reset search");
+  await flush();
+  expectDefault();
+});
+
+it("scrolls Search back to the top on request and after a new search or sorting", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => String(url).includes("/xdcc/search")
+    ? Response.json({ results: [{ source: "local", host: "irc.example.net", networkId: "n1", channel: "#warez", bot: "Bot", packNumber: 1, filename: "a.mkv" }], totalIndexed: 417469 })
+    : original(url, init));
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const list = host.querySelector("table")!.parentElement!;
+  const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Back to top");
+  const scroll = (top: number) => act(async () => {
+    list.scrollTop = top;
+    list.dispatchEvent(new Event("scroll"));
+  });
+  await scroll(200);
+  expect(button()).toBeUndefined();
+  await scroll(900);
+  expect(button()).toBeTruthy();
+  const scrollTo = vi.fn();
+  Object.assign(list, { scrollTo });
+  await act(async () => button()!.click());
+  expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+  // Without scrollTo, it jumps.
+  Object.assign(list, { scrollTo: undefined });
+  await act(async () => button()!.click());
+  expect(list.scrollTop).toBe(0);
+
+  for (const label of ["Refresh", "Search", "Size", "Reset search"]) {
+    await scroll(900);
+    expect(button()).toBeTruthy();
+    if (label === "Search") await act(async () => host.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+    else await click(label);
+    await flush();
+    expect([label, list.scrollTop, button()]).toEqual([label, 0, undefined]);
+  }
+});
+
 it("uses custom request rules from state in Search and reloads them on Refresh", async () => {
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");

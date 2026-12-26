@@ -24,6 +24,8 @@ type SearchOptions struct {
 	// Hidden packs, such as those of bots that are offline, do not use up the
 	// result limit.
 	Hidden []Facet
+	// Oldest returns the oldest packs instead of the newest.
+	Oldest bool
 }
 
 type ChannelRef struct {
@@ -113,7 +115,17 @@ func (x *Index) newest(a, b uint32) int {
 	return cmp.Or(cmp.Compare(q.updatedAt, p.updatedAt), cmp.Compare(p.group, q.group), cmp.Compare(p.number, q.number))
 }
 
-// Search returns the newest packs whose filename, bot or channel contains every
+// oldest is like newest with the time reversed. Packs without a time still come
+// last, because their age is unknown.
+func (x *Index) oldest(a, b uint32) int {
+	p, q := &x.packs[a], &x.packs[b]
+	if p.updatedAt == q.updatedAt || p.updatedAt == 0 || q.updatedAt == 0 {
+		return x.newest(a, b)
+	}
+	return cmp.Compare(p.updatedAt, q.updatedAt)
+}
+
+// Search returns the newest or oldest packs whose filename, bot or channel contains every
 // term, ignoring ASCII case. A term starting with "!" instead excludes packs that
 // contain the rest of it. Channel matches exactly and Bot ignores case. Results
 // have no Host. The search stops when ctx ends.
@@ -123,9 +135,13 @@ func (x *Index) Search(ctx context.Context, opts SearchOptions) ([]models.Search
 	defer x.mu.RUnlock()
 	needs := x.needs(opts, include, exclude)
 	found := selection{limit: MaxResults, compare: x.newest}
-	// Most new packs are at the end. The sooner the results are full, the fewer
-	// filenames are read.
-	for slot := len(x.packs) - 1; slot >= 0; slot-- {
+	// Most new packs are at the end, and most old ones at the start. The sooner
+	// the results are full, the fewer filenames are read.
+	slot, step := len(x.packs)-1, -1
+	if opts.Oldest {
+		found.compare, slot, step = x.oldest, 0, 1
+	}
+	for ; slot >= 0 && slot < len(x.packs); slot += step {
 		if slot%checkEvery == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

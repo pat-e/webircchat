@@ -237,6 +237,8 @@ export interface SearchResult extends Pack {
   networkId?: string;
   channel: string;
   sizeBytes?: number;
+  /** When the pack was announced, in milliseconds. A repeated announcement renews it at most once a day. */
+  updatedAt?: number;
 }
 
 /** A channel on one network. Different networks can use the same channel name. */
