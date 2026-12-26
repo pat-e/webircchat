@@ -38,9 +38,10 @@ type engine struct {
 	*Store
 	hooks Hooks
 	// Packs outlive a bot for grace, and a channel that the user left for leave.
-	retry, grace, leave time.Duration
-	mu                  sync.Mutex
-	workers             map[string]*worker
+	// Reconnect delays double from retry up to retryMax.
+	retry, retryMax, grace, leave time.Duration
+	mu                            sync.Mutex
+	workers                       map[string]*worker
 }
 
 type worker struct {
@@ -59,7 +60,7 @@ func (s *Store) Start(files *yamlstore.Store, hooks Hooks) error {
 	if err != nil {
 		return err
 	}
-	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, grace: 10 * time.Minute, leave: time.Minute, workers: map[string]*worker{}}
+	e := &engine{Store: s, hooks: hooks, retry: 5 * time.Second, retryMax: 2 * time.Minute, grace: 10 * time.Minute, leave: time.Minute, workers: map[string]*worker{}}
 	s.session, s.ui, s.transport = session, files.UI, e
 	if err := s.findLeft(); err != nil {
 		return err
@@ -142,7 +143,7 @@ type pauseError string
 func (p pauseError) Error() string { return string(p) }
 
 func (e *engine) run(ctx context.Context, w *worker, n models.Network) {
-	var recent []time.Time
+	var recent []time.Time // drops of established connections
 	delay := e.retry
 	for ctx.Err() == nil {
 		c := &connection{
@@ -165,13 +166,18 @@ func (e *engine) run(ctx context.Context, w *worker, n models.Network) {
 		}
 		now := time.Now()
 		recent = slices.DeleteFunc(recent, func(t time.Time) bool { return now.Sub(t) >= 2*time.Minute })
-		recent = append(recent, now)
+		// A failed dial, DNS lookup or TLS handshake leaves no socket. Outages
+		// only back off, so a router reboot never pauses auto-reconnect.
+		established := c.socket != nil
+		if established {
+			recent = append(recent, now)
+		}
 		details := alerts.Details{
 			Key: "conn:" + n.ID, Category: "connection", NetworkID: n.ID, NetworkName: n.Name,
 			Title: "Connection failed", Message: "Connection closed: " + err.Error(),
 		}
 		var pause pauseError
-		if !errors.As(err, &pause) && len(recent) >= 4 {
+		if !errors.As(err, &pause) && established && len(recent) >= 4 {
 			pause = "Repeated disconnect/reconnect loop detected (4 disconnects in 2 minutes)"
 		}
 		if pause != "" {
@@ -196,7 +202,7 @@ func (e *engine) run(ctx context.Context, w *worker, n models.Network) {
 		e.SetStatus(n.ID, Reconnecting)
 		c.log(models.Status, "error", "", details.Message)
 		e.alerts.Raise(details, warnAfter)
-		if len(recent) == 1 {
+		if established && len(recent) == 1 {
 			delay = e.retry
 		}
 		select {
@@ -204,7 +210,7 @@ func (e *engine) run(ctx context.Context, w *worker, n models.Network) {
 			return
 		case <-time.After(delay):
 		}
-		delay = min(2*delay, 2*time.Minute)
+		delay = min(2*delay, e.retryMax)
 		current, err := e.db.Network(n.ID)
 		if err != nil {
 			e.SetStatus(n.ID, Disconnected)

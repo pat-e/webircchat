@@ -22,7 +22,8 @@ const (
 	ackEvery     = 200 * time.Millisecond
 	ackFastEvery = 50 * time.Millisecond // once ackFastBytes are unacknowledged
 	ackFastBytes = 4 << 20
-	reportEvery  = 500 * time.Millisecond
+	reportEvery  = time.Second
+	speedWindow  = 5 * time.Second // the displayed speed is the average over this
 	stallAfter   = 3 * time.Second
 	finalAckWait = time.Second
 )
@@ -194,6 +195,7 @@ func receive(ctx context.Context, conn net.Conn, move mover, offset int64, total
 	written, acked, reported := offset, offset, offset
 	lastData, lastAck, lastReport := start, start, start
 	stalled, ended := false, false
+	speeds := newSpeedometer(start, offset)
 	for !ended && (total == nil || written < *total) {
 		limit := int64(math.MaxInt64)
 		if total != nil {
@@ -234,9 +236,14 @@ func receive(ctx context.Context, conn net.Conn, move mover, offset int64, total
 			}
 		}
 		if written != reported && (stalled || complete || now.Sub(lastReport) >= reportEvery) {
-			speed := bps(written-reported, now.Sub(lastReport))
-			if now.Sub(lastReport) < ackEvery {
-				speed = bps(written-offset, now.Sub(start)) // Too short to measure.
+			if stalled {
+				// Neither the stall nor the speed before it says anything about
+				// the speed now, so measure anew. It is unknown until the next report.
+				speeds = newSpeedometer(now, written)
+			}
+			speed := speeds.add(now, written)
+			if stalled && complete {
+				speed = bps(written-offset, now.Sub(start)) // There is no next report.
 			}
 			var eta *float64
 			if total != nil && speed > 0 {
@@ -281,6 +288,31 @@ func excess(conn net.Conn) bool {
 	}
 	n, _ := conn.Read(make([]byte, 1))
 	return n > 0
+}
+
+// A speedometer averages the speed over the last speedWindow, so that a short
+// pause of the disk or the network does not make the speed and ETA jump.
+type speedometer struct {
+	samples []speedSample // The oldest is where the average starts.
+}
+
+type speedSample struct {
+	at    time.Time
+	bytes int64
+}
+
+func newSpeedometer(at time.Time, bytes int64) *speedometer {
+	return &speedometer{samples: []speedSample{{at, bytes}}}
+}
+
+// add records the bytes received so far and returns the average speed. Until the
+// window is full, it is the average since the start.
+func (s *speedometer) add(now time.Time, bytes int64) float64 {
+	s.samples = append(s.samples, speedSample{now, bytes})
+	for len(s.samples) > 1 && now.Sub(s.samples[1].at) >= speedWindow {
+		s.samples = s.samples[1:]
+	}
+	return bps(bytes-s.samples[0].bytes, now.Sub(s.samples[0].at))
 }
 
 func bps(n int64, d time.Duration) float64 {

@@ -382,6 +382,56 @@ func TestLiveDisconnectStorm(t *testing.T) {
 	if len(a) != 1 || !strings.Contains(a[0].Message, "4 disconnects") {
 		t.Fatal(a)
 	}
+	if connected, known, _ := m.session.Get(m.id); connected || !known {
+		t.Fatal("pause not persisted")
+	}
+}
+
+func TestLiveFailedDialsKeepRetrying(t *testing.T) {
+	m := mock(t, nil, Hooks{})
+	e := m.transport.(*engine)
+	e.retry, e.retryMax = 10*time.Millisecond, 80*time.Millisecond
+	m.connect()
+	m.expect("NICK me", userLine)
+	m.sync(welcome)
+	// Drop one established connection, then refuse every dial. The recent drop
+	// must neither count the failures nor keep resetting their backoff.
+	addr := m.listener.Addr().(*net.TCPAddr)
+	check(t, m.listener.Close())
+	check(t, m.conn.Close())
+	var failed []models.Message
+	m.wait(func() bool {
+		history, err := m.History(m.id, models.Status, 1<<50, 100)
+		check(t, err)
+		failed = slices.DeleteFunc(history, func(msg models.Message) bool {
+			return !strings.Contains(msg.Text, "connection refused")
+		})
+		// Without the cap, this many doublings would outlast the wait.
+		return len(failed) >= 12
+	})
+	// The drop waits 10 ms, so failures wait 20, 40, then 80 ms each.
+	for i, least := range []int64{20, 40, 80, 80, 80, 80} {
+		// Allow for timestamps rounded to milliseconds.
+		if gap := failed[i+1].Timestamp - failed[i].Timestamp; gap < least-1 {
+			t.Fatalf("retry %d came after %d ms, want at least %d", i+1, gap, least)
+		}
+	}
+	if s := m.state(); s.Status == Disconnected {
+		t.Fatal(s)
+	}
+	if connected, known, _ := m.session.Get(m.id); !connected || !known {
+		t.Fatal("failed dials paused auto-reconnect")
+	}
+	l, err := net.ListenTCP("tcp", addr)
+	check(t, err)
+	t.Cleanup(func() { l.Close() })
+	m.listener = l
+	m.accept()
+	m.expect("NICK me", userLine)
+	m.sync(welcome)
+	if s := m.state(); s.Status != Connected {
+		t.Fatal(s)
+	}
 }
 
 func TestLiveSessionRestart(t *testing.T) {

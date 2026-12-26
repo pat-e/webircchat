@@ -827,6 +827,88 @@ func TestCancelBusy(t *testing.T) {
 	}
 }
 
+func TestSpeedometer(t *testing.T) {
+	const mb = 1_000_000
+	const offset = 700 * mb // A resumed file must not count as speed.
+	for name, tc := range map[string]struct{ rates, want []int64 }{
+		"steady": {[]int64{480, 480, 480, 480, 480, 480, 480}, []int64{480, 480, 480, 480, 480, 480, 480}},
+		"dip":    {[]int64{480, 480, 480, 480, 480, 120, 480, 480, 480, 480, 480}, []int64{480, 480, 480, 480, 480, 408, 408, 408, 408, 408, 480}},
+		// The first reports average what there is instead of climbing from zero.
+		"ramp in": {[]int64{100, 200, 300, 400, 500, 600}, []int64{100, 150, 200, 250, 300, 400}},
+		"drop":    {[]int64{400, 400, 400, 400, 400, 100, 100, 100, 100, 100}, []int64{400, 400, 400, 400, 400, 340, 280, 220, 160, 100}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now, written := time.Now(), int64(offset)
+			s := newSpeedometer(now, written)
+			for i, rate := range tc.rates {
+				now, written = now.Add(time.Second), written+rate*mb
+				if got := s.add(now, written); got != float64(tc.want[i]*mb) {
+					t.Errorf("second %d: got %v, want %d MB/s", i+1, got, tc.want[i])
+				}
+			}
+			if len(s.samples) > 6 {
+				t.Error("kept", len(s.samples), "samples")
+			}
+		})
+	}
+	now := time.Now()
+	if got := newSpeedometer(now, offset).add(now.Add(50*time.Millisecond), offset+mb); got != 20*mb {
+		t.Error("short transfer", got)
+	}
+}
+
+// After a stall, neither the time it took nor the speed before it may count.
+func TestSpeedAfterStall(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("waits for a stall")
+	}
+	const before, after = 4 << 20, 100_000
+	f := setup(t)
+	f.req.Settings.RequestTimeoutSec = 20
+	f.req.Offer.TotalBytes = size(before + 1000*after)
+	accept := f.serve(nil)
+	f.start()
+	peer := accept()
+	go io.Copy(io.Discard, peer)
+	until := func(what string, ok func(models.Transfer) bool) models.Transfer {
+		t.Helper()
+		for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if v := f.status(); ok(v) {
+				return v
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("never", what)
+			}
+		}
+	}
+	peer.Write(random(before))
+	until("stalled", func(v models.Transfer) bool { return strings.HasPrefix(v.StatusMessage, "Stalled") })
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // At most 1 MB/s.
+		chunk := random(after)
+		for {
+			peer.Write(chunk)
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	v := until("resumed", func(v models.Transfer) bool { return v.StatusMessage == "Receiving" && v.ReceivedBytes > before })
+	if v.SpeedBps != 0 || v.ETASeconds != nil {
+		t.Fatalf("not measured anew: %+v", v)
+	}
+	v = until("measured", func(v models.Transfer) bool { return v.SpeedBps > 0 })
+	if v.SpeedBps < 400_000 || v.SpeedBps > 1_300_000 || v.ETASeconds == nil {
+		t.Fatalf("%+v", v)
+	}
+	f.cancel()
+	f.wait()
+}
+
 func TestStallAndIdle(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
