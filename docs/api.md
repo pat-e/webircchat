@@ -1,6 +1,6 @@
 # REST API & WebSocket Reference
 
-WebIRCChat v1.2 serves the React UI, REST API and WebSocket stream from the same Go process. Use these endpoints to integrate with the server without opening its SQLite database.
+WebIRCChat serves the React UI, REST API, and WebSocket stream from the same Go process. Use these endpoints to integrate with the server without opening its SQLite database.
 
 All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, message IDs are integers, and timestamps are Unix milliseconds. Responses are JSON except for `GET /alerts/export`, which returns plain text. See [`packages/shared/src/index.ts`](../packages/shared/src/index.ts) for full TypeScript definitions.
 
@@ -26,7 +26,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/disconnect` | Disconnect from a network. |
 | `GET /networks/:id/channels` | List joined channels. |
 | `GET /networks/:id/buffers` | List all runtime buffers (including `*status` and PMs). |
-| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). Set `hideAnnounces=1` for channel XDCC announcements or `hideEvents=1` for join, part, quit and nick events. Both accept `true` and apply before the limit. The `GET /history` alias also takes `networkId`. |
+| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). Set `hideAnnounces=1` for channel XDCC announcements or `hideEvents=1` for join, part, quit and nick events. Both accept `true` and apply before the limit. Announcements and these events are kept in memory only, up to 200 per channel, and are gone after a restart. IDs increase but are not consecutive. The `GET /history` alias also takes `networkId`. |
 | `GET /networks/:id/archive/info` | List the archives of messages pruned from a buffer (`target`) without reading them. Returns `{ hasTxt, txtBytes, deepArchives: [{ index, name, bytes }] }`. Index 1 is the newest. |
 | `GET /networks/:id/archive/messages` | Read an archive backwards (`target`, `tier` `txt` or `gz`, `index` 1–10 for `gz`, `offset` in lines from the end, `limit` 1–500, default 100). Returns `{ messages, hasMore, nextOffset, totalLines, label, generation }`, oldest first. Message IDs are negative and sort before saved messages. When `generation` changes, a rotation renamed the files, so start over. |
 | `POST /networks/:id/archive/unload` | Send `{ target }` to release this buffer’s text and compressed archives from memory. Returns `{ ok: true }`. Saved messages and archive files stay intact. |
@@ -55,12 +55,12 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; blank lists recent packs; optional `channel` (as listed in `channels`), `networkId` (narrows `channel` to one network) and `bot` (case-insensitive) filters). Filters by live channel presence and returns `{ results, channels, networkChannels, bots, warnings, totalIndexed }`. `channels` lists every channel with live indexed packs (only those of `bot` if given), with different spellings on one network merged, `networkChannels` the same channels per network as `{ networkId, channel }`, and `bots` the live bots in the selected channel (or all channels). |
 | `GET /settings` | Read current settings. Set `debugLogEnabled` via PATCH or PUT to trace private messages, queue events and DCC connections with passwords masked. Each enable starts a new `debug-YYYY-MM-DD_HHMMSS.txt` in `debugLogDir`, and `debugLogFile` in `GET /config` names the current or latest one. Old files are never overwritten or deleted. A restart resumes the current file. At 5 MB tracing stops and raises a debug notice. |
-| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled)). |
+| `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion`, concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled), `packSnapshotEnabled` (boolean, default `true`), `packSnapshotTime` (`"HH:MM"` from `00:00` to `23:59` in the server's time zone, default `"04:10"`)). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, auto-scroll, streamer mode, sort order) and broadcast to connected clients. |
-| `POST /reset` | Factory Reset clears networks, history, alerts, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
+| `POST /reset` | Factory Reset clears networks, history, alerts, the pack index, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
 
 The `autoAcceptPolicy` setting controls which offers need approval.
 
@@ -68,10 +68,11 @@ The `autoAcceptPolicy` setting controls which offers need approval.
 - `prompt` requires approval for every offer. Accepting a match preserves the transfer ID and pack number. Expiry after `requestTimeoutSec` fails the matching transfer without an automatic retry.
 - `all` accepts every offer.
 
-Pack search uses SQLite FTS5 trigrams for terms of at least three characters.
-Every term must match a substring of the filename, bot or channel. A term
+Every term of a pack search must match a substring of the filename, bot or
+channel, ignoring ASCII case. A term
 starting with `!` excludes packs that contain the rest of it, such as
-`show 1080p !-GROUP`. Results are limited to 500 packs.
+`show 1080p !-GROUP`. Results are the
+newest 500 packs.
 
 `GET /healthz` and `GET ${BASE_PATH}/healthz` return `{"ok":true}` without authentication.
 

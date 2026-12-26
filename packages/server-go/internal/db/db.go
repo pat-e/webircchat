@@ -20,30 +20,32 @@ import (
 	_ "modernc.org/sqlite"
 	"webircchat/internal/config"
 	"webircchat/internal/models"
+	"webircchat/internal/packs"
 	"webircchat/internal/parser"
 )
 
 //go:embed schema.sql
 var schema string
 
-//go:embed search.sql
-var searchSchema string
-
-//go:embed facets.sql
-var facetsSchema string
-
 type DB struct {
 	// sql is the only connection that writes.
 	sql *sql.DB
-	// Reads never wait for the writer. Searches have their own connections, so
-	// that slow ones cannot hold up chat.
-	reader, searcher *sql.DB
-	checkpointer     *sql.DB
-	// file stays open until Close. Closing any descriptor of the database drops
-	// all POSIX locks that SQLite holds on it in this process.
-	path   string
-	file   *os.File
-	shrink chan struct{}
+	// Reads never wait for the writer.
+	reader       *sql.DB
+	checkpointer *sql.DB
+	path         string
+	packs        *packs.Index
+	noise        *noise
+	// lastID is the highest ID of a saved message. Conversation and noise share
+	// one sequence, because clients sort and page by ID. It changes only under
+	// mu, once the message can be read.
+	lastID atomic.Int64
+	// rescheduled receives after settings change.
+	rescheduled chan struct{}
+	// removed holds channels that the user left and whose packs are gone. leftMu
+	// also covers their deletion from left_channels.
+	leftMu  sync.Mutex
+	removed map[Buffer]bool
 	// UntrackedLeft is set once, when the database predates left_channels.
 	UntrackedLeft bool
 	// Serialize read-modify-write operations and advance pruning only on commit.
@@ -51,14 +53,16 @@ type DB struct {
 	settings atomic.Pointer[models.Settings] // read without waiting for a write
 	defaults models.Settings
 	history  int
-	// sincePrune counts the rows added to each buffer since it was last pruned.
-	sincePrune map[Buffer]added
+	// sincePrune counts the conversation added to each buffer since it was last
+	// pruned.
+	sincePrune map[Buffer]int
 	// pruning serializes reading, archiving and deleting expired rows. Always
 	// take it before mu.
 	pruning sync.Mutex
 	// OnPrune runs before rows beyond the history limit are deleted. An error
-	// keeps them until the buffer is pruned again. It runs without a transaction
-	// but must not save or prune messages. Set it before use.
+	// keeps them until the buffer is pruned again. It also runs after noise beyond
+	// its limit is gone. It runs without a transaction but must not save or prune
+	// messages. Set it before use.
 	OnPrune func(Pruned) error
 }
 
@@ -67,6 +71,10 @@ func Open(c config.Config) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(c.ConfigDir, "webircchat.db")
+	index, loadErr := packs.Open(c.ConfigDir, c.MaxPacks)
+	if loadErr != nil {
+		readAhead(path)
+	}
 	// A transaction that reads first would fail instead of wait if the
 	// checkpointer holds the write lock, so take the lock at the start.
 	conn, err := sql.Open("sqlite", path+"?_txlock=immediate")
@@ -75,31 +83,38 @@ func Open(c config.Config) (*DB, error) {
 	}
 	// v1 uses one connection. Keep its connection-local PRAGMAs on all queries.
 	conn.SetMaxOpenConns(1)
-	d := &DB{sql: conn, path: path, defaults: c.Defaults, history: c.History, sincePrune: map[Buffer]added{}, shrink: make(chan struct{}, 1)}
-	total, _ := memory()
-	if _, err = conn.Exec(fmt.Sprintf("PRAGMA cache_size=%d; PRAGMA wal_autocheckpoint=%d", -1024*writerCache(c.DBCacheMB, total), autoCheckpoint)); err == nil {
+	d := &DB{sql: conn, path: path, packs: index, defaults: c.Defaults, history: c.History, sincePrune: map[Buffer]int{},
+		rescheduled: make(chan struct{}, 1), removed: map[Buffer]bool{}}
+	moved := false
+	if _, err = conn.Exec(fmt.Sprintf("PRAGMA cache_size=%d; PRAGMA wal_autocheckpoint=%d", -1024*writerCache(c.DBCacheMB), autoCheckpoint)); err == nil {
 		err = d.initialize()
 	}
+	var networks []string
+	if err == nil {
+		networks, err = list(conn, func(r scanner) (id string, err error) { err = r.Scan(&id); return id, err }, "SELECT id FROM networks")
+	}
+	if err == nil {
+		d.noise = newNoise(min(c.History, maxNoise), networks)
+		moved, err = d.loadPacks(loadErr, networks)
+	}
 	if err != nil {
-		d.Close()
+		d.close()
 		return nil, err
 	}
-	if err = d.allowShrinking(path); err != nil {
-		slog.Warn("Cannot convert the database yet, so it will not shrink", "error", err)
+	if err = d.compact(moved); err != nil {
+		slog.Warn("Cannot compact the database", "error", err)
 	}
-	const reads = "?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(2)&_pragma=cache_size(-8000)"
 	for _, pool := range []struct {
 		db    **sql.DB
 		query string
 		size  int
 	}{
-		{&d.reader, reads, 4},
-		{&d.searcher, reads, 4},
+		{&d.reader, "?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(2)&_pragma=cache_size(-8000)", 4},
 		// The timeout limits how long a RESTART can hold up the writer.
 		{&d.checkpointer, "?_pragma=busy_timeout(250)&_pragma=synchronous(1)", 1},
 	} {
 		if *pool.db, err = sql.Open("sqlite", path+pool.query); err != nil {
-			d.Close()
+			d.close()
 			return nil, err
 		}
 		(*pool.db).SetMaxOpenConns(pool.size)
@@ -108,17 +123,23 @@ func Open(c config.Config) (*DB, error) {
 	return d, nil
 }
 
-// Close ends with the writer, whose last connection checkpoints the WAL.
-func (d *DB) Close() error {
+const (
+	defaultCacheMB = 16
+	maxCacheMB     = 256
+)
+
+// writerCache returns the page cache of the writer in MB.
+func writerCache(configured int) int { return max(defaultCacheMB, min(configured, maxCacheMB)) }
+
+// Close saves the pack index and closes the database.
+func (d *DB) Close() error { return errors.Join(d.SavePacks(), d.close()) }
+
+// close ends with the writer, whose last connection checkpoints the WAL.
+func (d *DB) close() error {
 	var failures []error
-	for _, pool := range []*sql.DB{d.reader, d.searcher, d.checkpointer, d.sql} {
+	for _, pool := range []*sql.DB{d.reader, d.checkpointer, d.sql} {
 		if pool != nil {
 			failures = append(failures, pool.Close())
-		}
-	}
-	if d.file != nil {
-		if err := d.file.Close(); !errors.Is(err, os.ErrClosed) {
-			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
@@ -133,13 +154,13 @@ func (d *DB) initialize() error {
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
 	}
-	var err error
-	if d.file, err = os.Open(d.path); err != nil {
-		return err
-	}
-	start := time.Now()
-	upgraded := false
-	err = d.transaction(func(tx *sql.Tx) error {
+	return d.transaction(func(tx *sql.Tx) error {
+		// Versions up to v1.2.19 stored announces and channel events. They create
+		// this index at every start, so it also tells when one of them ran again.
+		var noisy bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='messages_prune')").Scan(&noisy); err != nil {
+			return err
+		}
 		for _, m := range []struct{ table, column, kind string }{
 			{"xdcc_transfers", "autoResume", "INTEGER"}, {"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
 			{"messages", "isAnnounce", "INTEGER NOT NULL"},
@@ -161,50 +182,19 @@ func (d *DB) initialize() error {
 				}
 			}
 			if m.column == "isAnnounce" {
+				noisy = true
 				if err := markAnnounces(tx); err != nil {
 					return err
 				}
 			}
 		}
-		// Upgraded databases have the column only now, so this is not in the schema.
-		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS messages_prune ON messages(networkId,target,isAnnounce,id)"); err != nil {
+		if noisy {
+			if err := deleteNoise(tx); err != nil {
+				return err
+			}
+		}
+		if err := d.loadLastID(tx); err != nil {
 			return err
-		}
-		// Keep browsing and filter facets fast on large pack indexes.
-		for _, index := range []string{
-			"channel_packs_updated ON channel_packs(updatedAt DESC)",
-			"channel_packs_channel_updated ON channel_packs(channel, updatedAt DESC)",
-			"channel_packs_facets ON channel_packs(channel, networkId, bot)",
-			"channel_packs_bot_updated ON channel_packs(bot, updatedAt DESC)",
-		} {
-			if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS " + index); err != nil {
-				return err
-			}
-		}
-		// An older copy of channel_packs_updated only slows down writes.
-		if _, err := tx.Exec("DROP INDEX IF EXISTS recent_packs"); err != nil {
-			return err
-		}
-		// Create and fill these once. Older databases have no pack_facets, and v1
-		// databases have neither.
-		for _, table := range []struct{ name, schema string }{{"pack_search", searchSchema}, {"pack_facets", facetsSchema}} {
-			var exists bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?)", table.name).Scan(&exists); err != nil {
-				return err
-			}
-			if exists {
-				continue
-			}
-			if !upgraded {
-				// Read the file in order first. Filling the tables from a hard disk
-				// takes several times as long otherwise.
-				_, available := memory()
-				d.warm(context.Background(), available)
-			}
-			upgraded = true
-			if _, err := tx.Exec(table.schema); err != nil {
-				return err
-			}
 		}
 		rows, err := tx.Query("SELECT key,value FROM settings")
 		if err != nil {
@@ -241,14 +231,38 @@ func (d *DB) initialize() error {
 		d.settings.Store(&s)
 		return saveFields(tx, changed)
 	})
-	if elapsed := time.Since(start); err == nil && upgraded && elapsed > time.Second {
-		slog.Info("Database upgraded", "elapsed", elapsed.Round(time.Millisecond))
+}
+
+// loadLastID continues after every ID that this database ever gave out. Those of
+// noise are not stored, but clients remember them, for example as the last read
+// message. Starting from the clock skips them, unless there were more than 64
+// messages per millisecond. The IDs stay exact in JavaScript.
+func (d *DB) loadLastID(tx *sql.Tx) error {
+	var last int64
+	err := tx.QueryRow("SELECT seq FROM sqlite_sequence WHERE name='messages'").Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
+	d.lastID.Store(max(last, time.Now().UnixMilli()<<6))
+	return nil
+}
+
+// deleteNoise removes the stored announces and channel events, which are only
+// kept in memory now, and the index for their separate limit.
+func deleteNoise(tx *sql.Tx) error {
+	res, err := tx.Exec("DELETE FROM messages WHERE isAnnounce=1 OR type IN ('join','part','quit','nick')")
+	if err != nil {
+		return err
+	}
+	if count, _ := res.RowsAffected(); count > 0 {
+		slog.Info("Removed old announces and channel events from the database", "count", count)
+	}
+	_, err = tx.Exec("DROP INDEX IF EXISTS messages_prune")
 	return err
 }
 
 // markAnnounces classifies the rows of a database from before isAnnounce, so
-// that old bot announces do not count, and get archived, as chat.
+// that deleteNoise also removes its bot announces.
 func markAnnounces(tx *sql.Tx) error {
 	rows, err := tx.Query("SELECT id,type,COALESCE(text,''),COALESCE(detectedPacks,'[]') FROM messages WHERE type IN ('privmsg','notice') AND substr(target,1,1) IN ('#','&')")
 	if err != nil {
@@ -317,9 +331,17 @@ func (d *DB) UpdateSettings(p config.Patch) (models.Settings, error) {
 	}
 	err = d.transaction(func(tx *sql.Tx) error { return saveFields(tx, fields) })
 	if err == nil {
-		d.settings.Store(&s)
+		d.setSettings(s)
 	}
 	return d.Settings(), err
+}
+
+func (d *DB) setSettings(s models.Settings) {
+	d.settings.Store(&s)
+	select {
+	case d.rescheduled <- struct{}{}:
+	default:
+	}
 }
 
 func (d *DB) Reset() error {
@@ -328,17 +350,19 @@ func (d *DB) Reset() error {
 	s := d.defaults
 	s.DefaultUsername = config.RandomWirc()
 	err := d.transaction(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM alerts; DELETE FROM messages; DELETE FROM channel_packs; DELETE FROM xdcc_transfers; DELETE FROM networks; DELETE FROM settings;"); err != nil {
+		if _, err := tx.Exec("DELETE FROM alerts; DELETE FROM messages; DELETE FROM xdcc_transfers; DELETE FROM networks; DELETE FROM settings;"); err != nil {
 			return err
 		}
 		name, _ := json.Marshal(s.DefaultUsername)
 		return saveFields(tx, config.Patch{"defaultUsername": name})
 	})
-	if err == nil {
-		d.settings.Store(&s)
-		clear(d.sincePrune)
+	if err != nil {
+		return err
 	}
-	return err
+	d.setSettings(s)
+	clear(d.sincePrune)
+	d.noise.reset()
+	return d.packs.Reset()
 }
 
 type scanner interface{ Scan(...any) error }
@@ -452,6 +476,9 @@ func (d *DB) SaveNetwork(id string, p config.Patch) (models.Network, error) {
 		n.TLS, n.RejectUnauthorized, n.Nick, n.AltNick, n.Username, n.Realname,
 		n.Password, n.SASLEnabled, n.SASLUseNickServ, n.SASLUsername, n.SASLPassword, string(join),
 		string(perform), n.AutoConnect, n.CreatedAt)
+	if err == nil {
+		d.noise.addNetwork(n.ID)
+	}
 	return n, err
 }
 
@@ -459,5 +486,9 @@ func (d *DB) DeleteNetwork(id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.sql.Exec("DELETE FROM networks WHERE id=?", id)
+	if err == nil {
+		d.noise.removeNetwork(id)
+		d.packs.RemoveNetworks(func(network string) bool { return network != id })
+	}
 	return err
 }

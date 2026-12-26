@@ -173,6 +173,10 @@ export interface Settings {
   /** 0 keeps messages until HISTORY_LIMIT. */
   chatRetentionDays: number;
   chatRetentionIncludeArchives: boolean;
+  /** Save the pack index, which lives in memory, once a day. */
+  packSnapshotEnabled: boolean;
+  /** "HH:MM" in the time zone of the server. */
+  packSnapshotTime: string;
 }
 export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
   hasDefaultNickServPassword: boolean;

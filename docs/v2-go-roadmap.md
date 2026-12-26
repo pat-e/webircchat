@@ -1,19 +1,20 @@
-# WebIRCChat v1.2 Go architecture and roadmap
+# WebIRCChat Go Architecture & Roadmap
 
-WebIRCChat runs the Go backend in `packages/server-go` with the React client
-and shared JSON contracts. See [migration](migration.md) for backup and server
-migration details.
+WebIRCChat runs the Go backend in `packages/server-go` alongside the React UI in `packages/client` and shared TypeScript/JSON contracts in `packages/shared`. See [migration.md](migration.md) for backup and upgrade instructions.
 
 ## Storage and IRC
 
-- **SQLite with WAL.** The server creates missing columns and the FTS5 index
-  when opening a v1 database. Keep a stopped backup for rollback.
+- **SQLite with WAL.** The server creates missing columns when opening a v1
+  database. Keep a stopped backup for rollback.
+- **Packs in memory.** The pack index is not in SQLite. `packs.bin.gz` holds a
+  snapshot of it.
 - **Editable files.** `/config` keeps `presets.yml`, `presets_manual.yml`,
   `request-rules.yml`, `ui.yml`, `downloads-queue.yml` and `session.yml` as
   YAML. Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim
   password per line. Spaces, punctuation and `#` are literal.
-- **Built for busy announce channels.** Pack search uses SQLite FTS5, and
-  incoming messages and packs are written in batches.
+- **Built for busy announce channels.** Bot announces and `join`, `part`, `quit`
+  and `nick` events stay in memory, 200 per channel. Neither they nor their packs
+  are written to disk. Conversation is written in batches.
 - **IRC parsing.** Use `github.com/ergochat/irc-go/ircmsg` (MIT) over Go TCP
   and TLS dialers. The network worker owns CAP, SASL PLAIN and reconnects.
 
@@ -27,9 +28,11 @@ migration details.
 - `internal/parser` parses IRC URLs, XDCC requests, announcements and wait
   messages. History masks NickServ credentials when reading old messages.
 - `internal/db` uses `database/sql` and `modernc.org/sqlite`, without CGO. One
-  connection writes. Reads, searches and checkpoints have their own connections
-  and do not wait for it. It holds the pack search index and the batched message
-  writer described below.
+  connection writes. Reads and checkpoints have their own connections and do not
+  wait for it. It holds the batched message writer described below, passes packs
+  on to the index and schedules its snapshots.
+- `internal/packs` holds the pack index in memory, searches it, and loads and
+  saves its snapshot.
 - `internal/yamlstore` loads the editable files and saves changes by atomic
   rename.
 - `internal/alerts` raises, delays, resolves, acknowledges, purges and exports
@@ -56,59 +59,72 @@ migration details.
 
 ### Pack search
 
-`pack_search` is an FTS5 trigram index over the filename, bot and channel of
-`channel_packs`. Triggers keep it current, including network cascades, and
-skip repeated announcements that change only the timestamp. Startup builds the
-index if the database has none.
+A pack matches when every space-separated term appears as a case-insensitive (ASCII) substring of its filename, bot name, or channel name. Terms prefixed with `!` act as exclusions (a lone `!`, `%`, `_`, and `\` are treated as literal text). Queries return the newest 500 matches.
 
-A pack matches if every term is a substring of its filename, bot or channel.
-`LIKE` defines the result, with ASCII case folding and literal `%`, `_` and
-`\`. Terms of three or more characters narrow the candidates through the index
-first. Shorter terms have no trigram and only filter the candidates of the other
-terms. What makes a search slow on a hard disk is the number of packs it reads,
-so the number of candidates decides how to find the newest 500:
+`packs.Index` stores packs in a compact in-memory slice. Each entry keeps its original filename alongside a pre-lowercased copy and references interned network, channel, and bot IDs, while a per-bot map gives O(1) lookups by pack number during live announcements. On each search, the index first pre-filters `(network, channel, bot)` buckets and figures out which query terms still need to match the filename, then scans backwards from the newest entries under a shared read lock (so concurrent searches never block each other). When the user starts a new search or leaves the Search page, the browser aborts the request and the server stops scanning immediately.
 
-- Up to 1,000 candidates are all read and sorted.
-- With more, the search walks the index of `updatedAt` from newest to oldest and
-  reads only packs that are candidates.
-- If a quarter of all packs or more are candidates, or if every term is short,
-  it first tries the newest 4,000 packs, which is usually enough. Without a
-  longer term, the fallback reads the whole table in order.
+- Repeated announcements leave `updatedAt` untouched if the pack hasn't changed and was already updated within the last 24 hours.
+- Offline bots are hidden immediately (before the 500-result cap) and pruned after a 10-minute grace period (at up to 1,000 packs/s).
+- If the index exceeds `WEBIRCCHAT_MAX_PACKS` (default `1,000,000`), the oldest packs are evicted in a small batch to make room.
 
-`pack_facets` holds the number of packs for each network, channel and bot.
-Triggers keep it current. Search takes the filters and the total from it, and
-excludes packs of bots that are offline before it applies the limit. The browser
-cancels a search when the user starts another one or leaves the page, and the
-server then interrupts SQLite.
+Measured on 420,000 realistic packs and 60,000 chat messages (Ryzen 9 7940HS, NVMe SSD):
 
-`go test -run XXX -bench . ./internal/db` measures searches in 100,000 packs.
+| Search | Median |
+| --- | --- |
+| *(empty)* | 4.0 ms |
+| `remux` | 3.1 ms |
+| `german remux` | 4.3 ms |
+| `remux german 2160p` | 10.2 ms |
+| `1080p` | 3.5 ms |
+| `!hevc` | 3.9 ms |
+| no match | 8.0 ms |
 
-### Hard disks
+| Resource / Lifecycle | Measured |
+| --- | --- |
+| Live heap / process RSS after startup | 82 MB / 118 MB |
+| `packs.bin.gz` on disk | 11 MB |
+| Save / startup load (420,000 packs) | 0.14 s / 0.28 s |
+| One-time upgrade from v1.2.19 | 1.2 s (`webircchat.db`: 313 MB → 26 MB) |
 
-- The database file is read once a minute to keep it in the page cache. See
-  `WEBIRCCHAT_DB_WARMUP` in [configuration](configuration.md). Its descriptor
-  stays open until shutdown, because closing it would drop SQLite's file locks.
-- A repeated announcement writes nothing to the pack index if the pack is
-  unchanged and its `updatedAt` is less than 24 hours old.
-- The writer has a page cache of up to 128 MB for the pages that ingestion keeps
-  changing. A larger one would mostly duplicate the page cache of the kernel. See
-  `WEBIRCCHAT_DB_CACHE_MB`.
-- A background connection checkpoints the write-ahead log every two minutes. The
-  writer does so itself only at 8,000 pages.
-- Packs of offline bots are hidden at once and deleted after 10 minutes, at most
-  1,000 per second.
+Run `go test -run XXX -bench . ./internal/packs` to reproduce the search benchmark locally.
+
+### Pack snapshots
+
+`packs.bin.gz` uses a versioned binary format wrapped in fast gzip (`internal/packs/snapshot.go`), so gzip's checksum catches file corruption on load. To avoid blocking IRC or Search during a save, the server copies the pack slice under a brief read lock (a few milliseconds), then compresses, writes `packs.bin.gz.tmp`, calls `fsync`, and atomically renames it into place. A change counter skips the write whenever nothing has changed since the last snapshot.
+
+Snapshots run automatically on `DB.Close()` (clean shutdown) and on the configurable daily schedule in Settings (default `04:10` local `TZ`). HTTP shutdown is capped at 5 seconds so the snapshot finishes comfortably inside Docker's default 10-second stop grace period.
+
+After an unexpected crash, the server simply resumes from the last snapshot: packs belonging to deleted networks are dropped on startup, offline bots are reconciled once channels send their user lists, and left channels stay tracked in `left_channels` until a snapshot without their packs has been written to disk.
+
+### Announces and channel events in memory
+
+`internal/db/noise.go` maintains a per-channel ring buffer of 200 rows (or `HISTORY_LIMIT` if lower) for XDCC bot announcements and `join`/`part`/`quit`/`nick` events. Everything else—including replies to your own searches—goes into SQLite as conversation history.
+
+- Both streams pass through `MessageBatcher` so clients receive live messages in exact order and unread counters stay accurate, but batches containing only noise never touch SQLite.
+- Stored and in-memory messages share a single monotonic ID sequence (re-seeded from the clock on startup so lost in-memory IDs are never reused), allowing the React client to sort, deduplicate, and paginate without any client-side changes.
+- History queries merge SQLite and in-memory rows below the `before` cursor while excluding any batch still in flight so pagination never drops rows.
+- Clear chat, chat retention sweeps, network deletion, and Factory Reset clear both SQLite and the in-memory ring buffers.
+- Upgrading from v1.2.19 or earlier removes legacy noise rows and drops the obsolete `messages_prune` index before vacuuming.
+
+Automated tests and a live container benchmark sending 6,000 XDCC announces + 6,000 join/part/quit/nick events confirmed **0 bytes written** (`write_bytes` in `/proc/<pid>/io`) across `webircchat.db`, `-wal`, `-shm`, and `packs.bin.gz`—down from **77 MB** in v1.2.19.
+
+### HDD-friendly defaults
+
+- Pack announcements, bot announces, and `join`/`part`/`quit`/`nick` events write nothing to disk while running.
+- SQLite's writer page cache defaults to 16 MB (`WEBIRCCHAT_DB_CACHE_MB`), which easily covers the pack-free database without wasting RSS.
+- A dedicated background connection runs passive WAL checkpoints every 2 minutes, with an automatic safety checkpoint at 8,000 pages.
 
 ### Batched writes
 
-`MessageBatcher` collects messages and their packs and commits them in one
-transaction every 200 ms or 50 messages. The caller that fills a batch writes
-it, so a slow disk slows producers instead of growing memory. The callback
-receives committed messages in order with their IDs. If a batch fails, its
+`MessageBatcher` collects messages and commits the conversation in one transaction every
+200 ms or 50 messages. Their packs go to the index after the commit. The caller
+that fills a batch writes it, so a slow disk slows producers instead of growing
+memory. The callback receives committed messages in order with their IDs. If a batch fails, its
 messages are saved one by one so that one bad row does not lose the others.
 Pruning follows in separate steps, so that rows are archived before they are deleted.
-It runs once for every 50 new rows of a kind in a buffer.
+It runs once for every 50 new messages in a buffer.
 `Flush` commits everything added so far and `Close` drains the buffer. Batches
-of 50 store about 20,000 announcements per second on the same machine, against
+of 50 store about 20,000 messages per second on the same machine, against
 3,000 with one transaction each.
 
 ## Milestones
@@ -117,7 +133,7 @@ of 50 store about 20,000 announcements per second on the same machine, against
    stores, static client, authentication, REST subset, WebSocket snapshot and
    a separate Docker image.
 2. **API parity (M2), done.** Every REST route and WebSocket action of v1,
-   FTS5 pack search, batched writes, alerts, archive passwords, factory reset,
+   pack search, batched writes, alerts, archive passwords, factory reset,
    queue and offer state. See [M2 scope](#m2-scope).
 3. **IRC engine (M3), done.** Live TCP/TLS, SASL, NickServ, CTCP, channel
    state, reconnect and flood protection, session restore, batched pack

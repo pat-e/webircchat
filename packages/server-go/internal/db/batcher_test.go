@@ -19,6 +19,13 @@ func rows(t testing.TB, d *DB, table string) int {
 	return n
 }
 
+func packCount(t testing.TB, d *DB) int {
+	t.Helper()
+	n, err := d.PackCount()
+	check(t, err)
+	return n
+}
+
 func TestBatchIsAtomic(t *testing.T) {
 	d := open(t, conf(t))
 	n := network(t, d)
@@ -26,13 +33,13 @@ func TestBatchIsAtomic(t *testing.T) {
 	if _, err := d.SaveMessagesBatch([]models.Message{good, {NetworkID: "unknown"}}); err == nil {
 		t.Fatal("saved a message for an unknown network")
 	}
-	if rows(t, d, "messages") != 0 || rows(t, d, "channel_packs") != 0 {
+	if rows(t, d, "messages") != 0 || packCount(t, d) != 0 {
 		t.Fatal("partial batch")
 	}
 	input := []models.Message{good, good}
 	saved, err := d.SaveMessagesBatch(input)
 	check(t, err)
-	if saved[0].ID == 0 || saved[1].ID <= saved[0].ID || input[0].ID != 0 || rows(t, d, "channel_packs") != 1 {
+	if saved[0].ID == 0 || saved[1].ID <= saved[0].ID || input[0].ID != 0 || packCount(t, d) != 1 {
 		t.Fatal(saved)
 	}
 	saved, err = d.SaveMessagesBatch(nil)
@@ -162,8 +169,8 @@ func TestBatcherConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 	check(t, b.Close())
-	if len(saved) != writers*each || rows(t, d, "messages") != writers*each || rows(t, d, "channel_packs") != writers*50 {
-		t.Fatal(len(saved), rows(t, d, "messages"), rows(t, d, "channel_packs"))
+	if len(saved) != writers*each || rows(t, d, "messages") != writers*each || packCount(t, d) != writers*50 {
+		t.Fatal(len(saved), rows(t, d, "messages"), packCount(t, d))
 	}
 	last := map[string]int64{}
 	var id int64
@@ -174,7 +181,6 @@ func TestBatcherConcurrency(t *testing.T) {
 		id = m.ID
 		last[m.Target]++
 	}
-	integrity(t, d)
 }
 
 func TestBatcherCloseRace(t *testing.T) {

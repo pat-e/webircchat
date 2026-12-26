@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "WebIRCChat 1.2", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10" },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -1334,6 +1334,33 @@ it("shows the chatlog folder and saves the chatlog and retention settings", asyn
   expect(include.checked).toBe(true);
   // A value set through the API stays selectable.
   expect(select.selectedOptions[0].text).toBe("14 days");
+});
+
+it("saves the pack snapshot schedule", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "settings", nickServModal: null, firstRunOpen: false, settings: state.settings as never });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const card = [...host.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Pack index")!;
+  const toggle = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const time = card.querySelector<HTMLInputElement>('input[type="time"]')!;
+  const saves = () => calls.filter((c) => /^(PATCH|PUT) .*\/settings$/.test(c)).length;
+  expect([toggle.checked, time.value, time.disabled]).toEqual([true, "04:10", false]);
+  // Clearing the field in the browser leaves it empty.
+  typeValue(time, "");
+  await click("Save");
+  expect(host.textContent).toContain("Enter a snapshot time from 00:00 to 23:59.");
+  expect(saves()).toBe(0);
+  typeValue(time, "23:45");
+  await act(async () => toggle.click());
+  expect(time.disabled).toBe(true);
+  const saved = { packSnapshotEnabled: false, packSnapshotTime: "23:45" };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, ...saved }));
+  await click("Save");
+  expect(lastPayload("/settings")).toMatchObject(saved);
+  expect([toggle.checked, time.value, time.disabled]).toEqual([false, "23:45", true]);
 });
 
 const ROW = 20;

@@ -1,9 +1,6 @@
 # Configuration & Development
 
-The v1.2 Alpine image runs a Go server that serves the React bundle. The
-entrypoint prepares the mounts, applies the umask and runs the server as
-`PUID:PGID` via `su-exec`. Keep the whole [config directory](migration.md)
-together when upgrading or moving hosts.
+The Alpine image bundles the Go backend and the React UI into a single container. On startup, the entrypoint prepares your mounts, applies `UMASK`, and drops privileges to `PUID:PGID` via `su-exec`. Keep the entire [config directory](migration.md) together when upgrading or moving servers.
 
 ## Environment variables
 
@@ -15,21 +12,22 @@ together when upgrading or moving hosts.
 | `AUTH_USERNAME` | *(empty)* | Optional username paired with `AUTH_PASSWORD`. When set, built-in sign-in requires both username and password. |
 | `AUTH_PASSWORD` | *(empty)* | Optional built-in password for standalone use. Leave empty when behind Authelia or another SSO proxy. |
 | `EXTERNAL_AUTH` | *(empty)* | Optional display label for external reverse-proxy authentication shown in Settings (e.g. `Authelia`, `Nginx Basic Auth`). |
-| `CONFIG_DIR` | `/config` *(prod)* / `./data/config` *(dev)* | Directory storing `webircchat.db` (networks, settings, scrollback, transfer history, pack index). Keep private. |
+| `CONFIG_DIR` | `/config` *(prod)* / `./data/config` *(dev)* | Directory storing `webircchat.db` (networks, settings, scrollback, transfer history) and `packs.bin.gz` ([pack index](#pack-index)). Keep private. |
 | `DOWNLOAD_DIR` | `/irc/downloads` *(prod)* / `./data/irc/downloads` *(dev)* | Completed XDCC downloads. |
 | `INCOMPLETE_DIR` | `/irc/incomplete` *(prod)* / `./data/irc/incomplete` *(dev)* | In-progress transfers (moved atomically to `DOWNLOAD_DIR` when complete). |
 | `CHATLOG_DIR` | `chatlogs` beside `DOWNLOAD_DIR`, i.e. `/irc/chatlogs` *(prod)* / `./data/irc/chatlogs` *(dev)* | Exported `.txt` chatlogs, and archives of pruned messages in `archive/`. |
 | `DEBUG_LOG_DIR` | The folder that holds `DOWNLOAD_DIR`, i.e. `/irc` *(prod)* / `./data/irc` *(dev)* | Dated debug trace logs (`debug-YYYY-MM-DD_HHMMSS.txt`, up to 5 MB each), written only while the debug switch in Settings is on. |
-| `HISTORY_LIMIT` | `2000` | Chat messages kept in SQLite per channel / conversation. Older ones move to [text archives](#long-history). |
+| `HISTORY_LIMIT` | `2000` | Conversation messages kept in SQLite per channel or PM (older ones spill over into [text archives](#long-history)). Bot announces and `join`/`part`/`quit`/`nick` events stay in memory instead (up to 200 per channel). |
 | `PUID` / `PGID` | `1000` / `1000` | User and group ID the container runs as (controls file ownership on mounted volumes). |
 | `UMASK` | `002` | File creation mask inside the container. |
-| `TZ` | `UTC` | Container timezone (used for log timestamps). |
+| `TZ` | `UTC` | Container timezone (used for log timestamps and the daily [pack snapshot](#pack-index)). |
 | `DCC_PASSIVE_ENABLED` | `false` | Initial default for Passive / Reverse DCC (can be toggled later in **Settings**). |
 | `DCC_PASSIVE_PORT_MIN` | `50000` | Start of the TCP port range used for Passive DCC listeners. |
 | `DCC_PASSIVE_PORT_MAX` | `50020` | End of the TCP port range used for Passive DCC listeners. |
 | `DCC_PUBLIC_IP` | *(auto-detect)* | Public IPv4 address advertised to bots during Passive DCC. |
-| `WEBIRCCHAT_DB_WARMUP` | `1` | Read `webircchat.db` at startup and once a minute, so that it stays in the page cache and Search does not wait for a hard disk. Skipped while the file is larger than half of the available RAM, or than 4 GB. `0` turns it off. |
-| `WEBIRCCHAT_DB_CACHE_MB` | *(auto)* | Page cache of the database writer, from 16 to 256 MB. By default 128 MB, or an eighth of the RAM on hosts with less than 1 GB. It is an upper limit, not reserved memory. |
+| `WEBIRCCHAT_MAX_PACKS` | `1000000` | Upper cap on indexed packs in RAM (evicts the oldest packs first when reached). Minimum `1000`, or `0` for unlimited. |
+| `WEBIRCCHAT_DB_CACHE_MB` | `16` | Upper limit (in MB, `16`–`256`) for SQLite's writer page cache. Allocated on demand rather than reserved up front. |
+| `WEBIRCCHAT_DB_WARMUP` | *(deprecated)* | No longer used (replaced by the in-memory pack index in v1.3). Safely ignored if still set—you can remove it from your Compose file. |
 
 Settings changed in the web UI are persisted in SQLite and take precedence over environment defaults.
 
@@ -163,9 +161,8 @@ Each channel and conversation has three tiers. Scroll to the top of a chat to go
 back through them.
 
 1. **SQLite** keeps the newest `HISTORY_LIMIT` conversation messages per buffer.
-   XDCC bot announces and `join`, `part`, `quit` and `nick` events share a separate
-   limit of 200 rows (or `HISTORY_LIMIT` if lower). From a `HISTORY_LIMIT` of 100
-   on, up to 50 more rows of each kind wait to be moved or deleted together.
+   From a `HISTORY_LIMIT` of 100 on, up to 50 more wait to be moved or deleted
+   together.
 2. **Text archive:** `CHATLOG_DIR/archive/<network>/<target>.txt` receives older
    conversation messages. Bot announces and those four events are excluded from
    both `.txt` and `.gz` archives. The format is the
@@ -178,6 +175,8 @@ while you scroll. Names with special characters get a short hash, and a second
 network with the same name gets its own folder. Renaming a network starts a new
 folder. If an archive cannot be written, the messages stay in SQLite.
 
+XDCC bot announcements and `join`/`part`/`quit`/`nick` events are never written to SQLite. Instead, WebIRCChat keeps the newest 200 per channel (or `HISTORY_LIMIT` if lower) in an in-memory ring buffer and merges them seamlessly into your chat view while the server is running. That means monitoring noisy XDCC channels causes zero disk writes to `/config`. After a restart, those ephemeral lines start fresh while all real conversation messages—including bot replies to your own searches—remain intact. Chatlog exports include whatever is currently in memory for that channel (unless `chatlogExcludeAnnounces` filters announces out).
+
 **Bookmark here** saves the first visible archived message in this browser.
 Each chat has one bookmark. Use **Bookmark** in the header to return to it.
 **Unload archive & jump to latest** removes archived rows from the chat and
@@ -189,6 +188,17 @@ Clear chat and Factory Reset keep the archives. Auto-clear also keeps them by
 default. With `chatRetentionIncludeArchives` enabled, the daily sweep deletes
 `.txt` and rotated `.gz` archives last modified before the cutoff and removes
 older timestamped lines from the remaining `.txt` archives.
+
+## Pack index
+
+The entire XDCC pack index lives in RAM (~80 MB of live heap for 420,000 packs, roughly ~120 MB process RSS), so live bot announcements, `NUKED` removals, and offline-bot cleanups never touch the disk—and searches across hundreds of thousands of packs finish in a few milliseconds.
+
+WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automatically on clean shutdown and once a day (skipping the write if nothing has changed). If the server loses power unexpectedly, only packs announced since the last snapshot are missed and will repopulate naturally as bots announce. If `packs.bin.gz` is missing or unreadable on startup, WebIRCChat logs a warning and starts cleanly with an empty index. You can adjust or disable the daily schedule anytime under **Settings → Pack index**—changes take effect immediately without restarting.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `packSnapshotEnabled` | `true` | Enables the daily background snapshot (clean shutdown always saves when changed). |
+| `packSnapshotTime` | `04:10` | Daily snapshot time (`HH:MM`, `00:00`–`23:59`) in the container's `TZ`. Offset slightly past `04:00` to avoid colliding with scheduled system jobs. |
 
 ## Synced UI preferences (`ui.yml`)
 

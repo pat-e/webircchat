@@ -2,16 +2,15 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"math/rand/v2"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"webircchat/internal/models"
+	"webircchat/internal/packs"
 )
 
 func addPacks(t testing.TB, d *DB, network, target, bot string, first int, names ...string) {
@@ -38,12 +37,6 @@ func names(t testing.TB, d *DB, q string) []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-func integrity(t *testing.T, d *DB) {
-	t.Helper()
-	_, err := d.sql.Exec("INSERT INTO pack_search(pack_search,rank) VALUES('integrity-check',1)")
-	check(t, err)
 }
 
 func TestSearchTerms(t *testing.T) {
@@ -118,7 +111,7 @@ func TestSearchTerms(t *testing.T) {
 		t.Fatal(got)
 	}
 	// Excluded packs do not use up the result limit.
-	busy := make([]string, maxResults)
+	busy := make([]string, packs.MaxResults)
 	for i := range busy {
 		busy[i] = fmt.Sprintf("Show.Busy.%d.mkv", i)
 	}
@@ -128,7 +121,7 @@ func TestSearchTerms(t *testing.T) {
 	}
 }
 
-// Compare indexed results with a scan that applies the definition directly.
+// Compare results with the definition.
 func TestSearchMatchesScan(t *testing.T) {
 	d := open(t, conf(t))
 	n := network(t, d)
@@ -154,12 +147,7 @@ func TestSearchMatchesScan(t *testing.T) {
 			return r
 		}, s)
 	}
-	defer func(sorted, common, recent int) { sortedPacks, commonTerm, recentPacks = sorted, common, recent }(sortedPacks, commonTerm, recentPacks)
 	for i := range 600 {
-		// Sort all candidates, walk through them, or try the newest packs first.
-		// The last mode also finds maxResults rows never, so it has to fall back.
-		mode := []struct{ sorted, common, recent int }{{1000, 4, 4000}, {0, 1, 5}, {0, 400, 5}}[i%3]
-		sortedPacks, commonTerm, recentPacks = mode.sorted, mode.common, mode.recent
 		q := random(1+rand.IntN(4)) + " " + []string{"", "!"}[i/2%2] + random(1+rand.IntN(4))
 		want := []string{}
 	next:
@@ -195,7 +183,6 @@ func TestSearchIndexFollowsPacks(t *testing.T) {
 	if len(names(t, d, "moved")) != 1 || len(names(t, d, "#a second")) != 0 {
 		t.Fatal(names(t, d, "moved"))
 	}
-	integrity(t, d)
 	if n, err := d.PruneBotPacks(n.ID, "BOT", "#MOVED", 10); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}
@@ -208,30 +195,9 @@ func TestSearchIndexFollowsPacks(t *testing.T) {
 	if len(names(t, d, "replaced")) != 1 {
 		t.Fatal("cascade")
 	}
-	integrity(t, d)
 	check(t, d.Reset())
 	if len(names(t, d, "replaced")) != 0 {
 		t.Fatal("reset")
-	}
-	integrity(t, d)
-}
-
-func TestSearchIndexBackfill(t *testing.T) {
-	c := conf(t)
-	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
-	check(t, err)
-	_, err = old.Exec(schema + `INSERT INTO networks(id,name,host,port,tls,rejectUnauthorized,nick,altNick,username,realname,password,saslUsername,saslPassword,autoJoin,performCommands,autoConnect,createdAt)
- VALUES('n','n','h',1,0,0,'n','','u','r','','','','[]','[]',0,0);
- INSERT INTO channel_packs VALUES(7,'n','#a','bot',2.0,'existing.zip',NULL,NULL,1.0)`)
-	check(t, err)
-	check(t, old.Close())
-	for range 2 {
-		d := open(t, c)
-		if got := names(t, d, "existing bot"); len(got) != 1 {
-			t.Fatal(got)
-		}
-		integrity(t, d)
-		check(t, d.Close())
 	}
 }
 
@@ -269,15 +235,12 @@ func TestNukedRelease(t *testing.T) {
 	}
 	_, err := d.Message(models.Message{NetworkID: n.ID, Target: "#elitewarez", Type: "privmsg", Text: strings.ToLower(rel) + " has been NUKED! [mislabeled.HDR.2160p_rule.19.4]"})
 	check(t, err)
-	var count int
-	check(t, d.sql.QueryRow("SELECT count(*) FROM channel_packs WHERE channel='#ELITEWAREZ'").Scan(&count))
-	if count != 1 {
-		t.Fatal(count)
+	if left, err := d.SearchFiltered(t.Context(), SearchOptions{Channel: "#ELITEWAREZ"}); err != nil || len(left) != 1 {
+		t.Fatal(left, err)
 	}
 	if got := names(t, d, "Thieves"); !slices.Equal(got, []string{rel + ".mkv", rel + "2.mkv"}) {
 		t.Fatal(got)
 	}
-	integrity(t, d)
 }
 
 func TestNukeBatchOrder(t *testing.T) {
@@ -295,7 +258,6 @@ func TestNukeBatchOrder(t *testing.T) {
 	if got := names(t, d, "Release"); !slices.Equal(got, []string{"SomeXRelease.tar", "Some_Release.mkv"}) {
 		t.Fatal(got)
 	}
-	integrity(t, d)
 }
 
 func TestSearchFiltered(t *testing.T) {
@@ -334,30 +296,6 @@ func TestSearchFiltered(t *testing.T) {
 	}
 }
 
-func TestFacetsMatchDistinct(t *testing.T) {
-	d := open(t, conf(t))
-	if got, err := d.PackFacets(context.Background()); err != nil || len(got) != 0 {
-		t.Fatal(got, err)
-	}
-	for range 3 {
-		n := network(t, d)
-		for i := range 60 {
-			addPacks(t, d, n.ID, []string{"#a", "#A", "#b", "Bot"}[rand.IntN(4)], []string{"Bot", "bot2", "BOT3", "[x]"}[rand.IntN(4)], i+1, "file.zip")
-		}
-	}
-	want, err := list(d.sql, func(r scanner) (f PackFacet, err error) {
-		err = r.Scan(&f.NetworkID, &f.Channel, &f.Bot, &f.Packs)
-		return f, err
-	},
-		"SELECT networkId,channel,bot,COUNT(*) FROM channel_packs GROUP BY channel,networkId,bot ORDER BY channel,networkId,bot")
-	check(t, err)
-	got, err := d.PackFacets(context.Background())
-	check(t, err)
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-}
-
 func TestSearchDoesNotNeedTheWriter(t *testing.T) {
 	d := open(t, conf(t))
 	n := network(t, d)
@@ -365,8 +303,6 @@ func TestSearchDoesNotNeedTheWriter(t *testing.T) {
 	tx, err := d.sql.Begin() // Chat uses the only write connection.
 	check(t, err)
 	defer tx.Rollback()
-	_, err = tx.Exec("DELETE FROM channel_packs")
-	check(t, err)
 	done := make(chan string, 1)
 	go func() {
 		found, err := d.Search("file")
@@ -382,45 +318,18 @@ func TestSearchDoesNotNeedTheWriter(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("search waits for the writer")
 	}
-	for _, pool := range []*sql.DB{d.reader, d.searcher} {
-		if _, err = pool.Exec("DELETE FROM channel_packs"); err == nil {
-			t.Fatal("reader can write")
-		}
+	if _, err = d.reader.Exec("DELETE FROM networks"); err == nil {
+		t.Fatal("reader can write")
 	}
 }
 
-// Without these seeks, every search reads the whole index or table.
-func TestSearchPlans(t *testing.T) {
-	d := open(t, conf(t))
-	for query, want := range map[string][]string{
-		"SELECT id FROM channel_packs p WHERE p.bot = 'Bot' ORDER BY p.updatedAt DESC LIMIT 500":                                                                                                        {"channel_packs_bot_updated (bot=?)"},
-		"SELECT p.id FROM channel_packs p WHERE +p.id IN (SELECT rowid FROM pack_search WHERE pack_search MATCH 'abc') AND p.filename LIKE 'x' ORDER BY p.updatedAt DESC LIMIT 500":                     {"SCAN p USING INDEX channel_packs_updated"},
-		"SELECT p.id FROM channel_packs p WHERE +p.id IN (SELECT rowid FROM pack_search WHERE pack_search MATCH 'abc') AND p.channel='#a' AND p.networkId IN ('n') ORDER BY p.updatedAt DESC LIMIT 500": {"channel_packs_channel_updated (channel=?)"},
-		"SELECT p.id FROM channel_packs p WHERE p.updatedAt >= (SELECT updatedAt FROM channel_packs ORDER BY updatedAt DESC LIMIT 1 OFFSET 9) ORDER BY p.updatedAt DESC LIMIT 500":                      {"channel_packs_updated (updatedAt>?)", "COVERING INDEX channel_packs_updated"},
-		deleteNukedPacks: {"SEARCH channel_packs USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH pack_facets USING PRIMARY KEY (networkId=?)"},
-		pruneBotPacks:    {"channel_packs_facets (channel=? AND networkId=? AND bot=?)"},
-	} {
-		plan, err := list(d.searcher, func(r scanner) (step string, err error) {
-			var skip int
-			err = r.Scan(&skip, &skip, &skip, &step)
-			return step, err
-		}, "EXPLAIN QUERY PLAN "+query, make([]any, strings.Count(query, "?"))...)
-		check(t, err)
-		for _, seek := range want {
-			if !strings.Contains(strings.Join(plan, "\n"), seek) || strings.Contains(strings.Join(plan, "\n"), "TEMP B-TREE") {
-				t.Errorf("%s:\n%s", seek, strings.Join(plan, "\n"))
-			}
-		}
-	}
-}
-
-// Packs of offline bots stay in the database for a while. They must not push
+// Packs of offline bots stay in the index for a while. They must not push
 // visible ones out of the result limit.
 func TestHiddenPacksDoNotCount(t *testing.T) {
 	t.Parallel()
 	d := open(t, conf(t))
 	n := network(t, d)
-	files := make([]string, maxResults+100)
+	files := make([]string, packs.MaxResults+100)
 	for i := range files {
 		files[i] = fmt.Sprintf("show.%d.zip", i)
 	}
@@ -440,16 +349,12 @@ func TestSearchStopsWhenCanceled(t *testing.T) {
 	d := open(t, conf(t))
 	n := network(t, d)
 	addPacks(t, d, n.ID, "#a", "Bot", 1, "file.zip")
-	// All connections busy: a canceled search must give up its place in the queue.
-	for range 4 {
-		conn, err := d.searcher.Conn(t.Context())
-		check(t, err)
-		defer conn.Close()
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := d.SearchFiltered(ctx, SearchOptions{Query: "file"}); err != context.DeadlineExceeded {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, q := range []string{"file", "absent"} {
+		if _, err := d.SearchFiltered(ctx, SearchOptions{Query: q}); err != context.Canceled {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -459,7 +364,7 @@ func TestQueriesAreInterrupted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := listContext(ctx, d.searcher, func(r scanner) (n int, err error) { return n, r.Scan(&n) },
+	_, err := listContext(ctx, d.reader, func(r scanner) (n int, err error) { return n, r.Scan(&n) },
 		"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c) SELECT count(*) FROM c")
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Fatal(err, time.Since(start))

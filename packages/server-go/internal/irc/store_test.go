@@ -65,9 +65,14 @@ func patch(t *testing.T, text string) config.Patch {
 
 func setup(t *testing.T, connected bool) (*Store, *db.DB, *fake, string) {
 	t.Helper()
+	return setupIn(t, t.TempDir(), connected)
+}
+
+func setupIn(t *testing.T, configDir string, connected bool) (*Store, *db.DB, *fake, string) {
+	t.Helper()
 	c, err := config.Load()
 	check(t, err)
-	c.ConfigDir = t.TempDir()
+	c.ConfigDir = configDir
 	d, err := db.Open(c)
 	check(t, err)
 	n, err := d.SaveNetwork("", patch(t, `{"host":"irc.test","nick":"me","performCommands":["/msg NickServ IDENTIFY hunter22"]}`))

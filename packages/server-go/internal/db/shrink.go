@@ -15,57 +15,49 @@ import (
 
 const (
 	// Smaller gaps are not worth the writes, because new rows fill them again.
-	shrinkMinBytes = 50 << 20
-	// Deleted packs stay in the search index until it is merged, and SQLite does
-	// not count them as free. A clean index takes three to four bytes per
-	// character of text, so more than indexRatio means leftovers.
-	indexRatio = 5
+	shrinkMinBytes = 10 << 20
 	// Pages per step. Each step blocks chat for a fraction of a second.
-	mergePages, freePages = 200, 500
+	freePages = 500
 )
 
-// allowShrinking converts a database from before v1.2.14 so that Shrink can
-// return free pages to the file system. The conversion rewrites the file once
-// and is atomic. Without enough disk space it waits for the next start.
-func (d *DB) allowShrinking(path string) error {
+// compact rewrites the database without its unused pages. It does so if force is
+// set, or once for a database from before v1.2.14, so that Shrink can return free
+// pages to the file system. The rewrite is atomic. Without enough disk space, an
+// old database waits for the next start and a newer one for Shrink.
+func (d *DB) compact(force bool) error {
 	var mode int
-	if err := d.sql.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode == 2 {
+	if err := d.sql.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode == 2 && !force {
 		return err
 	}
-	info, err := os.Stat(path)
+	size, unused, err := usage(d.sql)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
+	dir := filepath.Dir(d.path)
 	var disk syscall.Statfs_t
 	if err = syscall.Statfs(dir, &disk); err != nil {
 		return err
 	}
 	// The temporary copy and the write-ahead log both hold the whole database.
-	if free, need := disk.Bavail*uint64(disk.Bsize), 3*uint64(info.Size()); free < need {
+	if free, need := disk.Bavail*uint64(disk.Bsize), 3*uint64(size-unused); free < need {
 		return fmt.Errorf("needs %d MB of free disk space, has %d MB", need>>20, free>>20)
 	}
-	slog.Info("Converting the database once so that it can shrink", "sizeMB", info.Size()>>20)
 	start := time.Now()
 	// Keep the copy on disk instead of in memory, and next to the database.
 	_, err = d.sql.Exec("PRAGMA temp_store=FILE; PRAGMA temp_store_directory='" + strings.ReplaceAll(dir, "'", "''") +
 		"'; PRAGMA auto_vacuum=INCREMENTAL; VACUUM")
 	_, reset := d.sql.Exec("PRAGMA temp_store_directory=''; PRAGMA temp_store=MEMORY; PRAGMA wal_checkpoint(TRUNCATE)")
-	if err = errors.Join(err, reset); err == nil {
-		slog.Info("Database converted", "elapsed", time.Since(start).Round(time.Millisecond))
+	if err = errors.Join(err, reset); err != nil {
+		return err
+	}
+	info, err := os.Stat(d.path)
+	if err == nil {
+		slog.Info("Database compacted", "beforeMB", size>>20, "afterMB", info.Size()>>20, "elapsed", time.Since(start).Round(time.Millisecond))
 	}
 	return err
 }
 
-// RequestShrink asks Maintain to look for unused space soon.
-func (d *DB) RequestShrink() {
-	select {
-	case d.shrink <- struct{}{}:
-	default:
-	}
-}
-
-// Maintain shrinks the database once a day and on request, until ctx ends.
+// Maintain shrinks the database once a day until ctx ends.
 func (d *DB) Maintain(ctx context.Context) {
 	timer := time.NewTimer(10 * time.Minute)
 	defer timer.Stop()
@@ -73,7 +65,6 @@ func (d *DB) Maintain(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-d.shrink:
 		case <-timer.C:
 			timer.Reset(24 * time.Hour)
 		}
@@ -83,14 +74,11 @@ func (d *DB) Maintain(ctx context.Context) {
 	}
 }
 
-// usage returns the size of the database and an estimate of its unused part.
-func (d *DB) usage() (size, unused int64, err error) {
-	var free, index, text int64
-	err = d.searcher.QueryRow(`SELECT page_count*page_size, freelist_count*page_size,
- (SELECT COALESCE(SUM(LENGTH(block)),0) FROM pack_search_data),
- (SELECT COALESCE(SUM(LENGTH(filename)+LENGTH(bot)+LENGTH(channel)),0) FROM channel_packs)
- FROM pragma_page_count, pragma_page_size, pragma_freelist_count`).Scan(&size, &free, &index, &text)
-	return size, free + max(0, index-indexRatio*text), err
+// usage returns the size of the database and of its unused part.
+func usage(from *sql.DB) (size, unused int64, err error) {
+	err = from.QueryRow(`SELECT page_count*page_size, freelist_count*page_size
+ FROM pragma_page_count, pragma_page_size, pragma_freelist_count`).Scan(&size, &unused)
+	return size, unused, err
 }
 
 // Shrink returns unused space to the file system if there are at least
@@ -98,38 +86,14 @@ func (d *DB) usage() (size, unused int64, err error) {
 // after each, so that chat goes on.
 func (d *DB) Shrink(ctx context.Context, minBytes int64, pause time.Duration) error {
 	var mode int
-	if err := d.searcher.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode != 2 {
+	if err := d.reader.QueryRow("PRAGMA auto_vacuum").Scan(&mode); err != nil || mode != 2 {
 		return err
 	}
-	size, unused, err := d.usage()
+	size, unused, err := usage(d.reader)
 	if err != nil || unused < minBytes || unused < size/4 {
 		return err
 	}
 	slog.Info("Shrinking the database", "sizeMB", size>>20, "unusedMB", unused>>20)
-	wait := func() error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pause):
-			return nil
-		}
-	}
-	// A negative count starts a merge of the whole search index, positive ones
-	// continue it. New packs can add work, so limit the steps.
-	pages := -mergePages
-	for range 10 + 2*size/4096/mergePages {
-		more, err := d.mergeIndex(pages)
-		if err != nil {
-			return err
-		}
-		if !more {
-			break
-		}
-		pages = mergePages
-		if err = wait(); err != nil {
-			return err
-		}
-	}
 	var free int
 	if err = d.sql.QueryRow("PRAGMA freelist_count").Scan(&free); err != nil {
 		return err
@@ -140,30 +104,13 @@ func (d *DB) Shrink(ctx context.Context, minBytes int64, pause time.Duration) er
 		if _, err := list(d.sql, func(scanner) (int, error) { return 0, nil }, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", freePages)); err != nil {
 			return err
 		}
-		if err := wait(); err != nil {
-			return err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
 		}
 	}
-	size, _, err = d.usage()
+	size, _, err = usage(d.reader)
 	slog.Info("Database shrunk", "sizeMB", size>>20)
 	return err
-}
-
-// mergeIndex reports whether there was anything left to merge.
-func (d *DB) mergeIndex(pages int) (more bool, err error) {
-	err = d.transaction(func(tx *sql.Tx) error {
-		var before, after int64
-		if err := tx.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("INSERT INTO pack_search(pack_search,rank) VALUES('merge',?)", pages); err != nil {
-			return err
-		}
-		if err := tx.QueryRow("SELECT total_changes()").Scan(&after); err != nil {
-			return err
-		}
-		more = after-before >= 2 // The command itself counts as one change.
-		return nil
-	})
-	return more, err
 }

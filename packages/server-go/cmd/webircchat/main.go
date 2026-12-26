@@ -48,7 +48,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() {
+		if err := d.Close(); err != nil {
+			slog.Error("Cannot save everything on shutdown", "error", err)
+		}
+	}()
 	files, err := yamlstore.Open(c.ConfigDir, root)
 	if err != nil {
 		return err
@@ -103,9 +107,7 @@ func run() error {
 	})
 	background.Go(func() { d.Maintain(ctx) })
 	background.Go(func() { d.KeepCheckpointed(ctx) })
-	if c.DBWarmup {
-		background.Go(func() { d.KeepWarm(ctx) })
-	}
+	background.Go(func() { d.KeepSnapshots(ctx) })
 	// Finish all before the deferred calls above close the database.
 	defer func() { stop(); background.Wait() }()
 	done := make(chan error, 1)
@@ -119,7 +121,9 @@ func run() error {
 		return nil
 	case <-ctx.Done():
 		stop()
-		timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Docker kills the container after 10 seconds, and the pack index is saved
+		// after this.
+		timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		api.Close()
 		return srv.Shutdown(timeout)

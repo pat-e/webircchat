@@ -1,11 +1,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
-	"database/sql"
 	"fmt"
 	"math/rand/v2"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,11 +17,20 @@ func sameFacets(t *testing.T, d *DB) {
 	t.Helper()
 	got, err := d.PackFacets(context.Background())
 	check(t, err)
-	want, err := list(d.sql, func(r scanner) (f PackFacet, err error) {
-		err = r.Scan(&f.NetworkID, &f.Channel, &f.Bot, &f.Packs)
-		return f, err
-	}, "SELECT networkId,channel,lower(bot),COUNT(*) FROM channel_packs GROUP BY 2,1,3 ORDER BY 2,1,3")
+	found, err := d.Search("")
 	check(t, err)
+	counts := map[PackFacet]int{}
+	for _, p := range found {
+		counts[PackFacet{NetworkID: p.NetworkID, Channel: p.Channel, Bot: strings.ToLower(p.Bot)}]++
+	}
+	want := []PackFacet{}
+	for f, n := range counts {
+		f.Packs = n
+		want = append(want, f)
+	}
+	slices.SortFunc(want, func(a, b PackFacet) int {
+		return cmp.Or(cmp.Compare(a.Channel, b.Channel), cmp.Compare(a.NetworkID, b.NetworkID), cmp.Compare(a.Bot, b.Bot))
+	})
 	for i := range got {
 		got[i].Bot = strings.ToLower(got[i].Bot)
 	}
@@ -63,34 +71,8 @@ func TestFacetsFollowEveryChange(t *testing.T) {
 		t.Fatal("saved a message of an unknown network")
 	}
 	sameFacets(t, d)
-	integrity(t, d)
 	check(t, d.Reset())
 	if facets, err := d.PackFacets(t.Context()); err != nil || len(facets) != 0 {
 		t.Fatal(facets, err)
-	}
-}
-
-// v1.2.17 had no pack_facets.
-func TestFacetsUpgrade(t *testing.T) {
-	c := conf(t)
-	d := open(t, c)
-	n := network(t, d)
-	addPacks(t, d, n.ID, "#a", "Bot", 1, "one.zip", "two.zip")
-	addPacks(t, d, n.ID, "#b", "bot", 5, "three.zip")
-	check(t, d.Close())
-	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
-	check(t, err)
-	_, err = old.Exec("DROP TRIGGER pack_facets_insert; DROP TRIGGER pack_facets_update; DROP TRIGGER pack_facets_delete; DROP TABLE pack_facets")
-	check(t, err)
-	check(t, old.Close())
-	for i := range 2 {
-		d = open(t, c)
-		sameFacets(t, d)
-		addPacks(t, d, n.ID, "#a", "Bot", 10+i, "new.zip")
-		sameFacets(t, d)
-		if count, err := d.PackCount(); err != nil || count != 4+i {
-			t.Fatal(count, err)
-		}
-		check(t, d.Close())
 	}
 }

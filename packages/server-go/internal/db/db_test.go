@@ -58,7 +58,7 @@ func TestSchema(t *testing.T) {
 			t.Errorf("%s=%s", name, got)
 		}
 	}
-	for _, table := range []string{"networks", "settings", "messages", "channel_packs", "xdcc_transfers", "alerts"} {
+	for _, table := range []string{"networks", "settings", "messages", "xdcc_transfers", "alerts"} {
 		var count int
 		check(t, d.sql.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
 	}
@@ -68,7 +68,7 @@ func TestLegacyMigrationAndNodeNumericTypes(t *testing.T) {
 	c := conf(t)
 	old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
 	check(t, err)
-	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "", ",isAnnounce INTEGER NOT NULL DEFAULT 0", "", ",isSearchReply INTEGER NOT NULL DEFAULT 0", "").Replace(schema)
+	legacy := strings.NewReplacer(",saslEnabled INTEGER DEFAULT 0,saslUseNickServ INTEGER DEFAULT 0", "", ",autoResume INTEGER DEFAULT 0", "", ",isAnnounce INTEGER NOT NULL DEFAULT 0", "", ",isSearchReply INTEGER NOT NULL DEFAULT 0", "").Replace(schema) + legacyPacks
 	_, err = old.Exec(legacy + `
  INSERT INTO networks VALUES('n','name','host',6697,1.0,0.0,'nick','','user','real','pw','account','secret','[]','[]',1.0,1700000000000.0);
  INSERT INTO messages VALUES(1,'n','#a','notice','nick','test',1700000000001.0,1.0,'[]');
@@ -121,13 +121,14 @@ func TestSettingsAndNetworks(t *testing.T) {
 	check(t, d.Close())
 	d = open(t, c)
 	s = d.Settings()
-	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 {
+	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 || !s.PackSnapshotEnabled || s.PackSnapshotTime != "04:10" {
 		t.Fatal(s)
 	}
 	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords || !s.DebugLogEnabled {
 		t.Fatal(s)
 	}
-	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`, `{"chatRetentionDays":-1}`, `{"chatRetentionDays":3651}`, `{"chatRetentionDays":1.5}`, `{"chatlogExcludeAnnounces":null}`} {
+	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`, `{"chatRetentionDays":-1}`, `{"chatRetentionDays":3651}`, `{"chatRetentionDays":1.5}`, `{"chatlogExcludeAnnounces":null}`,
+		`{"packSnapshotTime":""}`, `{"packSnapshotTime":"24:00"}`, `{"packSnapshotTime":"4:10"}`, `{"packSnapshotTime":"04:60"}`, `{"packSnapshotTime":"04:10\n"}`, `{"packSnapshotTime":null}`, `{"packSnapshotEnabled":"yes"}`} {
 		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
 			t.Error(body)
 		}
@@ -149,7 +150,7 @@ func TestHistoryAndMasking(t *testing.T) {
 		_, err = d.Message(m)
 		check(t, err)
 	}
-	history, err := d.History(n.ID, "nickserv", 99, 10)
+	history, err := d.History(n.ID, "nickserv", 1<<50, 10)
 	check(t, err)
 	if len(history) != 2 || history[0].Text != "REGISTER ******** mail@example.org" || history[1].Text != "******** and ********" {
 		t.Fatal(history)
@@ -177,7 +178,7 @@ func TestBatchedPruning(t *testing.T) {
 			_, err := d.Message(m)
 			check(t, err)
 		}
-		rows, err := d.History(m.NetworkID, "#TEST", 1000, 500)
+		rows, err := d.History(m.NetworkID, "#TEST", 1<<50, 500)
 		check(t, err)
 		if len(rows) != want {
 			t.Fatalf("got %d want %d", len(rows), want)
@@ -410,40 +411,61 @@ func TestSmallHistoryAlsoCapsAnnounces(t *testing.T) {
 	}
 }
 
-func TestAnnounceMigration(t *testing.T) {
-	c := conf(t)
-	d := open(t, c)
-	id := network(t, d).ID
-	pack := []models.Pack{{Bot: "Bot", PackNumber: 5}}
-	for _, m := range []models.Message{
-		{Target: "#a", Type: "privmsg", Text: "hello"},
-		{Target: "#a", Type: "privmsg", Text: "pack", DetectedPacks: pack},
-		{Target: "&a", Type: "notice", Text: "250 packs offered"},
-		{Target: "Bot", Type: "privmsg", Text: "pack", DetectedPacks: pack},
-	} {
-		m.NetworkID = id
-		_, err := d.Message(m)
-		check(t, err)
-	}
-	_, err := d.sql.Exec("DROP INDEX messages_prune; ALTER TABLE messages DROP COLUMN isAnnounce")
-	check(t, err)
-	check(t, d.Close())
-	for range 2 {
-		d = open(t, c)
-		got := ""
-		for _, target := range []string{"#a", "&a", "Bot"} {
-			rows, err := d.History(id, target, 1<<50, 10)
-			check(t, err)
-			for _, m := range rows {
-				got += fmt.Sprint(m.IsAnnounce, " ")
+// Versions up to v1.2.19 stored noise, and the first ones did not mark announces.
+func TestStoredNoiseIsRemoved(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		t.Run(fmt.Sprint("marked=", marked), func(t *testing.T) {
+			c := conf(t)
+			d := open(t, c)
+			id := network(t, d).ID
+			check(t, d.Close())
+			// Every round is a start after such a version has run.
+			for round := range 2 {
+				old, err := sql.Open("sqlite", filepath.Join(c.ConfigDir, "webircchat.db"))
+				check(t, err)
+				const pack = `[{"bot":"Bot","packNumber":5}]`
+				for _, m := range []struct {
+					target, kind, text, packs string
+					announce, reply           bool
+				}{
+					{"#a", "privmsg", "hello", "[]", false, false},
+					{"#a", "privmsg", "#5 10x [1.5G] a.zip", pack, true, false},
+					{"#a", "join", "join", "[]", false, false},
+					{"#a", "topic", "news", "[]", false, false},
+					{"#a", "part", "part", "[]", false, false},
+					{"#a", "quit", "Ping timeout", "[]", false, false},
+					{"#a", "nick", "bob2", "[]", false, false},
+					{"&a", "notice", "250 packs offered", "[]", true, false},
+					{"#a", "privmsg", "#7 found.zip", "[]", false, true},
+					{"#a", "action", "waves", "[]", false, false},
+					{"Bot", "privmsg", "#5 10x [1.5G] a.zip", pack, false, false},
+				} {
+					_, err = old.Exec("INSERT INTO messages(networkId,target,type,fromNick,text,timestamp,isMention,detectedPacks,isAnnounce,isSearchReply) VALUES(?,?,?,'x',?,1,0,?,?,?)",
+						id, m.target, m.kind, m.text, m.packs, m.announce, m.reply)
+					check(t, err)
+				}
+				if marked {
+					_, err = old.Exec("CREATE INDEX messages_prune ON messages(networkId,target,isAnnounce,id)")
+				} else {
+					_, err = old.Exec("ALTER TABLE messages DROP COLUMN isAnnounce")
+				}
+				check(t, errors.Join(err, old.Close()))
+				for range 2 { // The second start has nothing to do.
+					d = open(t, c)
+					for target, want := range map[string]string{"#a": "hello|news|#7 found.zip|waves|", "&a": "", "Bot": "#5 10x [1.5G] a.zip|"} {
+						if got := texts(t, d, id, target); got != strings.Repeat(want, round+1) {
+							t.Fatalf("round %d, %s: %s", round, target, got)
+						}
+					}
+					replies := 0
+					check(t, d.sql.QueryRow("SELECT COUNT(*) FROM messages WHERE isSearchReply").Scan(&replies))
+					if replies != round+1 || hasTable(t, d, "messages_prune") || !hasTable(t, d, "history") {
+						t.Fatal(replies)
+					}
+					check(t, d.Close())
+				}
 			}
-		}
-		if got != "false true true false " {
-			t.Fatal(got)
-		}
-		var name string
-		check(t, d.sql.QueryRow("SELECT name FROM sqlite_master WHERE type='index' AND name='messages_prune'").Scan(&name))
-		check(t, d.Close())
+		})
 	}
 }
 

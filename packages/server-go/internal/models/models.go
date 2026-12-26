@@ -165,6 +165,9 @@ type SettingsFields struct {
 	ChatlogArchivePruned         bool    `json:"chatlogArchivePruned"`
 	ChatRetentionDays            int     `json:"chatRetentionDays"`
 	ChatRetentionIncludeArchives bool    `json:"chatRetentionIncludeArchives"`
+	PackSnapshotEnabled          bool    `json:"packSnapshotEnabled"`
+	// PackSnapshotTime is "HH:MM" in the time zone of the server.
+	PackSnapshotTime string `json:"packSnapshotTime"`
 }
 
 type Settings struct {
@@ -246,7 +249,7 @@ type PendingDccOffer struct {
 	ExpiresAt  int64  `json:"expiresAt"`
 }
 
-// SQLite search returns explicit nulls for unknown sizes.
+// SearchResult has explicit nulls for unknown sizes.
 type SearchResult struct {
 	Bot        string  `json:"bot"`
 	PackNumber int     `json:"packNumber"`

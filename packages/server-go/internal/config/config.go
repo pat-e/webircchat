@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -21,12 +22,17 @@ type Config struct {
 	Host, BasePath, Username, Password, ExternalAuth string
 	ConfigDir, DownloadDir, IncompleteDir            string
 	ChatlogDir, DebugLogDir                          string
-	// DBCacheMB is the page cache of the database writer. Zero selects it by the
-	// RAM of the host. DBWarmup keeps the whole file in the cache of the kernel.
+	// DBCacheMB is the page cache of the database writer. Zero selects the default.
 	DBCacheMB int
-	DBWarmup  bool
-	Defaults  models.Settings
+	// MaxPacks limits the pack index. Zero means no limit.
+	MaxPacks int
+	Defaults models.Settings
 }
+
+const (
+	defaultMaxPacks = 1_000_000
+	minMaxPacks     = 1000
+)
 
 func number(s string) (int, error) {
 	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -81,15 +87,19 @@ func Load() (Config, error) {
 		DefaultRealname: "WebIRC", CTCPVersion: models.DefaultCTCPVersion,
 		ChatlogAutoExportOnClear: true, ChatlogExcludeAnnounces: true, ChatlogArchivePruned: true,
 		ChatRetentionIncludeArchives: false,
+		PackSnapshotEnabled:          true, PackSnapshotTime: "04:10",
 	}
-	c.DBWarmup = true
-	switch strings.ToLower(strings.TrimSpace(env("WEBIRCCHAT_DB_WARMUP"))) {
-	case "0", "false", "no", "off":
-		c.DBWarmup = false
-	}
+	// WEBIRCCHAT_DB_WARMUP is deprecated and has no effect, because the pack index
+	// is no longer in the database. Any value is fine.
 	if value := env("WEBIRCCHAT_DB_CACHE_MB"); value != "" {
 		if c.DBCacheMB, err = number(value); err != nil || c.DBCacheMB < 1 {
 			return c, errors.New("invalid WEBIRCCHAT_DB_CACHE_MB")
+		}
+	}
+	c.MaxPacks = defaultMaxPacks
+	if value := env("WEBIRCCHAT_MAX_PACKS"); value != "" {
+		if c.MaxPacks, err = number(value); err != nil || c.MaxPacks != 0 && c.MaxPacks < minMaxPacks {
+			return c, fmt.Errorf("invalid WEBIRCCHAT_MAX_PACKS: use 0 for no limit, or at least %d", minMaxPacks)
 		}
 	}
 	switch strings.ToLower(env("DCC_PASSIVE_ENABLED")) {
@@ -122,12 +132,17 @@ func Atom(s string) bool {
 
 func Line(s string) bool { return !strings.ContainsAny(s, "\r\n\x00") }
 
+var clock = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
 func ValidateSettings(s models.Settings) error {
 	if s.MaxConcurrentDownloads < 1 || s.MaxPerBot < 1 || s.SpeedLimitKBps < 0 || s.RetryCount < 0 || s.RequestTimeoutSec < 1 || s.PassivePortMin < 1 || s.PassivePortMax > 65535 || s.PassivePortMin > s.PassivePortMax {
 		return errors.New("invalid download settings")
 	}
 	if s.ChatRetentionDays < 0 || s.ChatRetentionDays > 3650 {
 		return errors.New("invalid chatRetentionDays")
+	}
+	if !clock.MatchString(s.PackSnapshotTime) {
+		return errors.New("invalid packSnapshotTime, expected HH:MM")
 	}
 	switch s.AutoAcceptPolicy {
 	case "requested_only", "prompt", "all":

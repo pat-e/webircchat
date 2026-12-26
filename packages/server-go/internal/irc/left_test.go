@@ -55,7 +55,18 @@ func TestLeftChannelLosesPacks(t *testing.T) {
 	m.expect("PART #bad")
 	m.sync(":me!u@h PART #bad", ":op!u@h KICK #kick me :bye")
 	m.wait(func() bool { return m.packs() == "#good good,#good shared,#kick kick" })
-	m.wait(func() bool { left, err := m.db.LeftChannels(m.id); check(t, err); return len(left) == 0 })
+	// Until the next snapshot, a crash could bring the packs back.
+	left, err := m.db.LeftChannels(m.id)
+	check(t, err)
+	if len(left) != 1 {
+		t.Fatal(left)
+	}
+	m.wait(func() bool {
+		check(t, m.db.SavePacks())
+		left, err := m.db.LeftChannels(m.id)
+		check(t, err)
+		return len(left) == 0
+	})
 	time.Sleep(1200 * time.Millisecond) // A tick later the kick still changes nothing.
 	if got := m.packs(); got != "#good good,#good shared,#kick kick" {
 		t.Fatal(got)

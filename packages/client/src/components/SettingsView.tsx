@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FileText, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
+import { AlertTriangle, Database, FileText, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
 import {
   CTCP_VERSION_PRESETS,
   DEFAULT_CTCP_VERSION,
@@ -38,6 +38,8 @@ interface Draft {
   chatlogArchivePruned: boolean;
   chatRetentionDays: number;
   chatRetentionIncludeArchives: boolean;
+  packSnapshotEnabled: boolean;
+  packSnapshotTime: string;
 }
 const toDraft = (s: PublicSettings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
@@ -66,6 +68,8 @@ const toDraft = (s: PublicSettings): Draft => ({
   chatlogArchivePruned: s.chatlogArchivePruned ?? true,
   chatRetentionDays: s.chatRetentionDays ?? 0,
   chatRetentionIncludeArchives: s.chatRetentionIncludeArchives ?? false,
+  packSnapshotEnabled: s.packSnapshotEnabled ?? true,
+  packSnapshotTime: s.packSnapshotTime ?? "04:10",
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
@@ -168,6 +172,8 @@ export function SettingsView() {
       chatlogArchivePruned: draft.chatlogArchivePruned,
       chatRetentionDays: draft.chatRetentionDays,
       chatRetentionIncludeArchives: draft.chatRetentionIncludeArchives,
+      packSnapshotEnabled: draft.packSnapshotEnabled,
+      packSnapshotTime: draft.packSnapshotTime,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
       return toast("error", "Nick, alt nick and username must not contain spaces.");
@@ -176,6 +182,7 @@ export function SettingsView() {
     for (const k of ints) if (!Number.isInteger(body[k])) return toast("error", "Enter whole numbers for the numeric fields.");
     if (!(body.speedLimitKBps >= 0)) return toast("error", "Speed limit must be 0 or more.");
     if (body.passivePortMax < body.passivePortMin) return toast("error", "Port range max must be ≥ min.");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(body.packSnapshotTime)) return toast("error", "Enter a snapshot time from 00:00 to 23:59.");
     setSaving(true);
     try {
       setState({ settings: await api.saveSettings(body) });
@@ -566,6 +573,29 @@ export function SettingsView() {
             </div>
           </Card>
 
+          <Card title="Pack index" icon={<Database size={16} className="text-emerald-400" />} className="lg:col-span-2">
+            <p className="mb-3 text-xs text-zinc-500">
+              Packs live in RAM, so announcements never write them to disk. They are always saved on a clean shutdown.
+            </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Check
+                checked={draft.packSnapshotEnabled}
+                onChange={(v) => set("packSnapshotEnabled", v)}
+                label="Daily pack index snapshot"
+                hint="Limits what a crash or power cut can lose to one day. Skipped if nothing changed."
+              />
+              <Field label="Snapshot time" hint="In the server's time zone (TZ)">
+                <input
+                  className={inputCls}
+                  type="time"
+                  value={draft.packSnapshotTime}
+                  disabled={!draft.packSnapshotEnabled}
+                  onChange={(e) => set("packSnapshotTime", e.target.value)}
+                />
+              </Field>
+            </div>
+          </Card>
+
           <div className="flex items-center justify-end gap-2 pt-1 lg:col-span-2">
             {dirty && (
               <Btn
@@ -613,7 +643,7 @@ export function SettingsView() {
             <AlertTriangle size={20} className="mt-0.5 shrink-0 text-red-400" />
             <div className="space-y-2">
               <p>
-                This deletes all saved <strong>networks, chat history, alerts, pending download queue, and preferences</strong>{" "}
+                This deletes all saved <strong>networks, chat history, alerts, pack index, pending download queue, and preferences</strong>{" "}
                 in <code className="text-zinc-200">/config</code>, then launches the first-start setup guide.
               </p>
               <p className="text-xs text-zinc-400">

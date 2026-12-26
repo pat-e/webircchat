@@ -38,7 +38,7 @@ func TestConvertsOldDatabaseOnce(t *testing.T) {
 	}
 	files, err := os.ReadDir(c.ConfigDir)
 	check(t, err)
-	if len(files) != 1 {
+	if len(files) != 2 { // The database and the pack index.
 		t.Fatal(files)
 	}
 }
@@ -46,31 +46,27 @@ func TestConvertsOldDatabaseOnce(t *testing.T) {
 func TestShrink(t *testing.T) {
 	t.Parallel()
 	c := conf(t)
+	c.History = 1 << 20
 	d := open(t, c)
 	n := network(t, d)
 	const total = 4000
-	var batch []models.Message
-	for i := range total {
-		batch = append(batch, models.Message{NetworkID: n.ID, Target: fmt.Sprintf("#%d", i%10), DetectedPacks: []models.Pack{{Bot: "Bot", PackNumber: i, Filename: fmt.Sprintf("%x.%x.1080p.WEB.x264-GRP.mkv", i*7919, i*104729)}}})
+	batch := make([]models.Message, total)
+	for i := range batch {
+		batch[i] = models.Message{NetworkID: n.ID, Target: fmt.Sprintf("#%d", i%10), Text: strings.Repeat(fmt.Sprintf("%x ", i*7919), 30)}
 	}
-	_, err := d.insertMessages(batch)
+	_, err := d.SaveMessagesBatch(batch)
 	check(t, err)
-	_, err = d.sql.Exec("DELETE FROM messages")
-	check(t, err)
-	check(t, d.Shrink(t.Context(), 0, 0))
-	full, unused, err := d.usage()
+	full, unused, err := usage(d.reader)
 	check(t, err)
 	if unused > full/10 {
 		t.Fatal("a clean database counts as unused", unused, full)
 	}
-	for ch := 1; ch < 10; ch++ {
-		_, err = d.DropPacks(PackFacet{NetworkID: n.ID, Channel: fmt.Sprintf("#%d", ch), Bot: "Bot"}, "", total)
-		check(t, err)
-	}
-	size, unused, err := d.usage()
+	_, err = d.sql.Exec("DELETE FROM messages WHERE target != '#0'")
+	check(t, err)
+	size, unused, err := usage(d.reader)
 	check(t, err)
 	check(t, d.Shrink(t.Context(), unused+1, 0))
-	if same, _, err := d.usage(); err != nil || same != size {
+	if same, _, err := usage(d.reader); err != nil || same != size {
 		t.Fatal("shrunk below the threshold", same, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -89,7 +85,8 @@ func TestShrink(t *testing.T) {
 			running = false
 		default:
 			added++
-			addPacks(t, d, n.ID, "#new", "New", added, "new.zip")
+			_, err := d.Message(models.Message{NetworkID: n.ID, Target: "#new"})
+			check(t, err)
 		}
 	}
 	_, err = d.sql.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -97,12 +94,11 @@ func TestShrink(t *testing.T) {
 	info, err := os.Stat(filepath.Join(c.ConfigDir, "webircchat.db"))
 	check(t, err)
 	if added == 0 || info.Size() > full/3 {
-		t.Fatalf("%d of %d bytes left, %d packs added", info.Size(), full, added)
+		t.Fatalf("%d of %d bytes left, %d messages added", info.Size(), full, added)
 	}
-	if count, err := d.PackCount(); err != nil || count != total/10+added {
-		t.Fatal(count, err)
+	if got := rows(t, d, "messages"); got != total/10+added {
+		t.Fatal(got)
 	}
-	integrity(t, d)
 	if got := pragma(t, d, "integrity_check"); got != "ok" {
 		t.Fatal(got)
 	}

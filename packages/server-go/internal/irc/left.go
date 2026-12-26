@@ -35,16 +35,10 @@ func (s *Store) left(id, channel string) {
 func (s *Store) forgetLeft(id, channel string) {
 	key := strings.ToLower(channel)
 	s.mu.Lock()
-	n := s.networks[id]
-	known := false
-	if n != nil {
-		_, known = n.left[key]
+	if n := s.networks[id]; n != nil {
 		delete(n.left, key)
 	}
 	s.mu.Unlock()
-	if !known {
-		return
-	}
 	if err := s.db.ClearLeft(id, key); err != nil {
 		slog.Warn("Cannot forget a left channel", "channel", channel, "error", err)
 	}
@@ -134,8 +128,10 @@ func (c *connection) pruneLeft(now time.Time) {
 		s.mu.Unlock()
 		return
 	}
-	s.forgetLeft(c.ID, channel)
-	s.db.RequestShrink()
+	s.mu.Lock()
+	delete(n.left, channel)
+	s.mu.Unlock()
+	s.db.ClearLeftOnSave(c.ID, channel)
 }
 
 // otherChannel returns a joined channel that the bot is in.

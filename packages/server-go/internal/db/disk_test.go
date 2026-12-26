@@ -1,11 +1,12 @@
 package db
 
 import (
-	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,47 +15,15 @@ import (
 )
 
 func TestWriterCache(t *testing.T) {
-	const gb = 1 << 30
-	for _, c := range []struct {
-		configured int
-		total      uint64
-		want       int
-	}{{0, 0, 128}, {0, 31 * gb, 128}, {0, 2 * gb, 128}, {0, gb, 128}, {0, gb / 2, 64}, {0, gb / 16, 16}, {100, gb, 100}, {200, gb, 200}, {900, gb, 256}, {1, gb, 16}} {
-		if got := writerCache(c.configured, c.total); got != c.want {
-			t.Errorf("%+v: got %d", c, got)
+	for configured, want := range map[int]int{0: 16, 1: 16, 16: 16, 100: 100, 256: 256, 900: 256} {
+		if got := writerCache(configured); got != want {
+			t.Errorf("%d: got %d", configured, got)
 		}
 	}
 	c := conf(t)
 	c.DBCacheMB = 64
 	if got := pragma(t, open(t, c), "cache_size"); got != "-65536" {
 		t.Fatal(got)
-	}
-	if total, available := memory(); total == 0 || available == 0 || available > total {
-		t.Fatal(total, available)
-	}
-}
-
-func TestWarm(t *testing.T) {
-	d := open(t, conf(t))
-	size, err := d.warm(t.Context(), 1<<40)
-	if err != nil || size == 0 {
-		t.Fatal(size, err)
-	}
-	if _, err = d.warm(t.Context(), uint64(size)); err != errWarmMemory {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); d.KeepWarm(ctx); d.KeepCheckpointed(ctx) }()
-	time.Sleep(10 * time.Millisecond)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("does not stop")
-	}
-	if _, err = d.warm(ctx, 1<<40); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
 	}
 }
 
@@ -66,7 +35,8 @@ func TestCheckpointKeepsTheLogShort(t *testing.T) {
 	log := filepath.Join(c.ConfigDir, "webircchat.db-wal")
 	fill := func() {
 		for i := range 400 {
-			addPacks(t, d, n.ID, "#a", fmt.Sprint("Bot", i%20), i, fmt.Sprintf("%x.zip", i*7919))
+			_, err := d.Message(models.Message{NetworkID: n.ID, Target: "#a", Text: strings.Repeat(fmt.Sprintf("%x ", i*7919), 100)})
+			check(t, err)
 		}
 	}
 	fill()
@@ -158,8 +128,12 @@ func TestRepeatedAnnouncements(t *testing.T) {
 		t.Helper()
 		_, err := d.Message(models.Message{NetworkID: n.ID, Target: channel, Timestamp: at, DetectedPacks: []models.Pack{{Bot: "Bot", PackNumber: 1, Filename: name, Size: size}}})
 		check(t, err)
-		check(t, d.sql.QueryRow("SELECT updatedAt FROM channel_packs WHERE filename=? AND channel=? AND sizeText=?", name, channel, size).Scan(&updated))
-		return updated - start
+		found, err := d.Search("")
+		check(t, err)
+		if len(found) != 1 || found[0].Filename != name || found[0].Channel != channel || *found[0].Size != size {
+			t.Fatal(found)
+		}
+		return found[0].UpdatedAt - start
 	}
 	for _, step := range []struct {
 		hours               int64
@@ -187,19 +161,45 @@ func TestPruningWaitsForSlack(t *testing.T) {
 	c.History = 100
 	d := open(t, c)
 	n := network(t, d)
-	calls := map[bool]int{}
-	d.OnPrune = func(p Pruned) error { calls[p.Noise]++; return nil }
+	calls := 0
+	d.OnPrune = func(Pruned) error { calls++; return nil }
 	for range 1000 {
 		_, err := d.Message(models.Message{NetworkID: n.ID, Target: "#a", Type: "privmsg"})
 		check(t, err)
-		_, err = d.Message(models.Message{NetworkID: n.ID, Target: "#a", Type: "privmsg", IsAnnounce: true})
-		check(t, err)
 	}
-	if calls[false] == 0 || calls[false] > 20 || calls[true] > 20 {
+	if calls == 0 || calls > 20 {
 		t.Fatal(calls)
 	}
-	if rows, err := d.History(n.ID, "#a", 1<<50, 5000); err != nil || len(rows) > 300 {
+	if rows, err := d.History(n.ID, "#a", 1<<50, 5000); err != nil || len(rows) > 150 {
 		t.Fatal(len(rows), err)
+	}
+}
+
+func TestCheckpointOfNoiseWritesNothing(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	n := network(t, d)
+	files := func() string {
+		t.Helper()
+		_, err := d.checkpoint(t.Context())
+		check(t, err)
+		state := ""
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			path := filepath.Join(c.ConfigDir, "webircchat.db"+suffix)
+			info, err := os.Stat(path)
+			check(t, err)
+			data, err := os.ReadFile(path)
+			check(t, err)
+			state += fmt.Sprintf("%s %x ", info.ModTime(), sha256.Sum256(data))
+		}
+		return state
+	}
+	files() // This one copies the network.
+	before := files()
+	_, err := d.SaveMessagesBatch([]models.Message{{NetworkID: n.ID, Target: "#a", IsAnnounce: true}, {NetworkID: n.ID, Target: "#a", Type: "join"}})
+	check(t, err)
+	if files() != before {
+		t.Fatal("wrote to disk")
 	}
 }
 

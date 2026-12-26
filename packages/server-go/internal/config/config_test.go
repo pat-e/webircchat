@@ -7,7 +7,7 @@ import (
 )
 
 func clearEnv(t *testing.T) {
-	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR DEBUG_LOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH WEBIRCCHAT_DB_WARMUP WEBIRCCHAT_DB_CACHE_MB") {
+	for _, key := range strings.Fields("NODE_ENV PORT HOST CONFIG_DIR DOWNLOAD_DIR INCOMPLETE_DIR CHATLOG_DIR DEBUG_LOG_DIR BASE_PATH HISTORY_LIMIT DCC_PASSIVE_ENABLED DCC_PUBLIC_IP DCC_PASSIVE_PORT_MIN DCC_PASSIVE_PORT_MAX WEBIRC_USERNAME WEBIRC_PASSWORD AUTH_USERNAME AUTH_PASSWORD EXTERNAL_AUTH WEBIRCCHAT_DB_WARMUP WEBIRCCHAT_DB_CACHE_MB WEBIRCCHAT_MAX_PACKS") {
 		t.Setenv(key, "")
 	}
 }
@@ -83,18 +83,44 @@ func TestInvalidConfig(t *testing.T) {
 
 func TestDatabaseOptions(t *testing.T) {
 	clearEnv(t)
-	if c, err := Load(); err != nil || !c.DBWarmup || c.DBCacheMB != 0 {
+	if c, err := Load(); err != nil || c.DBCacheMB != 0 || c.MaxPacks != 1_000_000 {
 		t.Fatal(c, err)
 	}
-	t.Setenv("WEBIRCCHAT_DB_WARMUP", "0")
+	t.Setenv("WEBIRCCHAT_DB_WARMUP", "ignored")
+	t.Setenv("WEBIRCCHAT_MAX_PACKS", "1000")
 	t.Setenv("WEBIRCCHAT_DB_CACHE_MB", "64")
-	if c, err := Load(); err != nil || c.DBWarmup || c.DBCacheMB != 64 {
+	if c, err := Load(); err != nil || c.DBCacheMB != 64 || c.MaxPacks != 1000 {
 		t.Fatal(c, err)
 	}
 	for _, bad := range []string{"0", "-1", "big"} {
 		t.Setenv("WEBIRCCHAT_DB_CACHE_MB", bad)
 		if _, err := Load(); err == nil {
 			t.Fatal(bad)
+		}
+	}
+	t.Setenv("WEBIRCCHAT_DB_CACHE_MB", "")
+	t.Setenv("WEBIRCCHAT_MAX_PACKS", "0")
+	if c, err := Load(); err != nil || c.MaxPacks != 0 {
+		t.Fatal(c, err)
+	}
+	for _, bad := range []string{"-1", "999", "1.5", "many"} {
+		t.Setenv("WEBIRCCHAT_MAX_PACKS", bad)
+		if _, err := Load(); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestSnapshotTime(t *testing.T) {
+	clearEnv(t)
+	c, err := Load()
+	if err != nil || !c.Defaults.PackSnapshotEnabled || c.Defaults.PackSnapshotTime != "04:10" {
+		t.Fatal(c.Defaults, err)
+	}
+	for value, valid := range map[string]bool{"00:00": true, "19:09": true, "23:59": true, "24:00": false, "23:60": false, "4:10": false, "04:10:00": false, "0410": false, " 04:10": false, "04:10\n": false, "٠٤:١٠": false, "": false} {
+		c.Defaults.PackSnapshotTime = value
+		if (ValidateSettings(c.Defaults) == nil) != valid {
+			t.Errorf("%q", value)
 		}
 	}
 }
