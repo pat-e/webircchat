@@ -168,6 +168,8 @@ type SettingsFields struct {
 	PackSnapshotEnabled          bool    `json:"packSnapshotEnabled"`
 	// PackSnapshotTime is "HH:MM" in the time zone of the server.
 	PackSnapshotTime string `json:"packSnapshotTime"`
+	// PackMaxAgeDays removes packs that were not announced for so long. 0 keeps them.
+	PackMaxAgeDays int `json:"packMaxAgeDays"`
 }
 
 type Settings struct {

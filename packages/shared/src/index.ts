@@ -180,6 +180,8 @@ export interface Settings {
   packSnapshotEnabled: boolean;
   /** "HH:MM" in the time zone of the server. */
   packSnapshotTime: string;
+  /** Remove packs that were not announced for so many days. 0 keeps them. */
+  packMaxAgeDays: number;
 }
 export type PublicSettings = Omit<Settings, "defaultNickServPassword"> & {
   hasDefaultNickServPassword: boolean;

@@ -40,6 +40,7 @@ interface Draft {
   chatRetentionIncludeArchives: boolean;
   packSnapshotEnabled: boolean;
   packSnapshotTime: string;
+  packMaxAgeDays: number;
 }
 const toDraft = (s: PublicSettings): Draft => ({
   maxConcurrentDownloads: String(s.maxConcurrentDownloads),
@@ -70,6 +71,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   chatRetentionIncludeArchives: s.chatRetentionIncludeArchives ?? false,
   packSnapshotEnabled: s.packSnapshotEnabled ?? true,
   packSnapshotTime: s.packSnapshotTime ?? "04:10",
+  packMaxAgeDays: s.packMaxAgeDays ?? 0,
 });
 
 const POLICIES: { id: Settings["autoAcceptPolicy"]; label: string; hint: string }[] = [
@@ -84,6 +86,13 @@ const RETENTION = [
   { days: 7, label: "1 week" },
   { days: 30, label: "1 month" },
   { days: 90, label: "3 months" },
+];
+
+const PACK_MAX_AGE = [
+  { days: 0, label: "Off (default)" },
+  { days: 30, label: "30 days" },
+  { days: 60, label: "60 days" },
+  { days: 90, label: "90 days" },
 ];
 
 export function SettingsView() {
@@ -174,6 +183,7 @@ export function SettingsView() {
       chatRetentionIncludeArchives: draft.chatRetentionIncludeArchives,
       packSnapshotEnabled: draft.packSnapshotEnabled,
       packSnapshotTime: draft.packSnapshotTime,
+      packMaxAgeDays: draft.packMaxAgeDays,
     };
     if (/\s/.test(body.defaultNick) || /\s/.test(body.defaultAltNick) || /\s/.test(body.defaultUsername)) {
       return toast("error", "Nick, alt nick and username must not contain spaces.");
@@ -589,9 +599,24 @@ export function SettingsView() {
                   className={inputCls}
                   type="time"
                   value={draft.packSnapshotTime}
-                  disabled={!draft.packSnapshotEnabled}
+                  // Old packs are removed at this time as well.
+                  disabled={!draft.packSnapshotEnabled && !draft.packMaxAgeDays}
                   onChange={(e) => set("packSnapshotTime", e.target.value)}
                 />
+              </Field>
+              <Field
+                label="Remove unannounced packs after"
+                hint="Archive bots can keep packs online for months without announcing them again, so Off is safest unless you want stale listings removed."
+              >
+                <select className={inputCls} value={draft.packMaxAgeDays} onChange={(e) => set("packMaxAgeDays", Number(e.target.value))}>
+                  {PACK_MAX_AGE.map((r) => (
+                    <option key={r.days} value={r.days}>{r.label}</option>
+                  ))}
+                  {/* The API accepts any number of days. */}
+                  {!PACK_MAX_AGE.some((r) => r.days === draft.packMaxAgeDays) && (
+                    <option value={draft.packMaxAgeDays}>{draft.packMaxAgeDays} days</option>
+                  )}
+                </select>
               </Field>
             </div>
           </Card>

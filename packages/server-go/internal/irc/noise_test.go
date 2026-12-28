@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"webircchat/internal/models"
 	"webircchat/internal/packs"
 )
 
@@ -111,5 +112,56 @@ func TestSweepAndClearIncludeNoise(t *testing.T) {
 	// The notice of the cleared chat gets no file.
 	if exported := files(t, s); len(exported) != 2 {
 		t.Fatal(exported)
+	}
+}
+
+func TestRemovalAnnounces(t *testing.T) {
+	dir := t.TempDir()
+	s, d, _, id := setupIn(t, dir, true)
+	for _, bot := range []string{"Bot", "Other"} {
+		for n := range 5 {
+			check(t, s.Log(id, "#xdcc", "privmsg", bot, fmt.Sprintf("#%d  5x [1.5G] %s.File.%d.mkv", n+1, bot, n+1)))
+		}
+	}
+	check(t, s.batch.Flush())
+	check(t, d.SavePacks())
+	before := configFiles(t, dir)
+	lines := []string{
+		"\x0304removed\x0f - \x02#1\x02 - Bot.File.1.mkv (file deleted)", "Removed Pack 2 [Bot.File.2.mkv]", "me: [Pack 3] removed",
+		"removed - 176 packs (files deleted)", "removed - 1 pack (file deleted)", "removed - #99 - me.mkv (file deleted)",
+	}
+	for _, line := range lines {
+		check(t, s.Log(id, "#xdcc", "privmsg", "bOT", line))
+	}
+	check(t, s.batch.Flush())
+	for _, bot := range []string{"Bot", "Other"} {
+		for n := 1; n <= 5; n++ {
+			if _, _, err := d.PackInfo(id, bot, n); (err == nil) != (bot == "Other" || n > 3) {
+				t.Error(bot, n, err)
+			}
+		}
+	}
+	if after := configFiles(t, dir); after != before {
+		t.Fatalf("wrote to disk\n%s\n%s", before, after)
+	}
+	if b := buffer(t, s, id, "#xdcc"); b.AnnounceUnread != b.Unread || b.Mentions != 0 {
+		t.Fatal(b.Unread, b.AnnounceUnread, b.Mentions)
+	}
+	rows, err := s.History(id, "#xdcc", 1<<50, 100)
+	check(t, err)
+	if len(rows) != 10+len(lines) {
+		t.Fatal(len(rows))
+	}
+	rows, err = s.FilteredHistory(id, "#xdcc", 1<<50, 100, models.HistoryFilter{HideAnnounces: true})
+	check(t, err)
+	if len(rows) != 0 {
+		t.Fatal(rows)
+	}
+	// Chat about a removal, and a private message, change nothing.
+	check(t, s.Log(id, "#xdcc", "privmsg", "Other", "I removed #1 from my list"))
+	check(t, s.Log(id, "Other", "privmsg", "Other", "removed - #1 - file.mkv"))
+	check(t, s.batch.Flush())
+	if _, _, err := d.PackInfo(id, "Other", 1); err != nil {
+		t.Fatal(err)
 	}
 }

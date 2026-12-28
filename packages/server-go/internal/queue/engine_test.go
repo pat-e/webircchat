@@ -987,3 +987,79 @@ func TestBotAbortWhileWaiting(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func (f *fixture) announce(bot string, numbers ...int) {
+	f.t.Helper()
+	m := models.Message{NetworkID: f.net, Target: "#a", Type: "privmsg", FromNick: bot, IsAnnounce: true, Timestamp: now()}
+	for _, n := range numbers {
+		m.DetectedPacks = append(m.DetectedPacks, models.Pack{Bot: bot, PackNumber: n, Filename: fmt.Sprint(bot, n)})
+	}
+	_, err := f.db.Message(m)
+	check(f.t, err)
+}
+
+func (f *fixture) indexed(bot string, number int) bool {
+	_, _, err := f.db.PackInfo(f.net, bot, number)
+	return err == nil
+}
+
+func TestMissingPackLeavesIndex(t *testing.T) {
+	for _, notice := range []string{"** \x02Invalid Pack Number\x02, Try Again", "No such pack", "Pack #5 does not exist"} {
+		t.Run(notice, func(t *testing.T) {
+			f, _ := ready(t)
+			f.announce("Bot", 4, 5)
+			f.announce("Other", 5)
+			id := f.add(5).ID
+			f.HandleNotice(f.net, "Other", notice)
+			if !f.indexed("Bot", 5) || !f.indexed("Other", 5) {
+				t.Fatal("removed for another bot")
+			}
+			f.HandleNotice(f.net, "bot", notice)
+			if v := f.get(id); v.Status != "failed" || v.Retries != 0 {
+				t.Fatal(v)
+			}
+			if f.indexed("Bot", 5) || !f.indexed("Bot", 4) || !f.indexed("Other", 5) {
+				t.Fatal("wrong packs removed")
+			}
+		})
+	}
+}
+
+func TestOtherNoticesKeepIndex(t *testing.T) {
+	for _, notice := range []string{
+		"** All Slots Full, Added you to the main queue for pack 5 in position 3", "Queue full, try again later", "You are banned",
+		"Request throttled, please wait 30 seconds", "** Closing Connection: DCC Timeout (180 Sec Timeout)", "Unknown command",
+		"Pack #5 not found in queue", "Pack #4 does not exist", "You already requested that pack",
+	} {
+		t.Run(notice, func(t *testing.T) {
+			f, _ := ready(t)
+			f.announce("Bot", 4, 5)
+			f.add(5)
+			f.HandleNotice(f.net, "Bot", notice)
+			f.expire()
+			if !f.indexed("Bot", 5) || !f.indexed("Bot", 4) {
+				t.Fatal("removed")
+			}
+		})
+	}
+}
+
+func TestMissingPackAmongSeveral(t *testing.T) {
+	f, _ := ready(t)
+	f.settings(map[string]any{"maxPerBot": 2})
+	f.announce("Bot", 4, 5)
+	first, second := f.add(4).ID, f.add(5).ID
+	f.reach(second, "requesting")
+	f.HandleNotice(f.net, "Bot", "Pack #5 does not exist")
+	if f.get(first).Status != "requesting" || f.get(second).Status != "failed" || !f.indexed("Bot", 4) || f.indexed("Bot", 5) {
+		t.Fatal(f.Transfers())
+	}
+	_, err := f.Retry(second)
+	check(t, err)
+	f.reach(second, "requesting")
+	f.announce("Bot", 5)
+	f.HandleNotice(f.net, "Bot", "Invalid Pack Number") // Nobody knows which one.
+	if !f.indexed("Bot", 4) || !f.indexed("Bot", 5) {
+		t.Fatal("guessed")
+	}
+}

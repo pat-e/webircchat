@@ -58,6 +58,7 @@ export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   const clean = text
     .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")
     .trim();
+  if (REMOVAL_RES.some((re) => re.test(clean))) return [];
   const m = clean.match(
     /^[^\w#\[/]*\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$/i,
   );
@@ -86,6 +87,14 @@ function isNukeAnnounce(clean: string): boolean {
   return /[._-]/.test(release);
 }
 
+// Keep these in line with removedPack and removedPacks in the server's parser.go.
+const REMOVAL_RES = [
+  /^removed\s+-\s+#0*[1-9]\d*(?:\s+-\s+\S.*)?$/i,
+  /^removed\s+pack\s+#?0*[1-9]\d*(?:\s+\[.+\]|\s+(?:-\s+)?\S+\.\w{2,4}|\s+-\s+\S.*\.\w{2,4})?(?:\s+\(files?\s+\w+\))?$/i,
+  /^(?:[^\s:]+:\s+)?\[pack\s+#?0*[1-9]\d*\]\s+removed(?:\s+\(files?\s+\w+\))?$/i,
+  /^removed\s+-\s+\d+\s+packs?(?:\s+\([^()]*\))?$/i,
+];
+
 const ANNOUNCE_RE =
   /\b(?:total offered|to request a file,? type|packs offered|xdcc\s+(?:s?send|s?batch|list|info|stop|queue)|bandwidth usage|slots? open)\b|^(?:\*+\s*)?(?:for a listing|to stop this listing|to request details|total transferred|current bandwidth|record bandwidth)\b|^SUBS:\s+Found\s+\d+\s+Online\s+Users?\s+With\s+Subscriptions?\s+for\b/i;
 export function isXdccAnnounce(m: {
@@ -101,6 +110,7 @@ export function isXdccAnnounce(m: {
   return (
     ANNOUNCE_RE.test(clean) ||
     /^\*{2,}\s+\S[\s\S]*\s+\*{2,}$/.test(clean) ||
-    isNukeAnnounce(clean)
+    isNukeAnnounce(clean) ||
+    REMOVAL_RES.some((re) => re.test(clean))
   );
 }

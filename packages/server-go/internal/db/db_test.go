@@ -122,14 +122,15 @@ func TestSettingsAndNetworks(t *testing.T) {
 	check(t, d.Close())
 	d = open(t, c)
 	s = d.Settings()
-	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 || !s.PackSnapshotEnabled || s.PackSnapshotTime != "04:10" {
+	if !s.ChatlogAutoExportOnClear || !s.ChatlogExcludeAnnounces || s.ChatRetentionDays != 0 || !s.PackSnapshotEnabled || s.PackSnapshotTime != "04:10" || s.PackMaxAgeDays != 0 {
 		t.Fatal(s)
 	}
 	if s.MaxPerBot != 5 || s.DefaultUsername != n.Username || s.DefaultNickServPassword != "secret" || s.DebugShowPasswords || !s.DebugLogEnabled {
 		t.Fatal(s)
 	}
 	for _, body := range []string{`{"defaultNick":"bad nick"}`, `{"maxPerBot":0}`, `{"autoExtract":null}`, `{"bogus":true}`, `{"publicIp":"::1"}`, `{"chatRetentionDays":-1}`, `{"chatRetentionDays":3651}`, `{"chatRetentionDays":1.5}`, `{"chatlogExcludeAnnounces":null}`,
-		`{"packSnapshotTime":""}`, `{"packSnapshotTime":"24:00"}`, `{"packSnapshotTime":"4:10"}`, `{"packSnapshotTime":"04:60"}`, `{"packSnapshotTime":"04:10\n"}`, `{"packSnapshotTime":null}`, `{"packSnapshotEnabled":"yes"}`} {
+		`{"packSnapshotTime":""}`, `{"packSnapshotTime":"24:00"}`, `{"packSnapshotTime":"4:10"}`, `{"packSnapshotTime":"04:60"}`, `{"packSnapshotTime":"04:10\n"}`, `{"packSnapshotTime":null}`, `{"packSnapshotEnabled":"yes"}`,
+		`{"packMaxAgeDays":-1}`, `{"packMaxAgeDays":3651}`, `{"packMaxAgeDays":1.5}`, `{"packMaxAgeDays":null}`} {
 		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
 			t.Error(body)
 		}

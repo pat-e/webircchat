@@ -226,10 +226,12 @@ func (x *Index) put(v Pack) {
 	x.generation++
 }
 
-// Announcement is one message in a channel. It can remove a nuked release, add
-// packs, or both.
+// Announcement is one message in a channel. It can remove a nuked release or one
+// pack of a bot, and add packs.
 type Announcement struct {
 	NetworkID, Channel, Nuked string
+	Bot                       string // the sender, for Removed
+	Removed                   int    // a pack number, or 0
 	Packs                     []models.Pack
 	Timestamp                 int64
 }
@@ -245,11 +247,37 @@ func (x *Index) Apply(list []Announcement) {
 		if a.Nuked != "" {
 			x.nuke(a.NetworkID, a.Channel, a.Nuked)
 		}
+		if a.Removed > 0 {
+			x.removePack(a.NetworkID, a.Bot, a.Removed)
+		}
 		for _, p := range a.Packs {
 			x.put(Pack{NetworkID: a.NetworkID, Channel: a.Channel, Pack: p, UpdatedAt: a.Timestamp})
 		}
 	}
 	x.evict()
+}
+
+// RemovePack removes one pack of a bot and reports whether it was known.
+func (x *Index) RemovePack(network, bot string, number int) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.removePack(network, bot, number)
+}
+
+func (x *Index) removePack(network, bot string, number int) bool {
+	slot, known := x.bots[botKey{network, Fold(bot)}][number]
+	if known {
+		x.remove(slot)
+	}
+	return known
+}
+
+// PruneOlderThan removes the packs that were last announced before a time in
+// milliseconds, and returns their number. It keeps packs without a time.
+func (x *Index) PruneOlderThan(cutoffUnixMs int64) int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.removeWhere(func(p *pack) bool { return p.updatedAt > 0 && p.updatedAt < cutoffUnixMs })
 }
 
 // nuke removes a release from a channel, with any file extension.

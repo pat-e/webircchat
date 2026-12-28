@@ -96,8 +96,9 @@ func (d *DB) addMessages(batch []models.Message) (due []Buffer, dropped map[Buff
 		isChannel := strings.HasPrefix(m.Target, "#") || strings.HasPrefix(m.Target, "&")
 		if isChannel && (m.Type == "privmsg" || m.Type == "notice") {
 			a.Nuked = parser.ParseNukedRelease(m.Text)
+			a.Bot, a.Removed = m.FromNick, parser.ParseRemovedPack(m.Text)
 		}
-		if a.Nuked != "" || len(a.Packs) > 0 {
+		if a.Nuked != "" || a.Removed > 0 || len(a.Packs) > 0 {
 			announcements = append(announcements, a)
 		}
 	}

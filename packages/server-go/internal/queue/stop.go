@@ -97,7 +97,7 @@ func sameName(a, b string) bool {
 // aboutStopped reports whether a notice concerns a transfer that was ended here.
 func (q *Queue) aboutStopped(networkID, bot, text string) bool {
 	aborted := botAbort.MatchString(text)
-	if noPack.MatchString(text) || !aborted && !farewell.MatchString(text) {
+	if isNoPack(text) || !aborted && !farewell.MatchString(text) {
 		return false
 	}
 	if time.Now().Before(q.quiet[botKey(networkID, bot)]) {

@@ -20,6 +20,7 @@ import (
 	"webircchat/internal/extractor"
 	"webircchat/internal/fsutil"
 	"webircchat/internal/models"
+	"webircchat/internal/parser"
 )
 
 // live is the state of a transfer that does not survive a restart.
@@ -241,6 +242,12 @@ var (
 	botPosition = regexp.MustCompile(`(?i)position\D{0,15}(\d+)`)
 )
 
+// isNoPack reports whether a bot cannot send a pack that was requested.
+func isNoPack(text string) bool {
+	_, missing := parser.ParseMissingPack(text)
+	return missing || noPack.MatchString(text)
+}
+
 // HandleNotice reads a bot's private answer to a request.
 func (q *Queue) HandleNotice(networkID, bot, text string) {
 	q.mu.Lock()
@@ -254,17 +261,30 @@ func (q *Queue) HandleNotice(networkID, bot, text string) {
 		}
 		return
 	}
-	i := slices.IndexFunc(q.items, func(t models.Transfer) bool {
-		return from(t, networkID, bot) && q.waitingForBot(t)
-	})
+	number, missing := parser.ParseMissingPack(text)
+	i, waiting := -1, 0
+	for j, t := range q.items {
+		if !from(t, networkID, bot) || !q.waitingForBot(t) {
+			continue
+		}
+		waiting++
+		// Prefer the pack that the bot names over the first one.
+		if i < 0 || number > 0 && t.PackNumber == number && q.items[i].PackNumber != number {
+			i = j
+		}
+	}
 	if i < 0 {
 		return
 	}
 	id, requesting := q.items[i].ID, q.items[i].Status == "requesting"
 	switch {
-	case noPack.MatchString(text):
+	case isNoPack(text):
 		if q.Debug.Enabled() {
 			q.Debug.Log("QUEUE", networkID, "noPack from %s id=%s", bot, id)
+		}
+		// Do not guess which of several packs is gone.
+		if pack := q.items[i].PackNumber; missing && pack > 0 && (number == pack || number == 0 && waiting == 1) {
+			q.db.RemovePack(networkID, bot, pack)
 		}
 		q.fail(i, text, false)
 	case requesting && q.usesSSL(id) && noSSL.MatchString(text):

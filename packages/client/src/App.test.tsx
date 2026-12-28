@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10" },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10", packMaxAgeDays: 0 },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -1528,6 +1528,40 @@ it("saves the pack snapshot schedule", async () => {
   await click("Save");
   expect(lastPayload("/settings")).toMatchObject(saved);
   expect([toggle.checked, time.value, time.disabled]).toEqual([false, "23:45", true]);
+});
+
+it("saves the age limit for unannounced packs", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "settings", nickServModal: null, firstRunOpen: false, settings: state.settings as never });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const label = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith("Remove unannounced packs after"))!;
+  const select = label.querySelector("select")!;
+  const time = host.querySelector<HTMLInputElement>('input[type="time"]')!;
+  const options = () => [...select.options].map((o) => [o.value, o.text]);
+  const standard = [["0", "Off (default)"], ["30", "30 days"], ["60", "60 days"], ["90", "90 days"]];
+  expect(select.value).toBe("0");
+  expect(options()).toEqual(standard);
+  const save = async (days: number, saved = days) => {
+    act(() => {
+      select.value = String(days);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, packSnapshotEnabled: false, packMaxAgeDays: saved }));
+    await click("Save");
+    expect(lastPayload("/settings")).toMatchObject({ packMaxAgeDays: days });
+    expect(select.value).toBe(String(saved));
+  };
+  await save(30);
+  // The time still matters without snapshots.
+  expect(time.disabled).toBe(false);
+  await save(60);
+  await save(90);
+  // A value set through the API stays selectable.
+  await save(0, 45);
+  expect(options()).toEqual([...standard, ["45", "45 days"]]);
 });
 
 const ROW = 20;

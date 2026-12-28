@@ -229,10 +229,16 @@ func TestDailySnapshots(t *testing.T) {
 		s := models.Settings{SettingsFields: models.SettingsFields{PackSnapshotEnabled: true, PackSnapshotTime: "04:10"}}
 		changed := make(chan struct{})
 		var runs []string
+		all := 0
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			daily(ctx, changed, func() models.Settings { return s }, func() { runs = append(runs, time.Now().Format("2 15:04")) })
+			daily(ctx, changed, func() models.Settings { return s }, func() {
+				// Old packs are removed even without a snapshot.
+				if all++; s.PackSnapshotEnabled {
+					runs = append(runs, time.Now().Format("2 15:04"))
+				}
+			})
 		}()
 		update := func(enabled bool, clock string) {
 			synctest.Wait()
@@ -254,6 +260,9 @@ func TestDailySnapshots(t *testing.T) {
 		next := nextSnapshot(first, "04:10")
 		for _, at := range []time.Time{next, next.AddDate(0, 0, 1), first.Add(48*time.Hour + 5*time.Minute), nextSnapshot(first.Add(96*time.Hour+6*time.Minute), "23:59")} {
 			want = append(want, at.Format("2 15:04"))
+		}
+		if all != len(want)+2 {
+			t.Fatal(all)
 		}
 		if !slices.Equal(runs, want) {
 			t.Fatalf("got %q, want %q", runs, want)
@@ -293,4 +302,54 @@ func TestNextSnapshot(t *testing.T) {
 			now = next
 		}
 	}
+}
+
+func TestOldPacksAreRemoved(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	n := network(t, d)
+	add := func(name string, number, days int) {
+		d.packs.Apply([]packs.Announcement{{NetworkID: n.ID, Channel: "#a", Timestamp: time.Now().AddDate(0, 0, -days).UnixMilli(),
+			Packs: []models.Pack{{Bot: "Bot", PackNumber: number, Filename: name}}}})
+	}
+	set := func(body string) {
+		t.Helper()
+		_, err := d.UpdateSettings(patch(t, body))
+		check(t, err)
+	}
+	expect := func(want ...string) {
+		t.Helper()
+		got := names(t, d, "")
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	file := filepath.Join(c.ConfigDir, packs.FileName)
+	add("a-new", 1, 1)
+	add("b-20", 2, 20)
+	add("c-1000", 3, 1000)
+	d.maintainPacks() // Off by default.
+	expect("a-new", "b-20", "c-1000")
+	before, err := os.ReadFile(file)
+	check(t, err)
+	set(`{"packMaxAgeDays":30,"packSnapshotEnabled":false}`)
+	d.maintainPacks()
+	expect("a-new", "b-20")
+	after, err := os.ReadFile(file)
+	check(t, err)
+	if !slices.Equal(before, after) {
+		t.Fatal("saved with snapshots off")
+	}
+	set(`{"packMaxAgeDays":14}`)
+	check(t, d.Close())
+	d = open(t, c) // Also at the start.
+	expect("a-new")
+	add("b-20", 2, 20)
+	set(`{"packSnapshotEnabled":true}`)
+	d.maintainPacks()
+	check(t, d.close()) // Like a crash, so only the snapshot counts.
+	d = open(t, c)
+	set(`{"packMaxAgeDays":0}`)
+	expect("a-new")
 }

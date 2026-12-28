@@ -8,14 +8,20 @@ import (
 	"webircchat/internal/models"
 )
 
-// KeepSnapshots saves the pack index once a day at the time from the settings,
-// until ctx ends. Close saves it as well.
+// KeepSnapshots removes old packs and saves the pack index once a day at the
+// time from the settings, until ctx ends. Each can be turned off on its own.
+// Close saves the index as well.
 func (d *DB) KeepSnapshots(ctx context.Context) {
-	daily(ctx, d.rescheduled, d.Settings, func() {
+	daily(ctx, d.rescheduled, d.Settings, d.maintainPacks)
+}
+
+func (d *DB) maintainPacks() {
+	d.pruneOldPacks()
+	if d.Settings().PackSnapshotEnabled {
 		if err := d.SavePacks(); err != nil {
 			slog.Error("Cannot save the pack index", "error", err)
 		}
-	})
+	}
 }
 
 // daily runs run at the time of day from the settings, and looks at them again
@@ -34,7 +40,7 @@ func daily(ctx context.Context, changed <-chan struct{}, settings func() models.
 			timer.Stop()
 		case <-timer.C:
 		}
-		if settings().PackSnapshotEnabled && !time.Now().Before(next) {
+		if !time.Now().Before(next) {
 			run()
 		}
 	}

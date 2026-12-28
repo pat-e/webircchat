@@ -215,3 +215,75 @@ func TestSearchParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovedPacks(t *testing.T) {
+	for text, want := range map[string]int{
+		"removed - #22301 - Superman Batman Apocalypse (2010) - 720p BdRip.mp4 (file deleted)":                            22301,
+		"\x0304removed\x0f - \x02#22301\x02 - \x0312,01Superman Batman Apocalypse (2010) - 720p BdRip.mp4 (file deleted)": 22301,
+		"removed - #7 - xdcc send #9.mkv":                       7,
+		"Removed Pack 42 [Some.File.mkv]":                       42,
+		"\x02Removed Pack 42\x02 [Some File.mkv]":               42,
+		"Removed Pack #42":                                      42,
+		"Removed Pack #42 Some.File.mkv":                        42,
+		"Removed Pack #42 - Some File.mkv":                      42,
+		"Removed Pack #42 [a.mkv] (file deleted)":               42,
+		"[Pack 42] removed":                                     42,
+		"iroffer: [Pack 42] removed":                            42,
+		"\x0303iroffer\x03: [\x02Pack 42\x02] removed":          42,
+		"removed - 176 packs (files deleted)":                   0,
+		"removed - 1 pack (file deleted)":                       0,
+		"\x0304removed\x0f - \x02176\x02 packs (files deleted)": 0,
+	} {
+		if got := ParseRemovedPack(text); got != want {
+			t.Errorf("%q: got %d, want %d", text, got, want)
+		}
+		if packs := ParsePackAnnouncements(text, "Bot"); len(packs) != 0 {
+			t.Errorf("%q: %+v", text, packs)
+		}
+		for _, kind := range []string{"privmsg", "notice", "action"} {
+			if got := IsXdccAnnounce(models.Message{Type: kind, Text: text}); got != (kind != "action") {
+				t.Errorf("%s %q: %t", kind, text, got)
+			}
+		}
+		if !IsBroadcastAnnounce(text) {
+			t.Errorf("%q can be a search reply", text)
+		}
+	}
+	for _, text := range []string{
+		"I removed #1 from my list", "removed #1 from my list", "removed - #0 - file.mkv", "Removed Pack 0",
+		"removed pack 42 from my list", "Removed pack #42 because it was broken", "removed pack 42 yesterday, sorry",
+		"someone removed pack 42", "bot removed - #5 - file.mkv", "removed - 5 people", "removed - 176 packs of cards from my desk",
+		"I got [Pack 42] removed", "[Pack 42] removed by mistake?", "who said: [Pack 42] removed", "is [Pack 42] removed?",
+		"removed packs", "removed - #99999999999999999999 - file.mkv",
+	} {
+		if got := ParseRemovedPack(text); got != 0 {
+			t.Errorf("%q: got %d", text, got)
+		}
+		if IsXdccAnnounce(models.Message{Type: "privmsg", Text: text}) {
+			t.Errorf("%q is chat", text)
+		}
+	}
+}
+
+func TestMissingPack(t *testing.T) {
+	for text, want := range map[string]int{
+		"** Invalid Pack Number, Try Again": 0, "Invalid Pack Number": 0, "\x02Invalid Pack\x02 Number": 0, "invalid pack": 0,
+		"Invalid pack, removed from queue": 0, "Invalid pack number: #5": 5, "No such pack": 0, "No such pack #5!": 5,
+		"Pack #5 does not exist": 5, "Pack 5 doesn't exist.": 5, "Pack #5 not found": 5, "Pack not found": 0,
+		"No such pack (use pack 1-500)": 0,
+	} {
+		if n, missing := ParseMissingPack(text); !missing || n != want {
+			t.Errorf("%q: %d %t", text, n, missing)
+		}
+	}
+	for _, text := range []string{
+		"** All Slots Full, Added you to the main queue for pack 5 in position 3", "Queue full, pack #5 not found in queue",
+		"Pack #5 does not exist in your queue", "Pack #5 is busy, try later", "Invalid pack password", "You are banned", "DCC timeout",
+		"You already requested that pack", "Too many requests, invalid pack", "Pack #5: file not found on disk, try again later",
+		"Request throttled", "Unknown command",
+	} {
+		if n, missing := ParseMissingPack(text); missing || n != 0 {
+			t.Errorf("%q: %d %t", text, n, missing)
+		}
+	}
+}

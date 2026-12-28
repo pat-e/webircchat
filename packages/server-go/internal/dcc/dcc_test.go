@@ -996,9 +996,11 @@ func TestMoveStatus(t *testing.T) {
 			accept := f.serve(nil)
 			f.start()
 			peer := accept()
-			peer.Write([]byte("abc"))
+			// A file of known size moves right after its last byte, so block that first.
+			peer.Write([]byte("ab"))
 			readAck(t, peer, 4)
 			unblock := f.blockMove()
+			peer.Write([]byte("c"))
 			peer.(*net.TCPConn).CloseWrite()
 			_, err := f.wait()
 			if err == nil || !strings.HasPrefix(err.Error(), "Cannot move to downloads: ") {

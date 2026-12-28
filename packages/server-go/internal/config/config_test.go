@@ -124,3 +124,17 @@ func TestSnapshotTime(t *testing.T) {
 		}
 	}
 }
+
+func TestPackMaxAge(t *testing.T) {
+	clearEnv(t)
+	c, err := Load()
+	if err != nil || c.Defaults.PackMaxAgeDays != 0 {
+		t.Fatal(c.Defaults, err)
+	}
+	for days, valid := range map[int]bool{-1: false, 0: true, 14: true, 3650: true, 3651: false} {
+		c.Defaults.PackMaxAgeDays = days
+		if (ValidateSettings(c.Defaults) == nil) != valid {
+			t.Error(days)
+		}
+	}
+}

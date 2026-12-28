@@ -87,6 +87,23 @@ func (d *DB) PruneBotPacks(id, bot, channel string, limit int) (int, error) {
 	return d.packs.PruneBot(id, bot, channel, limit), nil
 }
 
+// RemovePack deletes one pack of a bot and reports whether it was known.
+func (d *DB) RemovePack(id, bot string, number int) bool {
+	return d.packs.RemovePack(id, bot, number)
+}
+
+// pruneOldPacks deletes the packs that were not announced for as long as the
+// settings allow.
+func (d *DB) pruneOldPacks() {
+	days := d.Settings().PackMaxAgeDays
+	if days <= 0 {
+		return
+	}
+	if n := d.packs.PruneOlderThan(time.Now().AddDate(0, 0, -days).UnixMilli()); n > 0 {
+		slog.Info("Removed packs that are no longer announced", "packs", n, "days", days)
+	}
+}
+
 // SavePacks writes the pack index to disk if it has changed.
 func (d *DB) SavePacks() error {
 	d.leftMu.Lock()
@@ -177,6 +194,7 @@ func (d *DB) loadPacks(loadErr error, networks []string) (moved bool, err error)
 		known[id] = true
 	}
 	d.packs.RemoveNetworks(func(id string) bool { return known[id] })
+	d.pruneOldPacks()
 	slog.Info("Pack index loaded", "packs", d.packs.Len())
 	return moved, nil
 }

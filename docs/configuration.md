@@ -191,14 +191,15 @@ older timestamped lines from the remaining `.txt` archives.
 
 ## Pack index
 
-The entire XDCC pack index lives in RAM (~80 MB of live heap for 420,000 packs, roughly ~120 MB process RSS), so live bot announcements, `NUKED` removals, and offline-bot cleanups never touch the disk—and searches across hundreds of thousands of packs finish in a few milliseconds.
+The entire XDCC pack index lives in RAM (~80 MB of live heap for 420,000 packs, roughly ~120 MB process RSS), so live bot announcements, `NUKED` removals, bot removal lines (such as `removed - #22301 - ...` or `Removed Pack 42`), invalid-pack replies, and offline-bot cleanups never touch the disk—and searches across hundreds of thousands of packs finish in a few milliseconds. Bulk bot removal summaries (like `removed - 176 packs (files deleted)`) are also treated as bot announce noise so they stay in memory and stay hidden under your announce filter.
 
-WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automatically on clean shutdown and once a day (skipping the write if nothing has changed). If the server loses power unexpectedly, only packs announced since the last snapshot are missed and will repopulate naturally as bots announce. If `packs.bin.gz` is missing or unreadable on startup, WebIRCChat logs a warning and starts cleanly with an empty index. You can adjust or disable the daily schedule anytime under **Settings → Pack index**—changes take effect immediately without restarting.
+WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automatically on clean shutdown and once a day (skipping the write if nothing has changed). If the server loses power unexpectedly, only packs announced since the last snapshot are missed and will repopulate naturally as bots announce. If `packs.bin.gz` is missing or unreadable on startup, WebIRCChat logs a warning and starts cleanly with an empty index. You can adjust the schedule or optional stale-pack expiry anytime under **Settings → Pack index**—schedule changes take effect immediately without restarting.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `packSnapshotEnabled` | `true` | Enables the daily background snapshot (clean shutdown always saves when changed). |
-| `packSnapshotTime` | `04:10` | Daily snapshot time (`HH:MM`, `00:00`–`23:59`) in the container's `TZ`. Offset slightly past `04:00` to avoid colliding with scheduled system jobs. |
+| `packSnapshotTime` | `04:10` | Daily snapshot and expiry sweep time (`HH:MM`, `00:00`–`23:59`) in the container's `TZ`. Offset slightly past `04:00` to avoid colliding with scheduled system jobs. |
+| `packMaxAgeDays` | `0` (off) | Optional expiry for packs not re-announced in this many days (`0`–`3650`; UI offers **Off**, **30 days**, **60 days**, and **90 days**). Runs on startup and daily right before the snapshot. Because archive bots often keep packs online for months without re-announcing them, leaving this **Off** is safest unless you want stale listings pruned automatically. |
 
 ## Synced UI preferences (`ui.yml`)
 

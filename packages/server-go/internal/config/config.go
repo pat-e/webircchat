@@ -141,6 +141,9 @@ func ValidateSettings(s models.Settings) error {
 	if s.ChatRetentionDays < 0 || s.ChatRetentionDays > 3650 {
 		return errors.New("invalid chatRetentionDays")
 	}
+	if s.PackMaxAgeDays < 0 || s.PackMaxAgeDays > 3650 {
+		return errors.New("invalid packMaxAgeDays")
+	}
 	if !clock.MatchString(s.PackSnapshotTime) {
 		return errors.New("invalid packSnapshotTime, expected HH:MM")
 	}

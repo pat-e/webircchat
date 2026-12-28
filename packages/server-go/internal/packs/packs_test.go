@@ -406,3 +406,59 @@ func BenchmarkIndex(b *testing.B) {
 		}
 	})
 }
+
+func TestRemovePack(t *testing.T) {
+	x, _ := Open(t.TempDir(), 0)
+	x.Apply([]Announcement{
+		announce("n", "#a", "Bot", 1, "one", "", 1), announce("n", "#b", "Bot", 2, "two", "", 1),
+		announce("n", "#a", "Other", 1, "other", "", 1), announce("m", "#a", "Bot", 1, "network", "", 1),
+	})
+	generation := x.generation
+	if x.RemovePack("n", "Bot", 3) || x.RemovePack("n", "Nobody", 1) || x.RemovePack("x", "Bot", 1) || x.generation != generation {
+		t.Fatal("removed an unknown pack")
+	}
+	if !x.RemovePack("n", "bOT", 1) || x.RemovePack("n", "Bot", 1) || x.generation == generation {
+		t.Fatal("not removed once")
+	}
+	if got := all(t, x); len(got) != 3 {
+		t.Fatal(got)
+	}
+	// In the order of the messages: announced again after its removal.
+	x.Apply([]Announcement{{NetworkID: "n", Channel: "#a", Bot: "Other", Removed: 1}, announce("n", "#a", "Bot", 1, "again", "", 2),
+		announce("n", "#a", "Bot", 5, "gone", "", 2), {NetworkID: "n", Channel: "#a", Bot: "Bot", Removed: 5}})
+	got := all(t, x)
+	if len(got) != 3 || !strings.Contains(got[0], "network") || !strings.Contains(got[1], "again") || !strings.Contains(got[2], "two") {
+		t.Fatal(got)
+	}
+}
+
+func TestPruneOlderThan(t *testing.T) {
+	dir := t.TempDir()
+	x, _ := Open(dir, 0)
+	for i := range 100 {
+		// Pack 0 has no time.
+		x.Apply([]Announcement{announce("n", fmt.Sprint("#", i%3), fmt.Sprint("Bot", i/10), i, "file", "", int64(i))})
+	}
+	check(t, x.Save())
+	if n := x.PruneOlderThan(1); n != 0 || x.generation != x.saved {
+		t.Fatal(n)
+	}
+	if n := x.PruneOlderThan(75); n != 74 || x.generation == x.saved {
+		t.Fatal(n)
+	}
+	if got := all(t, x); len(got) != 26 {
+		t.Fatal(got)
+	}
+	if _, _, known := x.Info("n", "Bot0", 0); !known {
+		t.Fatal("removed a pack without a time")
+	}
+	if _, _, known := x.Info("n", "Bot7", 75); !known {
+		t.Fatal("removed a pack at the cutoff")
+	}
+	check(t, x.Save())
+	x, err := Open(dir, 0)
+	check(t, err)
+	if got := all(t, x); len(got) != 26 {
+		t.Fatal(got)
+	}
+}

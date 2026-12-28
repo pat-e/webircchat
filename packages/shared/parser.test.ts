@@ -106,3 +106,32 @@ it.each([
 ])("keeps non-announce %s visible", (text) => {
   expect(isXdccAnnounce({ type: "privmsg", text })).toBe(false);
 });
+
+it.each([
+  "removed - #22301 - Superman Batman Apocalypse (2010) - 720p BdRip.mp4 (file deleted)",
+  "\x0304removed\x0f - \x02#22301\x02 - \x0312,01Some File.mp4 (file deleted)",
+  "Removed Pack 42 [Some.File.mkv]",
+  "Removed Pack #42 Some.File.mkv",
+  "[Pack 42] removed",
+  "iroffer: [Pack 42] removed",
+  "removed - 176 packs (files deleted)",
+  "removed - 1 pack (file deleted)",
+])("recognizes pack removal %s", (text) => {
+  expect(isXdccAnnounce({ type: "privmsg", text })).toBe(true);
+  expect(isXdccAnnounce({ type: "notice", text })).toBe(true);
+  expect(isXdccAnnounce({ type: "action", text })).toBe(false);
+  expect(parsePackAnnouncements(text, "Bot")).toEqual([]);
+});
+
+it.each([
+  "I removed #1 from my list",
+  "removed #1 from my list",
+  "removed - #0 - file.mkv",
+  "removed pack 42 from my list",
+  "Removed pack #42 because it was broken",
+  "removed - 176 packs of cards from my desk",
+  "[Pack 42] removed by mistake?",
+  "who said: [Pack 42] removed",
+])("keeps chat about removals visible: %s", (text) => {
+  expect(isXdccAnnounce({ type: "privmsg", text })).toBe(false);
+});

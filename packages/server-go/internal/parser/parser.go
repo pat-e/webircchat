@@ -139,8 +139,62 @@ func matchRelease(pattern *regexp.Regexp, text string) string {
 	return release
 }
 
+// The whole line has to match, so that people can talk about removed packs.
+// Keep these in line with REMOVAL_RES in packages/shared/src/parser.ts.
+var (
+	removedPack = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)^removed\s+-\s+#(\d+)(?:\s+-\s+\S.*)?$`),
+		regexp.MustCompile(`(?i)^removed\s+pack\s+#?(\d+)(?:\s+\[.+\]|\s+(?:-\s+)?\S+\.\w{2,4}|\s+-\s+\S.*\.\w{2,4})?(?:\s+\(files?\s+\w+\))?$`),
+		regexp.MustCompile(`(?i)^(?:[^\s:]+:\s+)?\[pack\s+#?(\d+)\]\s+removed(?:\s+\(files?\s+\w+\))?$`),
+	}
+	removedPacks = regexp.MustCompile(`(?i)^removed\s+-\s+\d+\s+packs?(?:\s+\([^()]*\))?$`)
+)
+
+// ParseRemovedPack returns the number of the pack that a bot announces as
+// removed, or 0.
+func ParseRemovedPack(text string) int { return parseRemovedPack(clean(text)) }
+
+func parseRemovedPack(cleanText string) int {
+	for _, re := range removedPack {
+		if m := re.FindStringSubmatch(cleanText); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func isRemovalAnnounce(cleanText string) bool {
+	return removedPacks.MatchString(cleanText) || parseRemovedPack(cleanText) > 0
+}
+
+var (
+	missingPack = regexp.MustCompile(`(?i)\binvalid\s+pack(?:\s+(?:number|id))?(?:\s*[:(]?\s*#?\d+\)?)?\s*(?:$|[,.!;(-])|\bno\s+such\s+pack\b|\bpack\b.*\b(?:does\s+not|doesn'?t)\s+exist\b|\bpack\b(?:\s+number)?(?:\s*#?\d+)?(?:\s+(?:was|is))?\s+not\s+found\b`)
+	// temporary marks answers that say nothing about whether the pack exists.
+	temporary   = regexp.MustCompile(`(?i)\b(?:slots?|busy|full|throttl\w*|banned|time[d-]?\s?out|too\s+many|try\s+(?:again\s+)?later|(?:in|from)\s+(?:the|your|my)\s+(?:\w+\s+)?queue|(?:found|exist)\s+in\s+queue)\b`)
+	namedNumber = regexp.MustCompile(`(?i)\bpack(?:\s+number)?\W{0,3}(\d+)\b(\s*-\s*#?\d)?`)
+)
+
+// ParseMissingPack reports whether a bot answers that a pack does not exist. The
+// number is 0 if the answer does not name the pack.
+func ParseMissingPack(text string) (number int, missing bool) {
+	text = clean(text)
+	if !missingPack.MatchString(text) || temporary.MatchString(text) {
+		return 0, false
+	}
+	// "Pack 1-500" is the range of valid numbers.
+	if m := namedNumber.FindStringSubmatch(text); m != nil && m[2] == "" {
+		number, _ = strconv.Atoi(m[1])
+	}
+	return number, true
+}
+
 func ParsePackAnnouncements(text, bot string) []models.Pack {
 	text = clean(text)
+	if isRemovalAnnounce(text) {
+		return []models.Pack{}
+	}
 	if m := packLine.FindStringSubmatch(text); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		return []models.Pack{{Bot: bot, PackNumber: n, Size: m[2], Filename: m[3]}}
@@ -170,7 +224,7 @@ func IsXdccAnnounce(m models.Message) bool {
 		return true
 	}
 	text := clean(m.Text)
-	return announce.MatchString(text) || broadcast.MatchString(text) || matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text)
+	return announce.MatchString(text) || broadcast.MatchString(text) || matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text) || isRemovalAnnounce(text)
 }
 
 func IsSearchCommand(text string) bool { return searchCommand.MatchString(clean(text)) }
@@ -178,7 +232,7 @@ func IsSearchCommand(text string) bool { return searchCommand.MatchString(clean(
 func IsBroadcastAnnounce(text string) bool {
 	text = clean(text)
 	return broadcastPrefix.MatchString(text) || broadcast.MatchString(text) ||
-		matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text)
+		matchRelease(nukedRelease, text) != "" || isUnnukedAnnounce(text) || isRemovalAnnounce(text)
 }
 
 func ParseSearchResultCount(text string) (int, bool) {
