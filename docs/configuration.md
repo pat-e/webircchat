@@ -213,6 +213,40 @@ Only enable Passive / Reverse DCC if you download from bots that sit behind NAT 
 2. Enable **Passive / Reverse DCC** in **Settings** (or via `DCC_PASSIVE_ENABLED=true`).
 3. Optionally set **Public IP override** if auto-detection doesn't match your server's external IPv4 address.
 
+## Remote NAS downloads (SMB / NFS)
+
+Always keep `/config` on local disk. If you want completed downloads to land on a NAS (such as a Synology share over SMB or NFS), keep `/irc` itself local—for `incomplete/`, `chatlogs/`, and debug logs—and mount **only `/irc/downloads`** from the NAS:
+
+```yaml
+services:
+  webircchat:
+    image: ghcr.io/pat-e/webircchat:latest
+    restart: unless-stopped
+    # Give buffered writes time to flush to the NAS before Docker force-stops the container.
+    stop_grace_period: 2m
+    volumes:
+      - ./config:/config
+      - ./irc:/irc                      # local disk: incomplete, chatlogs, debug logs
+      - type: bind
+        source: /mnt/nas/irc-downloads  # subfolder that exists only when the NAS is mounted
+        target: /irc/downloads
+        bind:
+          create_host_path: false
+```
+
+Pointing `source` at a subfolder inside your NAS mount with `create_host_path: false` prevents Docker from starting and silently writing to your local disk if the container boots before the NAS share is mounted.
+
+**Recommended host mount options:**
+- **SMB / CIFS:** `vers=3.1.1,uid=<PUID>,gid=<PGID>,file_mode=0664,dir_mode=0775,_netdev` (matching the container's `PUID`/`PGID` avoids timestamp and permission errors in `tar`/`7z`; add `mfsymlinks` if you want symlinks inside archives preserved).
+- **NFS:** `hard,_netdev`, with the target folder already created and owned by `PUID:PGID` on the NAS (especially when `root_squash` or `all_squash` is enabled).
+
+**Why the split layout works better than mounting all of `/irc`:**
+- Active downloads and archive extraction run at full local disk speed (with local space needed for the archive plus its extracted output), and a brief NAS hiccup never stalls IRC chatlog archiving.
+- Finished files copy into `/irc/downloads` under a hidden `.webircchat-tmp-*` name and rename atomically once complete (stale temp files from a crash are cleaned up automatically on startup).
+- While copying, the UI shows **Moving to downloads…**. If the NAS is briefly unreachable during the move, retrying moves the completed local file without re-downloading it from IRC (for transfers with an announced file size).
+- Unsupported symlinks on a share are skipped with a warning rather than failing the move, and non-fatal `chown` warnings on mounted `/irc` directories won't crash startup.
+- **SMB recycle bin note:** keeping `incomplete/` local avoids dumping staging files and single-file archives into `#recycle`. Multi-part RAR sets still collect in `/irc/downloads` before extraction, so if you enable **Delete source archive after successful extraction** on an SMB share with a recycle bin, schedule automatic recycle bin cleanup on your NAS.
+
 ## Local development
 
 Use Node 20.19+ and npm for the React client and shared contracts. Run these

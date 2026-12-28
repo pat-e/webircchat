@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"webircchat/internal/fsutil"
 	"webircchat/internal/models"
@@ -21,12 +22,14 @@ type Offer = models.PendingDccOffer
 
 var unsafeName = regexp.MustCompile(`[\x00-\x1f\x7f"<>:|?*]`)
 
-// SanitizeFilename returns a name that cannot leave its directory.
+// SanitizeFilename returns a name that cannot leave its directory. It drops
+// trailing dots, because Windows and SMB shares refuse or change such names.
 func SanitizeFilename(name string) (string, error) {
 	base := path.Base(strings.ReplaceAll(name, `\`, "/"))
-	base = strings.TrimSpace(unsafeName.ReplaceAllString(base, ""))
+	base = strings.TrimLeftFunc(unsafeName.ReplaceAllString(base, ""), unicode.IsSpace)
+	base = strings.TrimRightFunc(base, func(r rune) bool { return r == '.' || unicode.IsSpace(r) })
 	// 230 bytes leaves room for a " (1)" suffix.
-	if base == "" || base == "." || base == ".." || base == "/" || len(base) > 230 {
+	if base == "" || base == "/" || len(base) > 230 {
 		return "", errors.New("Invalid filename")
 	}
 	return base, nil

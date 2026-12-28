@@ -108,6 +108,18 @@ func (f *fixture) status() models.Transfer {
 	return f.transfer
 }
 
+// received returns the transfer as it was before the finished file was moved.
+func (f *fixture) received() models.Transfer {
+	f.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.seen)
+	if n < 2 || f.seen[n-1].StatusMessage != Moving {
+		f.Fatalf("not moved last: %+v", f.seen)
+	}
+	return f.seen[n-2]
+}
+
 func (f *fixture) line() string {
 	f.Helper()
 	select {
@@ -208,7 +220,8 @@ func random(n int) []byte {
 func TestSanitizeFilename(t *testing.T) {
 	for name, want := range map[string]string{
 		"a.txt": "a.txt", "../../etc/passwd": "passwd", `C:\dir\x.bin`: "x.bin", " a\x01b<c>:|?*\" ": "abc", "dir/": "dir",
-		"": "", "..": "", ".": "", "/": "", "a/..": "", "???": "", strings.Repeat("x", 230): strings.Repeat("x", 230), strings.Repeat("ü", 116): "",
+		"": "", "..": "", ".": "", "/": "", "a/..": "", "???": "",
+		"a.txt.": "a.txt", "a.b...": "a.b", "a. . ": "a", ".hidden.": ".hidden", "...": "", " .. . ": "", "a/...": "", "?.": "", "x/y./": "y", strings.Repeat("x", 230): strings.Repeat("x", 230), strings.Repeat("ü", 116): "",
 	} {
 		got, err := SanitizeFilename(name)
 		if got != want || (err != nil) != (want == "") {
@@ -299,7 +312,7 @@ func TestActive(t *testing.T) {
 			f.same(r.Path, payload)
 			checkAcks(t, <-stream, uint64(len(payload)))
 			mode := map[bool]string{true: "active_ssl", false: "active"}[config != nil]
-			if v := f.status(); v.ReceivedBytes != r.Bytes || *v.Mode != mode || *v.ETASeconds != 0 || v.SpeedBps <= 0 {
+			if v := f.received(); v.ReceivedBytes != r.Bytes || *v.Mode != mode || *v.ETASeconds != 0 || v.SpeedBps <= 0 {
 				t.Fatalf("%+v", v)
 			}
 			if _, err = os.Stat(f.partial(nil)); !errors.Is(err, os.ErrNotExist) {
@@ -947,8 +960,8 @@ func TestStallAndIdle(t *testing.T) {
 		r, err := f.wait()
 		check(t, err)
 		f.same(r.Path, []byte("abcdef"))
-		if f.status().StatusMessage != "Receiving" {
-			t.Fatal(f.status())
+		if v := f.received(); v.StatusMessage != "Receiving" {
+			t.Fatal(v)
 		}
 	}
 }
@@ -965,4 +978,97 @@ func TestPartialInUse(t *testing.T) {
 	peer.Write([]byte("abc"))
 	_, err := f.wait()
 	check(t, err)
+}
+
+// blockMove lets a download start but makes the move to DownloadDir fail.
+func (f *fixture) blockMove() (unblock func()) {
+	f.Helper()
+	check(f, os.Remove(f.DownloadDir))
+	check(f, os.WriteFile(f.DownloadDir, nil, 0644))
+	return func() { check(f, os.Remove(f.DownloadDir)) }
+}
+
+func TestMoveStatus(t *testing.T) {
+	for name, total := range map[string]*int64{"known size": size(3), "unknown size": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.req.Offer.TotalBytes = total
+			accept := f.serve(nil)
+			f.start()
+			peer := accept()
+			peer.Write([]byte("abc"))
+			readAck(t, peer, 4)
+			unblock := f.blockMove()
+			peer.(*net.TCPConn).CloseWrite()
+			_, err := f.wait()
+			if err == nil || !strings.HasPrefix(err.Error(), "Cannot move to downloads: ") {
+				t.Fatal(err)
+			}
+			v := f.status()
+			// Nobody knows whether a file of unknown size is complete.
+			if v.StatusMessage != Moving || v.Status != "downloading" || v.ReceivedBytes != 3 || v.FileComplete != (total != nil) {
+				t.Fatalf("%+v", v)
+			}
+			f.same(f.partial(nil), []byte("abc"))
+			unblock()
+			r, err := f.Finish(t.Context(), f.req, *v.IncompletePath, 3)
+			check(t, err)
+			if r.Path != filepath.Join(f.DownloadDir, "a file.bin") || r.Bytes != 3 {
+				t.Fatal(r)
+			}
+			f.same(r.Path, []byte("abc"))
+		})
+	}
+}
+
+func TestFinishChecksFile(t *testing.T) {
+	f := setup(t)
+	path := f.partial([]byte("abc"))
+	if _, err := f.Finish(t.Context(), f.req, path, 4); err != ErrFileChanged {
+		t.Fatal(err)
+	}
+	f.same(path, []byte("abc"))
+	if _, err := f.Finish(t.Context(), f.req, path+"x", 3); err != ErrFileChanged {
+		t.Fatal(err)
+	}
+	release, err := f.claim(path)
+	check(t, err)
+	if _, err = f.Finish(t.Context(), f.req, path, 3); err == nil || err == ErrFileChanged {
+		t.Fatal(err)
+	}
+	release()
+	f.req.Keep = true
+	if r, err := f.Finish(t.Context(), f.req, path, 3); err != nil || r.Path != path {
+		t.Fatal(r, err)
+	}
+}
+
+// Data may be lost if closing the file fails, so it has to be downloaded again.
+func TestCloseFailure(t *testing.T) {
+	f := setup(t)
+	f.req.Offer.TotalBytes = size(3)
+	failure := errors.New("lost")
+	f.closeFile = func(file *os.File) error { return errors.Join(file.Close(), failure) }
+	accept := f.serve(nil)
+	f.start()
+	accept().Write([]byte("bad"))
+	if _, err := f.wait(); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if v := f.status(); v.FileComplete || v.StatusMessage == Moving {
+		t.Fatalf("%+v", v)
+	}
+	if entries, _ := os.ReadDir(f.DownloadDir); len(entries) != 0 {
+		t.Fatal("published", entries)
+	}
+	f.closeFile = (*os.File).Close
+	accept = f.serve(nil)
+	f.start()
+	accept().Write([]byte("abc")) // The whole file again, without a RESUME.
+	r, err := f.wait()
+	check(t, err)
+	f.same(r.Path, []byte("abc"))
+	if len(f.lines) != 0 {
+		t.Fatal(f.line())
+	}
 }

@@ -7,6 +7,8 @@ services:
     image: ghcr.io/pat-e/webircchat:latest
     # build: .
     restart: unless-stopped
+    # Time to stop cleanly. Raise it, e.g. to 2m, if /irc/downloads is on a network share.
+    stop_grace_period: 30s
     ports:
       - "127.0.0.1:9000:9000"
       # - "50000-50020:50000-50020" # Passive / Reverse DCC only (TCP)

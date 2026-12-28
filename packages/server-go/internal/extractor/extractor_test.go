@@ -193,7 +193,7 @@ func TestTarFormats(t *testing.T) {
 			if got := names(t, r.Path); got != "hello.txt sub ünï.txt" || read(t, r.Path, "hello.txt") != "hello" {
 				t.Fatal(got)
 			}
-			if len(messages) != 1 || !strings.HasPrefix(messages[0], "Extracting [Grp]") {
+			if len(messages) != 2 || !strings.HasPrefix(messages[0], "Extracting [Grp]") || messages[1] != "Moving to downloads…" {
 				t.Fatal(messages)
 			}
 			check(t, os.Chmod(filepath.Join(r.Path, "sub"), 0755))

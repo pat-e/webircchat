@@ -8,6 +8,8 @@ services:
     # build: .
     container_name: webircchat
     restart: unless-stopped
+    # Time to stop cleanly. Raise it, e.g. to 2m, if /irc/downloads is on a network share.
+    stop_grace_period: 30s
 
     ports:
       # Web UI port: "HOST_PORT:9000" -> open http://<your-nas-or-server-ip>:9000

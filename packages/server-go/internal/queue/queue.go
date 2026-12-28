@@ -151,7 +151,8 @@ func (q *Queue) restore() error {
 				t.Status, t.StatusMessage = "cancelled", "Cleared (downloads-queue.yml removed)"
 			case !missing && !invalid && !listed:
 				t.Status, t.StatusMessage = "cancelled", "Removed from downloads-queue.yml"
-			case t.AutoResume:
+			case t.AutoResume, t.FileComplete && t.Status != "paused":
+				// Only the move to the download directory is left.
 				t.Status, t.StatusMessage = "queued", ""
 			default:
 				t.Status, t.StatusMessage = "paused", "Paused after restart — click Resume to continue"
@@ -464,7 +465,7 @@ func (q *Queue) stop(i int, status, message string) error {
 		l.ssl = false
 	}
 	switch {
-	case !busy(old):
+	case !busy(old) || old.FileComplete: // The bot has nothing left to do.
 	case old.Status == "downloading" && q.shared(old):
 		// Closing the connection ends this download alone.
 		q.quiet[botKey(old.NetworkID, old.Bot)] = time.Now().Add(farewellTime)
@@ -587,7 +588,7 @@ func (q *Queue) autoResume(i int, enabled bool) error {
 func (q *Queue) Retry(id string) (models.Transfer, error) {
 	t, err := q.change(id, func(i int) error {
 		t := q.items[i]
-		if t.Status != "failed" && t.Status != "cancelled" || t.PackNumber == 0 {
+		if t.Status != "failed" && t.Status != "cancelled" || t.PackNumber == 0 && !t.FileComplete {
 			return errors.New("Cannot retry")
 		}
 		l := q.state(id)

@@ -55,7 +55,7 @@ Edit [`/config/request-rules.yml`](request-rules.yml) to open a copy-and-paste h
 ## Documentation
 
 - [sbox-pack integration](docs/sbox-pack.md) — Compose profile fragment, nginx `/irc/` WebSocket + Authelia config, and Passive DCC notes
-- [Configuration & development](docs/configuration.md) — Environment variables, subpath routing, auth, Passive DCC, and running from source
+- [Configuration & development](docs/configuration.md) — Environment variables, subpath routing, auth, Passive DCC, remote SMB/NFS downloads, and running from source
 - [Backup & server migration](docs/migration.md) — Moving `/config` (and optionally `/irc`) cleanly between Docker hosts
 - [REST API & WebSocket reference](docs/api.md) — Endpoints and realtime WebSocket event protocol
 - [Go architecture and verification](docs/v2-go-roadmap.md) — Milestones, benchmarks and Docker test commands

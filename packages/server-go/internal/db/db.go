@@ -162,7 +162,8 @@ func (d *DB) initialize() error {
 			return err
 		}
 		for _, m := range []struct{ table, column, kind string }{
-			{"xdcc_transfers", "autoResume", "INTEGER"}, {"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
+			{"xdcc_transfers", "autoResume", "INTEGER"}, {"xdcc_transfers", "fileComplete", "INTEGER"},
+			{"networks", "saslEnabled", "INTEGER"}, {"networks", "saslUseNickServ", "INTEGER"},
 			{"messages", "isAnnounce", "INTEGER NOT NULL"},
 			{"messages", "isSearchReply", "INTEGER NOT NULL"},
 		} {

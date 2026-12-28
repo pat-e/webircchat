@@ -6,14 +6,14 @@ import (
 	"webircchat/internal/models"
 )
 
-const transferColumns = "id,networkId,channel,bot,packNumber,filename,totalBytes,receivedBytes,autoResume,status,mode,queuePosition,statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,createdAt,updatedAt,completedAt"
+const transferColumns = "id,networkId,channel,bot,packNumber,filename,totalBytes,receivedBytes,autoResume,status,mode,queuePosition,statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,createdAt,updatedAt,completedAt,fileComplete"
 
 func readTransfer(r scanner) (models.Transfer, error) {
 	var v models.Transfer
 	err := r.Scan(&v.ID, &v.NetworkID, &v.Channel, &v.Bot, &v.PackNumber, &v.Filename,
 		&v.TotalBytes, &v.ReceivedBytes, &v.AutoResume, &v.Status, &v.Mode, &v.QueuePosition,
 		&v.StatusMessage, &v.Error, &v.LocalPath, &v.IncompletePath, &v.SpeedBps, &v.ETASeconds,
-		&v.Retries, &v.CreatedAt, &v.UpdatedAt, &v.CompletedAt)
+		&v.Retries, &v.CreatedAt, &v.UpdatedAt, &v.CompletedAt, &v.FileComplete)
 	return v, err
 }
 
@@ -21,7 +21,7 @@ func (d *DB) Transfers() ([]models.Transfer, error) {
 	return list(d.reader, readTransfer, `SELECT id,networkId,channel,bot,CAST(packNumber AS INTEGER),filename,
  CAST(totalBytes AS INTEGER),CAST(receivedBytes AS INTEGER),autoResume,status,mode,
  CAST(queuePosition AS INTEGER),statusMessage,error,localPath,incompletePath,speedBps,etaSeconds,retries,
- CAST(createdAt AS INTEGER),CAST(updatedAt AS INTEGER),CAST(completedAt AS INTEGER)
+ CAST(createdAt AS INTEGER),CAST(updatedAt AS INTEGER),CAST(completedAt AS INTEGER),COALESCE(fileComplete,0)
  FROM xdcc_transfers ORDER BY createdAt,rowid`)
 }
 
@@ -31,7 +31,7 @@ func (d *DB) SaveTransfer(v models.Transfer) error {
 	_, err := d.sql.Exec(saveTransfer, v.ID, v.NetworkID, v.Channel, v.Bot,
 		v.PackNumber, v.Filename, v.TotalBytes, v.ReceivedBytes, v.AutoResume, v.Status,
 		v.Mode, v.QueuePosition, v.StatusMessage, v.Error, v.LocalPath, v.IncompletePath,
-		v.SpeedBps, v.ETASeconds, v.Retries, v.CreatedAt, v.UpdatedAt, v.CompletedAt)
+		v.SpeedBps, v.ETASeconds, v.Retries, v.CreatedAt, v.UpdatedAt, v.CompletedAt, v.FileComplete)
 	return err
 }
 

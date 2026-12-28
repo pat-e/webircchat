@@ -128,6 +128,7 @@ type Transfer struct {
 	Error          *string  `json:"error"`
 	LocalPath      *string  `json:"localPath"`
 	IncompletePath *string  `json:"incompletePath"`
+	FileComplete   bool     `json:"fileComplete,omitempty"` // The whole file is at IncompletePath and only has to be moved.
 	SpeedBps       float64  `json:"speedBps"`
 	ETASeconds     *float64 `json:"etaSeconds"`
 	Retries        int      `json:"retries"`

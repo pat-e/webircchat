@@ -79,6 +79,9 @@ func Extract(ctx context.Context, archive, downloadDir string, o Options) (r Res
 	if err != nil {
 		return r, err
 	}
+	if len(entries) > 0 {
+		j.Progress("Moving to downloads…")
+	}
 	switch len(entries) {
 	case 0:
 		return r, errors.New("Archive contained no files")

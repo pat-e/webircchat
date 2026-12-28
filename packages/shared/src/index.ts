@@ -129,6 +129,8 @@ export interface Transfer {
   etaSeconds: number | null;
   retries: number;
   plainFallback?: boolean;
+  /** The whole file is at `incompletePath` and only has to be moved to the download directory. */
+  fileComplete?: boolean;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;

@@ -38,6 +38,7 @@ type Manager struct {
 
 	lookupURL string
 	noSplice  atomic.Bool
+	closeFile func(*os.File) error // for tests
 
 	mu       sync.Mutex
 	resumes  map[resumeKey]chan struct{}
@@ -47,7 +48,7 @@ type Manager struct {
 
 func New(downloadDir, incompleteDir string) *Manager {
 	return &Manager{DownloadDir: downloadDir, IncompleteDir: incompleteDir, lookupURL: "https://api.ipify.org",
-		resumes: map[resumeKey]chan struct{}{}, paths: map[string]bool{}}
+		resumes: map[resumeKey]chan struct{}{}, paths: map[string]bool{}, closeFile: (*os.File).Close}
 }
 
 // Request is one download. Send delivers a "DCC ..." line to the bot as a CTCP.
@@ -60,6 +61,12 @@ type Request struct {
 	Send     func(line string) error
 	Progress func(change func(*models.Transfer))
 }
+
+// Moving is the status message while a file is moved to DownloadDir, which can
+// take minutes if that is on another device.
+const Moving = "Moving to downloads…"
+
+var ErrFileChanged = errors.New("Received file is missing or was changed")
 
 type Result struct {
 	Path  string
@@ -160,7 +167,7 @@ func (m *Manager) receive(ctx context.Context, r Request) (Result, error) {
 	}
 	r.Progress(func(t *models.Transfer) {
 		t.Filename, t.TotalBytes, t.ReceivedBytes = name, o.TotalBytes, offset
-		t.IncompletePath, t.Mode = &source, &mode
+		t.IncompletePath, t.Mode, t.FileComplete = &source, &mode, false
 	})
 	if m.Debug.Enabled() {
 		m.Debug.Log("DCC", o.NetworkID, "claimed %s from %s offset=%d", name, o.Bot, offset)
@@ -209,18 +216,56 @@ func (m *Manager) receive(ctx context.Context, r Request) (Result, error) {
 		r.Progress(func(t *models.Transfer) { t.Status, t.StatusMessage = "downloading", "Receiving" })
 		received, err = m.transfer(ctx, conn, file, offset, r, min(timeout, 30*time.Second))
 	}
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err = errors.Join(err, m.closeFile(file)); err != nil {
 		return Result{}, err
 	}
 	if err = ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	if !r.Keep {
-		if source, err = FinishFile(ctx, source, m.DownloadDir, name); err != nil {
-			return Result{}, err
-		}
+	// Without an announced size, a lost connection looks like the end of the file,
+	// so do not vouch for such a file.
+	return m.finish(ctx, r, source, received, o.TotalBytes != nil)
+}
+
+// finish moves a received file to DownloadDir, unless it is kept for extraction.
+func (m *Manager) finish(ctx context.Context, r Request, source string, size int64, complete bool) (Result, error) {
+	if r.Keep {
+		return Result{source, size}, nil
 	}
-	return Result{source, received}, nil
+	r.Progress(func(t *models.Transfer) {
+		t.Status, t.StatusMessage, t.FileComplete = "downloading", Moving, complete
+		t.ReceivedBytes, t.SpeedBps = size, 0
+	})
+	path, err := FinishFile(ctx, source, m.DownloadDir, filepath.Base(source))
+	if err != nil {
+		return Result{}, fmt.Errorf("Cannot move to downloads: %w", err)
+	}
+	return Result{path, size}, nil
+}
+
+// Finish retries only the last step of a download whose Transfer.FileComplete is
+// set. It returns ErrFileChanged if the file has to be downloaded again.
+func (m *Manager) Finish(ctx context.Context, r Request, source string, size int64) (Result, error) {
+	release, err := m.claim(source)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+	info, err := os.Lstat(source)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (!info.Mode().IsRegular() || info.Size() != size) {
+		return Result{}, ErrFileChanged
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if err = os.MkdirAll(m.DownloadDir, 0777); err != nil {
+		return Result{}, fmt.Errorf("Cannot move to downloads: %w", err)
+	}
+	result, err := m.finish(ctx, r, source, size, true)
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return result, err
 }
 
 // resume asks the bot to continue at offset and waits for its DCC ACCEPT.
