@@ -7,12 +7,12 @@ WebIRCChat is a self-hosted, single-user IRC client and XDCC download manager bu
 - **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
 - **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, paused-on-restart safety, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, literal password list), and safe atomic moves (`incomplete/` → `downloads/`).
 - **Smart Paste & `irc://` quick-connect** — Paste `irc://...` links or `/msg Bot xdcc send|ssend|batch ...` lines copied from your favorite search sites; `webircchat` connects to the server, joins the channel, and queues every pack automatically.
-- **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with channel announce & join/part/quit filters), excludes words with `!word`, sorts by announcement time (newest or oldest first), and automatically prunes packs if a bot goes offline for more than 10 minutes (they are hidden at once), or one minute after you leave a channel.
+- **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with channel announce, join/part/quit, and custom spam filters), excludes words with `!word`, sorts by announcement time (newest or oldest first), and automatically prunes packs if a bot goes offline for more than 10 minutes (they are hidden at once), or one minute after you leave a channel.
 - **Built for Docker & reverse proxies** — Small Alpine (`linux/amd64`) image with `PUID`/`PGID`/`UMASK`/`TZ`, clean subpath support (`BASE_PATH=/irc`), optional built-in auth (`AUTH_PASSWORD` + optional `AUTH_USERNAME`), and `EXTERNAL_AUTH` support when behind Authelia or Nginx Basic Auth.
 
 ### How it stays light on disk and fast on Search
 
-Human chat messages and app state are batched into SQLite (WAL mode), while the **pack index**, **XDCC bot announcements**, and **`join`/`part`/`quit`/`nick` events** live strictly in RAM. Monitoring busy announce channels produces zero live disk writes—keeping HDDs and SSDs quiet—and searching hundreds of thousands of packs finishes in a few milliseconds. The pack index is persisted to `/config/packs.bin.gz` once a day (configurable in **Settings**, default `04:10`) and automatically on clean shutdown.
+Human chat messages and app state are batched into SQLite (WAL mode), while the **pack index**, **XDCC bot announcements**, **`join`/`part`/`quit`/`nick` events**, and **custom-filtered channel spam** live strictly in RAM. Monitoring busy announce channels produces zero live disk writes—keeping HDDs and SSDs quiet—and searching hundreds of thousands of packs finishes in a few milliseconds. The pack index is persisted to `/config/packs.bin.gz` once a day (configurable in **Settings**, default `04:10`) and automatically on clean shutdown.
 
 On Linux, unencrypted TCP downloads without a speed limit use zero-copy `splice(2)` with adaptive `SO_RCVLOWAT` batching on fast transfers; TLS and rate-limited transfers use a userspace buffer.
 
@@ -35,7 +35,7 @@ By default, Compose pulls `ghcr.io/pat-e/webircchat:latest` (or pin a release ta
 
 | Host path | Purpose |
 | --- | --- |
-| `./config` | SQLite database, pack index (`packs.bin.gz`), `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, and `extract-passwords.txt`. Keep private. |
+| `./config` | SQLite database, pack index (`packs.bin.gz`), `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, `extract-passwords.txt`, and `custom-filters.txt`. Keep private. |
 | `./irc/incomplete` | Active transfers and auto-extract staging (created automatically). |
 | `./irc/downloads` | Completed files (same `/irc` mount as `incomplete` for instant atomic moves). |
 | `./irc/chatlogs` | Exported `.txt` chatlogs and `.txt`/`.gz` spillover archives. |
@@ -48,7 +48,7 @@ per line. Spaces and `#` are literal.
 
 Edit [`/config/presets.yml`](presets.yml) to change or remove the 15 shipped networks. Add custom servers in [`/config/presets_manual.yml`](presets_manual.yml). Matching hosts and ports override defaults. Set `includeDefaults: false` in the manual file to hide all defaults. Reopen **Add network** to reload.
 
-**Factory Reset** clears saved networks, history, alerts, the pack index, the pending queue, preferences and `presets_manual.yml`. It keeps downloads, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`.
+**Factory Reset** clears saved networks, history, alerts, the pack index, the pending queue, preferences, and `presets_manual.yml`. It keeps downloads, `presets.yml`, `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt` (empty or delete those files if you want to clear them too).
 
 Edit [`/config/request-rules.yml`](request-rules.yml) to open a copy-and-paste helper for packs that require manual requests. Remove individual rules or set `rules: []` to disable all helpers. Click **Refresh** in Search or reload the page to apply changes.
 

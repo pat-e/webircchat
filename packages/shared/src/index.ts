@@ -1,4 +1,5 @@
 export * from "./parser";
+export * from "./filters";
 export const STATUS = "*status";
 export interface NetworkPreset {
   id: string;
@@ -77,6 +78,10 @@ export interface BufferState {
   users: User[];
   unread: number;
   announceUnread?: number;
+  /** Custom-filtered messages that are not announces. */
+  filteredUnread?: number;
+  /** The part of announceUnread that custom filters hide even while announces are shown. */
+  filteredAnnounceUnread?: number;
   mentions: number;
   joined: boolean;
 }
@@ -312,6 +317,8 @@ export interface UiPrefs {
   monospace: boolean;
   showEvents: boolean;
   hideAnnounces: boolean;
+  /** Hide channel messages that match custom-filters.txt. */
+  hideCustomFilters: boolean;
   autoScroll: boolean;
   streamerMode: boolean;
   onboardingDismissed?: boolean;
@@ -326,6 +333,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   monospace: false,
   showEvents: true,
   hideAnnounces: false,
+  hideCustomFilters: true,
   autoScroll: true,
   streamerMode: false,
   onboardingDismissed: false,
@@ -337,6 +345,12 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   hidden: [],
 };
 
+/** The verbatim content of custom-filters.txt and the number of active rules in it. */
+export interface CustomFilters {
+  content: string;
+  count: number;
+}
+
 export interface State {
   requestRules?: ChannelRequestRule[];
   alerts: Alert[];
@@ -347,6 +361,7 @@ export interface State {
   settings: PublicSettings;
   uiPrefs?: UiPrefs;
   uiPrefsInitialized?: boolean;
+  customFilters?: CustomFilters;
 }
 export interface ChannelListItem {
   channel: string;
@@ -396,6 +411,7 @@ export interface Events {
   alert_update: Alert;
   alerts_sync: Alert[];
   ui_prefs_update: UiPrefs;
+  custom_filters_update: CustomFilters;
   error: string;
   cleared: { networkId: string; target: string };
   server_shutdown: { reason?: string };

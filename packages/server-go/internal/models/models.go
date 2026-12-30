@@ -52,6 +52,8 @@ type Pack struct {
 type HistoryFilter struct {
 	HideAnnounces bool
 	HideEvents    bool
+	// HideFiltered hides messages that match custom-filters.txt.
+	HideFiltered bool
 }
 
 type Message struct {
@@ -70,6 +72,9 @@ type Message struct {
 	RawText string `json:"-"`
 	// IsAnnounce marks XDCC bot announces, which have their own history limit.
 	IsAnnounce bool `json:"-"`
+	// IsFiltered marks channel messages that matched custom-filters.txt when they
+	// arrived. Like announces, they are never written to disk.
+	IsFiltered bool `json:"-"`
 	// UnreadSeq identifies a message that was counted as unread until it has an
 	// ID. It is never stored.
 	UnreadSeq int64 `json:"-"`
@@ -97,8 +102,13 @@ type BufferState struct {
 	Users          []User `json:"users"`
 	Unread         int    `json:"unread"`
 	AnnounceUnread int    `json:"announceUnread"`
-	Mentions       int    `json:"mentions"`
-	Joined         bool   `json:"joined"`
+	// FilteredUnread counts custom-filtered messages that are not announces.
+	FilteredUnread int `json:"filteredUnread"`
+	// FilteredAnnounceUnread is the part of AnnounceUnread that custom filters
+	// hide even while announces are shown.
+	FilteredAnnounceUnread int  `json:"filteredAnnounceUnread"`
+	Mentions               int  `json:"mentions"`
+	Joined                 bool `json:"joined"`
 }
 
 type NetworkState struct {
@@ -303,6 +313,7 @@ type UiPrefs struct {
 	Monospace           bool                 `json:"monospace" yaml:"monospace"`
 	ShowEvents          bool                 `json:"showEvents" yaml:"showEvents"`
 	HideAnnounces       bool                 `json:"hideAnnounces" yaml:"hideAnnounces"`
+	HideCustomFilters   bool                 `json:"hideCustomFilters" yaml:"hideCustomFilters"`
 	AutoScroll          bool                 `json:"autoScroll" yaml:"autoScroll"`
 	StreamerMode        bool                 `json:"streamerMode" yaml:"streamerMode"`
 	OnboardingDismissed bool                 `json:"onboardingDismissed" yaml:"onboardingDismissed"`
@@ -314,6 +325,13 @@ type UiPrefs struct {
 	Hidden              []string             `json:"hidden" yaml:"hidden"`
 }
 
+// CustomFilters is the verbatim content of custom-filters.txt and the number of
+// active rules in it.
+type CustomFilters struct {
+	Content string `json:"content"`
+	Count   int    `json:"count"`
+}
+
 type State struct {
 	RequestRules       []ChannelRequestRule `json:"requestRules"`
 	Alerts             []Alert              `json:"alerts"`
@@ -323,6 +341,7 @@ type State struct {
 	Offers             []PendingDccOffer    `json:"offers"`
 	Settings           PublicSettings       `json:"settings"`
 	UiPrefs            UiPrefs              `json:"uiPrefs"`
+	CustomFilters      CustomFilters        `json:"customFilters"`
 	UiPrefsInitialized bool                 `json:"uiPrefsInitialized"`
 }
 

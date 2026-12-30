@@ -73,6 +73,9 @@ type Store struct {
 	batch     *db.MessageBatcher
 	// Request queues a pack for the /xdcc command.
 	Request func(networkID, channel, bot string, pack int) error
+	// CustomFilters returns the active rules of custom-filters.txt. Set it before
+	// use. Nil means no rules.
+	CustomFilters func() *parser.CustomFilters
 	// ChatlogDir receives exported chatlogs. Set it before use.
 	ChatlogDir string
 	// Pruned messages move to a text archive in ChatlogDir. At ArchiveMaxBytes
@@ -358,10 +361,36 @@ func (s *Store) MarkRead(id, target string) error {
 		return err
 	}
 	b := n.buffer(target)
-	b.Unread, b.AnnounceUnread, b.Mentions = 0, 0, 0
+	clearUnread(b)
 	delete(n.unread, strings.ToLower(b.Target))
 	s.publish(id, *b)
 	return nil
+}
+
+func (s *Store) customFilters() *parser.CustomFilters {
+	if s.CustomFilters == nil {
+		return nil
+	}
+	return s.CustomFilters()
+}
+
+// ownNicks lists the names that the user has in saved messages, which custom
+// filters never hide.
+func (s *Store) ownNicks(id string) []string {
+	var nicks []string
+	if n, err := s.db.Network(id); err == nil {
+		nicks = append(nicks, n.Nick, n.AltNick)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := s.networks[id]; n != nil {
+		nicks = append(nicks, n.Nick)
+	}
+	return nicks
+}
+
+func isOwn(nicks []string, from string) bool {
+	return from != "" && slices.ContainsFunc(nicks, func(nick string) bool { return strings.EqualFold(nick, from) })
 }
 
 // Log counts, masks and saves a message, then broadcasts it once committed.
@@ -370,6 +399,13 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 	var secrets []string
 	if strings.EqualFold(target, nickServ) {
 		secrets = s.db.NickServSecrets(id)
+	}
+	m.Target = target
+	filtered := s.customFilters().Match(m) && !isOwn(s.ownNicks(id), from)
+	hidden := filtered
+	if filtered && s.ui != nil {
+		prefs, _ := s.ui.Get()
+		hidden = prefs.HideCustomFilters
 	}
 	s.mu.Lock()
 	n, err := s.network(id)
@@ -406,7 +442,8 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 	if channel && (kind == "privmsg" || kind == "notice") {
 		n.trackSearch(target, &m, own, time.Now())
 	}
-	m.IsMention = incoming && !m.IsAnnounce && kind != "notice" &&
+	m.IsFiltered = filtered && incoming && !m.IsSearchReply
+	m.IsMention = incoming && !m.IsAnnounce && !(m.IsFiltered && hidden) && kind != "notice" &&
 		(target != models.Status && !channel || strings.Contains(strings.ToLower(m.Text), strings.ToLower(n.Nick)))
 	if m.IsSearchReply {
 		m.IsMention = kind != "notice" && parser.AddressesNick(m.Text, n.Nick)
@@ -476,14 +513,23 @@ func (s *Store) FilteredHistory(id, target string, before int64, limit int, filt
 	var messages []models.Message
 	var err error
 	hideAnnounces := filter.HideAnnounces && isChannel(target)
-	if !hideAnnounces && !filter.HideEvents {
+	rules := s.customFilters()
+	hideFiltered := filter.HideFiltered && isChannel(target) && rules.Count() > 0
+	var own []string
+	if hideFiltered {
+		own = s.ownNicks(id)
+	}
+	if !hideAnnounces && !hideFiltered && !filter.HideEvents {
 		messages, err = s.db.History(id, target, before, limit)
 	} else {
 		messages, err = s.db.FilteredHistory(id, target, before, limit, func(m models.Message) bool {
 			if m.IsChannelEvent() {
 				return !filter.HideEvents
 			}
-			return !hideAnnounces || m.IsSearchReply || !parser.IsXdccAnnounce(m)
+			if hideAnnounces && !m.IsSearchReply && parser.IsXdccAnnounce(m) {
+				return false
+			}
+			return !hideFiltered || !rules.Match(m) || isOwn(own, m.FromNick)
 		})
 	}
 	if err != nil || !s.db.Settings().DebugShowPasswords {

@@ -22,7 +22,7 @@ services:
       # - "50000-50020:50000-50020"
 
     volumes:
-      # Configuration, chat history database, YAML presets/rules & extract-passwords.txt.
+      # Configuration, chat history database, YAML presets/rules, extract-passwords.txt & custom-filters.txt.
       # Keep this folder private (it stores IRC/NickServ credentials).
       # NAS example: /volume1/docker/webircchat/config:/config
       - ./config:/config

@@ -26,7 +26,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /networks/:id/disconnect` | Disconnect from a network. |
 | `GET /networks/:id/channels` | List joined channels. |
 | `GET /networks/:id/buffers` | List all runtime buffers (including `*status` and PMs). |
-| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). Set `hideAnnounces=1` for channel XDCC announcements or `hideEvents=1` for join, part, quit and nick events. Both accept `true` and apply before the limit. Announcements and these events are kept in memory only, up to 200 per channel, and are gone after a restart. IDs increase but are not consecutive. The `GET /history` alias also takes `networkId`. |
+| `GET /networks/:id/messages` | Scrollback history (`target`, optional exclusive `before` message ID, `limit` 1–500, oldest first). Set `hideAnnounces=1` for channel XDCC announcements, `hideEvents=1` for join/part/quit/nick events, or `hideFiltered=1` for messages matching `custom-filters.txt`. All accept `true` and apply before the limit. Announcements, events, and newly custom-filtered lines are kept in memory only (up to 200 per channel) and start fresh after a restart. IDs increase monotonically but are not consecutive. The `GET /history` alias also takes `networkId`. |
 | `GET /networks/:id/archive/info` | List the archives of messages pruned from a buffer (`target`) without reading them. Returns `{ hasTxt, txtBytes, deepArchives: [{ index, name, bytes }] }`. Index 1 is the newest. |
 | `GET /networks/:id/archive/messages` | Read an archive backwards (`target`, `tier` `txt` or `gz`, `index` 1–10 for `gz`, `offset` in lines from the end, `limit` 1–500, default 100). Returns `{ messages, hasMore, nextOffset, totalLines, label, generation }`, oldest first. Message IDs are negative and sort before saved messages. When `generation` changes, a rotation renamed the files, so start over. |
 | `POST /networks/:id/archive/unload` | Send `{ target }` to release this buffer’s text and compressed archives from memory. Returns `{ ok: true }`. Saved messages and archive files stay intact. |
@@ -58,9 +58,11 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion` (`""` uses the server's current `defaultCtcpVersion`), concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled), `packSnapshotEnabled` (boolean, default `true`), `packSnapshotTime` (`"HH:MM"` from `00:00` to `23:59` in the server's time zone, default `"04:10"`), `packMaxAgeDays` (integer `0`–`3650`, default `0` = off; prunes packs older than N days on startup and daily before the snapshot)). |
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
+| `GET /custom-filters` | Read `${CONFIG_DIR}/custom-filters.txt` (`{ content, count, path }`) and reload live rules from disk. |
+| `PATCH` / `PUT /custom-filters` | Atomically write `${CONFIG_DIR}/custom-filters.txt` (`{ content }`, bare UTF-8 text, one rule per line—plain substring ≥3 chars or `nick:<name>`, preserving `#` and `:`), reload rules, and broadcast `custom_filters_update`. |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, auto-scroll, streamer mode, sort order) and broadcast to connected clients. |
-| `POST /reset` | Factory Reset clears networks, history, alerts, the pack index, pending queue and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml` and `extract-passwords.txt`. |
+| `POST /reset` | Factory Reset clears networks, history, alerts, the pack index, pending queue, and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt`. |
 
 The `autoAcceptPolicy` setting controls which offers need approval.
 
@@ -88,6 +90,7 @@ Connect to `${BASE_PATH}/ws` (when `AUTH_PASSWORD` is enabled, pass `?token=<pas
 - `cleared` — buffer history cleared, followed by a `message` with the `Chat cleared` notice
 - `alert_update` / `alerts_sync` — single alert change or full alert list sync
 - `ui_prefs_update` — synced UI preference update across browser tabs/devices
+- `custom_filters_update` — custom channel filter list updated (`{ content, count }`)
 - `transfer_update` / `transfer_removed` — XDCC transfer/extraction progress change or removal
 - `pending_offer` / `offer_removed` — offer awaiting approval or ID of a removed offer
 - `settings_update` — settings changed

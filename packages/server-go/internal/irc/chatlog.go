@@ -158,6 +158,8 @@ func (s *Store) export(id, target string, cutoff int64, suffix string) (models.C
 	if isChannel(target) && s.db.Settings().ChatlogExcludeAnnounces {
 		messages = slices.DeleteFunc(messages, parser.IsXdccAnnounce)
 	}
+	// Custom-filtered messages never reach the disk, not even here.
+	messages = slices.DeleteFunc(messages, func(m models.Message) bool { return m.IsFiltered })
 	// The notice left by an earlier clear is not worth a file of its own.
 	if !slices.ContainsFunc(messages, func(m models.Message) bool { return !isClearedNotice(m) }) {
 		return result, nil

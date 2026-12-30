@@ -1,10 +1,10 @@
 import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowDown, Bookmark, History, Loader2 } from "lucide-react";
 import type { Message } from "@webircchat/shared";
-import { dayKey, isChannel } from "../lib/format";
+import { dayKey } from "../lib/format";
 import {
-  bufKey, getState, jumpToArchiveBookmark, loadArchive, loadArchiveInfo, loadHistory, messageVisible, nextArchive,
-  setArchiveBookmark, toast, unloadArchive, useStore, type ArchiveBookmark, type OpenArchive,
+  bufKey, getState, jumpToArchiveBookmark, loadArchive, loadArchiveInfo, loadHistory, messageFilter, nextArchive,
+  ownNicks, setArchiveBookmark, toast, unloadArchive, useStore, type ArchiveBookmark, type OpenArchive,
 } from "../lib/store";
 import { MessageRow } from "./MessageRow";
 
@@ -37,18 +37,20 @@ export const MessageLog = forwardRef<MessageLogHandle, Props>(function MessageLo
   const hist = useStore((s) => s.history[key]);
   const archive = useStore((s) => s.archive[key]);
   const bookmark = useStore((s) => s.archiveBookmarks[key]);
-  const showEvents = useStore((s) => s.prefs.showEvents);
-  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
+  const prefs = useStore((s) => s.prefs);
+  const { showEvents, hideAnnounces, hideCustomFilters } = prefs;
+  const customFilters = useStore((s) => s.customFilters);
+  const own = useStore((s) => ownNicks(s, networkId));
   const autoScroll = useStore((s) => s.prefs.autoScroll);
   const shown = useStore((s) => s.view === "chat");
   const afterId = useStore((s) => (s.visitReadMarker?.key === key ? s.visitReadMarker.afterId : undefined));
   const offline = useStore((s) => s.offline);
   const mono = useStore((s) => s.prefs.monospace);
-  const chan = isChannel(target);
-  const msgs = useMemo(
-    () => all.filter((m) => messageVisible(m, chan && hideAnnounces, !showEvents)),
-    [all, showEvents, hideAnnounces, chan],
+  const filter = useMemo(
+    () => messageFilter({ prefs, customFilters }, own, target),
+    [showEvents, hideAnnounces, hideCustomFilters, customFilters, own, target],
   );
+  const msgs = useMemo(() => all.filter(filter.visible), [all, filter]);
 
   // First visible message after the previous visit. All of them may be new when
   // the visit ended before the oldest loaded message.
@@ -77,7 +79,7 @@ export const MessageLog = forwardRef<MessageLogHandle, Props>(function MessageLo
 
   useEffect(() => {
     void loadHistory(networkId, target);
-  }, [networkId, target, hist?.loaded, offline, hideAnnounces, showEvents]);
+  }, [networkId, target, hist?.loaded, offline, filter]);
 
   // Look for archives once the saved history is loaded to the top.
   const complete = !!hist?.loaded && !hist.loading && !hist.more;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Database, FileText, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
+import { AlertTriangle, Database, FileText, Filter, FolderOpen, KeyRound, Network, RefreshCw, RotateCcw, Save, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, User } from "lucide-react";
 import {
   CTCP_VERSION_PRESETS,
   DEFAULT_CTCP_VERSION,
@@ -7,7 +7,7 @@ import {
   type Settings,
 } from "@webircchat/shared";
 import { api, BASE_PATH, type ServerConfig } from "../lib/api";
-import { errText, openFirstRun, resetAll, setPrefs, setState, toast, useStore } from "../lib/store";
+import { errText, openFirstRun, resetAll, setCustomFilters, setPrefs, setState, toast, useStore } from "../lib/store";
 import { Btn, Card, Check, cx, Field, inputCls, Modal, PageHeader } from "./ui";
 
 interface Draft {
@@ -94,6 +94,77 @@ const PACK_MAX_AGE = [
   { days: 60, label: "60 days" },
   { days: 90, label: "90 days" },
 ];
+
+function CustomFilterEditor() {
+  const saved = useStore((s) => s.customFilters);
+  const [open, setOpen] = useState(false);
+  /** Unsaved text. Without it, the editor follows changes from other tabs. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const rules = (n: number) => `${n} rule${n === 1 ? "" : "s"}`;
+  const run = async (load: () => ReturnType<typeof api.getCustomFilters>, done?: (count: number) => string) => {
+    setBusy(true);
+    try {
+      const res = await load();
+      setCustomFilters(res);
+      setDraft(null);
+      if (done) toast("success", done(res.count));
+    } catch (e) {
+      toast("error", errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="ml-6 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+            <Filter size={13} className="text-amber-400" />
+            <span>Custom channel filters</span>
+            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-400">{rules(saved.count)}</span>
+          </div>
+          <div className="text-[11px] text-zinc-500">
+            Plain text in <code className="text-zinc-400">/config/custom-filters.txt</code>. New matches stay in memory and are never saved to disk.
+          </div>
+        </div>
+        <Btn kind="ghost" className="!px-2 !py-1 text-xs" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide list" : "Edit list"}
+        </Btn>
+      </div>
+      {open && (
+        <div className="mt-2.5 space-y-2 border-t border-zinc-800 pt-2.5">
+          <textarea
+            aria-label="Custom channel filters"
+            rows={6}
+            spellCheck={false}
+            disabled={busy}
+            placeholder={".:: #EXAMPLE ::. The Only Existing XDCC Channel\nnick:SpamBot"}
+            className={cx(inputCls, "font-mono text-xs")}
+            value={draft ?? saved.content}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <p className="text-[11px] text-zinc-500">
+            One rule per line. Plain text matches any part of a channel message (3+ chars), or use <code>nick:&lt;name&gt;</code> to filter a sender. Literal text — <code>#</code> and <code>:</code> work as-is.
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Btn kind="ghost" className="!px-2 !py-1 text-xs" disabled={busy} onClick={() => void run(api.getCustomFilters)}>
+              <RefreshCw size={12} /> Reload from disk
+            </Btn>
+            <Btn
+              kind="primary"
+              className="!px-2.5 !py-1 text-xs"
+              disabled={busy || draft === null}
+              onClick={() => void run(() => api.saveCustomFilters(draft ?? ""), (n) => `Saved ${rules(n)}`)}
+            >
+              <Save size={12} /> {busy ? "Saving…" : "Save filters"}
+            </Btn>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function SettingsView() {
   const settings = useStore((s) => s.settings);
@@ -448,6 +519,8 @@ export function SettingsView() {
               <Check checked={prefs.monospace} onChange={(v) => setPrefs({ monospace: v })} label="Monospace chat font" hint="Classic mIRC / HexChat look. Synced via /config/ui.yml." />
               <Check checked={prefs.showEvents} onChange={(v) => setPrefs({ showEvents: v })} label="Show joins, parts, quits and nick changes" />
               <Check checked={prefs.hideAnnounces} onChange={(v) => setPrefs({ hideAnnounces: v })} label="Hide XDCC bot announce spam in channels" hint="Packs are still indexed for Search." />
+              <Check checked={prefs.hideCustomFilters} onChange={(v) => setPrefs({ hideCustomFilters: v })} label="Hide custom filtered messages" hint="Matches rules in custom-filters.txt" />
+              <CustomFilterEditor />
               <Check
                 checked={prefs.streamerMode}
                 onChange={(v) => setPrefs({ streamerMode: v })}
@@ -672,7 +745,10 @@ export function SettingsView() {
                 in <code className="text-zinc-200">/config</code>, then launches the first-start setup guide.
               </p>
               <p className="text-xs text-zinc-400">
-                Factory reset deletes <code>presets_manual.yml</code>. It keeps your downloads, <code>presets.yml</code>, <code>request-rules.yml</code> and <code>extract-passwords.txt</code>.
+                Factory reset deletes <code>presets_manual.yml</code>. It keeps your downloads, <code>presets.yml</code>, <code>request-rules.yml</code>, <code>extract-passwords.txt</code> and <code>custom-filters.txt</code>.
+              </p>
+              <p className="text-xs text-zinc-400">
+                For a full reset, empty or delete those files yourself.
               </p>
             </div>
           </div>

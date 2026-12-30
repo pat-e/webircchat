@@ -2457,3 +2457,149 @@ it("shows an active debug alert as a blue Notice with Ack", async () => {
   await click("Ack");
   expect(calls).toContain("POST /api/alerts/limit/ack");
 });
+
+const BANNER = ".:: #MOVIEGODS ::. The Only Existing XDCC Channel...";
+const setRules = async (store: typeof import("./lib/store"), content: string, count: number) =>
+  act(async () => store.handleEvent({ type: "custom_filters_update", data: { content, count } }));
+
+it("toggles custom filters in the chat header and sidebar, and counts them only with rules", async () => {
+  const { store, open, rows, log } = await mountForScroll(true);
+  onTestFinished(() => act(() => store.setCustomFilters({ content: "", count: 0 })));
+  act(() => store.setPrefs({ hideAnnounces: true, showEvents: false, hideCustomFilters: true }));
+  rows["#chat"] = [
+    msg(1, { text: "human" }),
+    msg(2, { text: `\x02${BANNER.toLowerCase()}\x0f join`, fromNick: "Promo" }),
+    msg(3, { text: BANNER, fromNick: "me" }),
+    msg(4, { text: "short nick", fromNick: "!S" }),
+  ];
+  await open("#chat");
+  const button = () => host.querySelector<HTMLButtonElement>('header button[aria-label="Channel filters"]')!;
+  const item = (scope: string) => [...host.querySelectorAll<HTMLButtonElement>(`${scope} [aria-label="Channel filters"] [role="menuitemcheckbox"]`)]
+    .find((b) => b.textContent!.includes("Hide custom filtered messages"))!;
+  const lastQuery = () => calls.filter((c) => c.includes("/messages?target=%23chat")).at(-1);
+  expect(button().textContent).toBe("2");
+  expect(lastQuery()).not.toContain("hideFiltered");
+  expect(log().textContent).toContain("Existing XDCC Channel... join".toLowerCase());
+
+  await setRules(store, `${BANNER}\nnick:!s`, 2);
+  expect(button().textContent).toBe("3");
+  expect(lastQuery()).toContain("hideFiltered=1");
+  expect(log().textContent).toContain("human");
+  expect(log().textContent).toContain(BANNER); // the user's own message
+  expect(log().textContent).not.toContain("channel... join");
+  expect(log().textContent).not.toContain("short nick");
+  const live = (id: number, over: Partial<Message>) => act(() => store.handleEvent({ type: "message", data: msg(id, over) }));
+  live(5, { text: `new ${BANNER}` });
+  live(6, { text: "still chatting" });
+  expect(log().textContent).toContain("still chatting");
+  expect(log().textContent).not.toContain(`new ${BANNER}`);
+
+  await act(async () => button().click());
+  expect(item("header").textContent).toContain("Matches rules in custom-filters.txt");
+  expect(item("header").getAttribute("aria-checked")).toBe("true");
+  rows["#chat"].push(msg(5, { text: `new ${BANNER}` }), msg(6, { text: "still chatting" }));
+  await act(async () => item("header").click());
+  expect(lastPayload("/ui-prefs")).toEqual({ hideCustomFilters: false });
+  expect(button().textContent).toBe("2");
+  expect(lastQuery()).not.toContain("hideFiltered");
+  expect(log().textContent).toContain("short nick");
+  expect(log().textContent).toContain(`new ${BANNER}`);
+
+  await act(async () => host.querySelector<HTMLButtonElement>('aside button[aria-label="Options for chat"]')!.click());
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((b) => b.textContent?.trim() === "Filter")!.click());
+  const sub = () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')]
+    .filter((b) => b.textContent?.trim() === "Hide custom filtered messages").at(-1)!;
+  expect(sub().getAttribute("aria-checked")).toBe("false");
+  await act(async () => sub().click());
+  expect(sub().getAttribute("aria-checked")).toBe("true");
+  expect(lastPayload("/ui-prefs")).toEqual({ hideCustomFilters: true });
+  expect(log().textContent).not.toContain("short nick");
+
+  // The native context menu of chat messages stays.
+  const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  log().querySelector("[data-message-id]")!.dispatchEvent(e);
+  expect(e.defaultPrevented).toBe(false);
+});
+
+it("leaves custom-filtered messages out of unread counts without counting announces twice", async () => {
+  const { visibleUnread } = await import("./lib/store");
+  // 2 human, 3 announces of which 1 also matches a rule, and 4 other filtered messages.
+  const b = { unread: 9, announceUnread: 3, filteredUnread: 4, filteredAnnounceUnread: 1 };
+  expect(visibleUnread({ hideAnnounces: false, hideCustomFilters: false }, b)).toBe(9);
+  expect(visibleUnread({ hideAnnounces: true, hideCustomFilters: false }, b)).toBe(6);
+  expect(visibleUnread({ hideAnnounces: false, hideCustomFilters: true }, b)).toBe(4);
+  expect(visibleUnread({ hideAnnounces: true, hideCustomFilters: true }, b)).toBe(2);
+  expect(visibleUnread({ hideAnnounces: true, hideCustomFilters: true }, { unread: 1 })).toBe(1);
+
+  const { store } = await mountForScroll(true);
+  act(() => {
+    store.setPrefs({ hideAnnounces: false, hideCustomFilters: true });
+    store.handleEvent({ type: "channel_update", data: { ...buf("#chat", b), networkId: "n1" } });
+  });
+  expect(document.title).toBe("(4) webircchat");
+  act(() => store.setPrefs({ hideCustomFilters: false }));
+  expect(document.title).toBe("(9) webircchat");
+  act(() => store.setPrefs({ hideCustomFilters: true }));
+});
+
+it("edits the custom channel filters in Settings and follows other tabs", async () => {
+  const { App } = await import("./App");
+  const store = await import("./lib/store");
+  onTestFinished(() => store.setCustomFilters({ content: "", count: 0 }));
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  let file = "";
+  const path = "/config/custom-filters.txt";
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const res = await base(url, init);
+    if (String(url).endsWith("/state")) return Response.json({ ...state, customFilters: { content: "nick:Bot", count: 1 } });
+    if (!String(url).endsWith("/custom-filters")) return res;
+    if (init?.method === "PUT") file = JSON.parse(String(init.body)).content;
+    return Response.json({ content: file, count: file.split("\n").filter(Boolean).length, path });
+  });
+  store.setPrefs({ hideCustomFilters: true });
+  store.setState({ view: "settings", firstRunOpen: false });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const box = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Custom channel filters"]')!;
+  const card = () => [...host.querySelectorAll("span")].find((s) => s.textContent === "Custom channel filters")!.parentElement!;
+  const save = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save filters")!;
+  expect(card().textContent).toContain("1 rule");
+  expect(box()).toBeNull();
+  const editor = card().parentElement!.parentElement!.parentElement!;
+  await act(async () => editor.querySelector("button")!.click());
+  expect(box().value).toBe("nick:Bot");
+  expect(host.textContent).toContain(
+    "One rule per line. Plain text matches any part of a channel message (3+ chars), or use nick:<name> to filter a sender. Literal text — # and : work as-is.",
+  );
+  await setRules(store, "", 0);
+  expect(card().textContent).toContain("0 rules");
+  expect(box().value).toBe("");
+  expect(save().disabled).toBe(true);
+
+  const text = `${BANNER}\n# literal\n`;
+  typeValue(box(), text);
+  await setRules(store, "from another tab", 1); // must not discard the draft
+  expect(box().value).toBe(text);
+  await act(async () => save().click());
+  await flush();
+  expect(lastPayload("/custom-filters")).toEqual({ content: text });
+  expect(card().textContent).toContain("2 rules");
+  expect(store.getState().customFilters).toMatchObject({ content: text, count: 2 });
+  expect(save().disabled).toBe(true);
+  file = "edited by hand";
+  await act(async () => [...editor.querySelectorAll("button")].find((b) => b.textContent?.includes("Reload from disk"))!.click());
+  await flush();
+  expect(box().value).toBe(file);
+
+  const toggle = [...host.querySelectorAll("label")].find((l) => l.textContent?.includes("Hide custom filtered messages"))!.querySelector("input")!;
+  expect(toggle.checked).toBe(true);
+  await act(async () => toggle.click());
+  expect(lastPayload("/ui-prefs")).toEqual({ hideCustomFilters: false });
+  await act(async () => toggle.click());
+
+  await click("Factory reset…");
+  const dialog = host.querySelector('[role="dialog"]')!.textContent;
+  expect(dialog).toContain("It keeps your downloads, presets.yml, request-rules.yml, extract-passwords.txt and custom-filters.txt.");
+  expect(dialog).toContain("For a full reset, empty or delete those files yourself.");
+});

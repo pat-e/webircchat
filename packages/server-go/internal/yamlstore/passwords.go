@@ -22,7 +22,12 @@ func SeedExtractPasswords(configDir string) error {
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(configDir, passwordsName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	return seedEmpty(filepath.Join(configDir, passwordsName))
+}
+
+// seedEmpty creates a missing text file.
+func seedEmpty(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if errors.Is(err, os.ErrExist) {
 		return nil
 	}

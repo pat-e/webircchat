@@ -79,7 +79,8 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
   const isStatus = menu.target === STATUS;
   const chan = isChannel(menu.target);
   const displayName = isStatus ? "*status" : menu.target;
-  const filtersActive = prefs.hideAnnounces || !prefs.showEvents;
+  const hasCustomFilters = useStore((s) => s.customFilters.count > 0);
+  const filtersActive = prefs.hideAnnounces || !prefs.showEvents || (prefs.hideCustomFilters && hasCustomFilters);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -269,6 +270,17 @@ export function BufferContextMenu({ menu, onClose }: { menu: BufferMenuState; on
                 >
                   <span className="flex-1">Hide joins, parts &amp; quits</span>
                   {!prefs.showEvents && <Check size={14} className="shrink-0 text-emerald-400" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={prefs.hideCustomFilters}
+                  title="Matches rules in custom-filters.txt"
+                  className={itemCls}
+                  onClick={() => setPrefs({ hideCustomFilters: !prefs.hideCustomFilters })}
+                >
+                  <span className="flex-1">Hide custom filtered messages</span>
+                  {prefs.hideCustomFilters && <Check size={14} className="shrink-0 text-emerald-400" />}
                 </button>
               </div>
             </div>

@@ -1,0 +1,465 @@
+[
+ {
+  "name": "literal banner",
+  "content": ".:: #MOVIEGODS ::. The Only Existing XDCC Channel...\n# not a comment\n",
+  "count": 2,
+  "messages": [
+   {
+    "text": "\u0002.:: \u000304,01#MovieGods\u000f ::.\u0003 the only existing XDCC channel... join!",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "# NOT a comment, really",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "MOVIEGODS",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "not a comment",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "nicks",
+  "content": "nick:!s\r\nNICK: SpamBot \nnick:\nnick:   \nnick:[a]\nNick:spambot",
+  "count": 3,
+  "messages": [
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "!S",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "spambot",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "spambot2",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "nick:!s",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "[A]",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "{a}",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "ASCII nicks only",
+  "content": "nick:K\nnick:É",
+  "count": 2,
+  "messages": [
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "k",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "K",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "é",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "É",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "short rules",
+  "content": "a\n##\n  ab  \n\u0002\u000304ab\u000f\n\n   \nabc\n ABC \n日本語\n日本",
+  "count": 2,
+  "messages": [
+   {
+    "text": "a ab ##",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "xxabcxx",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "これは日本語です",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "日本",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "line ends and byte order mark",
+  "content": "﻿one rule\rtwo rule\r\n\tthree rule \t",
+  "count": 3,
+  "messages": [
+   {
+    "text": "One Rule",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "two rule",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "three rule",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "four rule",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "formatting inside words",
+  "content": "spam\nfoo 12 bar\nhex color",
+  "count": 3,
+  "messages": [
+   {
+    "text": "s\u0002p\u001da\u001fm",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "\u000304,12sp\u000399am",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "foo \u0003412 bar",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "foo \u00030412 bar",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hex \u0004ff0000,00FF00color",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "s\tp a m",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "case folding of single characters",
+  "content": "ÅNGSTRÖM\nΟΔΟΣ ΑΒ\nİstanbul",
+  "count": 3,
+  "messages": [
+   {
+    "text": "ångström",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "οδοσ αβ",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "ΟΔΟΣ ΑΒ",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "ISTANBUL",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "istanbul",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "οδος αβ",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "regular expression characters",
+  "content": "a.*b\n$^()[]\\",
+  "count": 2,
+  "messages": [
+   {
+    "text": "aXXb",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "A.*B",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "x $^()[]\\ x",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ },
+ {
+  "name": "scope",
+  "content": "spam\nnick:bad",
+  "count": 2,
+  "messages": [
+   {
+    "text": "spam",
+    "want": true,
+    "fromNick": "bob",
+    "type": "notice",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": true,
+    "fromNick": "bob",
+    "type": "action",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "&local"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "join",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "part",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "quit",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "nick",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "topic",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "system",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "error",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "ctcp",
+    "target": "#a"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "privmsg",
+    "target": "*status"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "privmsg",
+    "target": "NickServ"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "privmsg",
+    "target": "bad"
+   },
+   {
+    "text": "spam",
+    "want": false,
+    "fromNick": "bad",
+    "type": "privmsg",
+    "target": "#a",
+    "isSearchReply": true
+   }
+  ]
+ },
+ {
+  "name": "no rules",
+  "content": "\n \nx\n",
+  "count": 0,
+  "messages": [
+   {
+    "text": "",
+    "want": false,
+    "fromNick": "",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "x",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
+ }
+]

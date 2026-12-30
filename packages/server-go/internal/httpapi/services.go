@@ -92,6 +92,9 @@ func (s *Server) serviceRoutes() {
 	route("GET /api/extract-passwords", func(http.ResponseWriter, *http.Request) (any, error) { return s.files.ReadExtractPasswords() })
 	route("PUT /api/extract-passwords", s.savePasswords)
 	route("PATCH /api/extract-passwords", s.savePasswords)
+	route("GET /api/custom-filters", func(http.ResponseWriter, *http.Request) (any, error) { return s.files.Filters.Read() })
+	route("PUT /api/custom-filters", s.saveFilters)
+	route("PATCH /api/custom-filters", s.saveFilters)
 	action("POST /api/reset", func(string) error { return s.reset() })
 
 	for verb, fn := range map[string]func(string) error{"connect": s.irc.Connect, "disconnect": s.irc.Disconnect} {
@@ -305,23 +308,43 @@ func (s *Server) purgeAlerts(w http.ResponseWriter, r *http.Request) (any, error
 	return ok, s.alerts.Purge(days, v.IncludeActive)
 }
 
-func (s *Server) savePasswords(w http.ResponseWriter, r *http.Request) (any, error) {
+// readContent decodes the text of a file from the settings editor.
+func readContent(w http.ResponseWriter, r *http.Request) (string, error) {
 	var p struct {
 		Content string `json:"content"`
 	}
 	if err := body(w, r, &p, "content"); err != nil {
-		return nil, err
+		return "", err
 	}
 	if len(p.Content) > 1_000_000 && len(utf16.Encode([]rune(p.Content))) > 1_000_000 {
-		return nil, invalid("content")
+		return "", invalid("content")
+	}
+	return p.Content, nil
+}
+
+func (s *Server) savePasswords(w http.ResponseWriter, r *http.Request) (any, error) {
+	content, err := readContent(w, r)
+	if err != nil {
+		return nil, err
 	}
 	s.change.Lock()
 	defer s.change.Unlock()
-	return s.files.SaveExtractPasswords(p.Content)
+	return s.files.SaveExtractPasswords(content)
+}
+
+// saveFilters also broadcasts the new rules, through Filters.OnChange.
+func (s *Server) saveFilters(w http.ResponseWriter, r *http.Request) (any, error) {
+	content, err := readContent(w, r)
+	if err != nil {
+		return nil, err
+	}
+	s.change.Lock()
+	defer s.change.Unlock()
+	return s.files.Filters.Save(content)
 }
 
 // reset restores a fresh installation. It keeps downloads, presets.yml,
-// request-rules.yml and extract-passwords.txt.
+// request-rules.yml, extract-passwords.txt and custom-filters.txt.
 func (s *Server) reset() error {
 	s.change.Lock()
 	defer s.change.Unlock()

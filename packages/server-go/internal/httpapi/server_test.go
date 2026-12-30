@@ -101,6 +101,7 @@ func setup(t *testing.T, base, user, password string, seed ...func(*db.DB)) fixt
 	line := &wire{}
 	chat := irc.New(d, a, hub.Push, line)
 	chat.ChatlogDir = c.ChatlogDir
+	chat.CustomFilters = files.Filters.Rules
 	downloads := t.TempDir()
 	q, err := queue.New(d, files, chat, a, hub.Push, dcc.New(downloads, t.TempDir()))
 	must(t, err)

@@ -12,8 +12,8 @@ import (
 type unreadRow struct {
 	seq, at int64
 	// id is 0 until the message is saved.
-	id                int64
-	announce, mention bool
+	id                          int64
+	announce, filtered, mention bool
 }
 
 // unreadRows tracks which messages the counters of a buffer stand for, so that
@@ -21,13 +21,13 @@ type unreadRow struct {
 type unreadRows struct {
 	rows []unreadRow // ordered by seq
 	// The highest pruned IDs. A message can be pruned before its ID is known here.
-	chat, announces int64
+	chat, noise int64
 }
 
 func (u *unreadRows) pruned(r unreadRow) bool {
 	last := u.chat
-	if r.announce {
-		last = u.announces
+	if r.announce || r.filtered {
+		last = u.noise
 	}
 	return r.id != 0 && r.id <= last
 }
@@ -39,18 +39,29 @@ func (n *network) addUnread(b *models.BufferState, m models.Message) {
 		u = &unreadRows{}
 		n.unread[key] = u
 	}
-	u.rows = append(u.rows, unreadRow{seq: m.UnreadSeq, at: m.Timestamp, announce: m.IsAnnounce, mention: m.IsMention})
-	countRow(b, m.IsAnnounce, m.IsMention)
+	r := unreadRow{seq: m.UnreadSeq, at: m.Timestamp, announce: m.IsAnnounce, filtered: m.IsFiltered, mention: m.IsMention}
+	u.rows = append(u.rows, r)
+	countRow(b, r)
 }
 
-func countRow(b *models.BufferState, announce, mention bool) {
+func countRow(b *models.BufferState, r unreadRow) {
 	b.Unread++
-	if announce {
+	switch {
+	case r.announce:
 		b.AnnounceUnread++
+		if r.filtered {
+			b.FilteredAnnounceUnread++
+		}
+	case r.filtered:
+		b.FilteredUnread++
 	}
-	if mention {
+	if r.mention {
 		b.Mentions++
 	}
+}
+
+func clearUnread(b *models.BufferState) {
+	b.Unread, b.AnnounceUnread, b.FilteredUnread, b.FilteredAnnounceUnread, b.Mentions = 0, 0, 0, 0, 0
 }
 
 // savedUnread records the ID of a message, unless it was read meanwhile.
@@ -83,9 +94,9 @@ func (n *network) filterUnread(target string, drop func(unreadRow) bool) bool {
 
 // countUnread sets the counters of a buffer that has an entry in n.unread.
 func (n *network) countUnread(b *models.BufferState) {
-	b.Unread, b.AnnounceUnread, b.Mentions = 0, 0, 0
+	clearUnread(b)
 	for _, r := range n.unread[strings.ToLower(b.Target)].rows {
-		countRow(b, r.announce, r.mention)
+		countRow(b, r)
 	}
 }
 
@@ -103,7 +114,7 @@ func (s *Store) pruned(p db.Pruned) error {
 	}
 	if u := n.unread[strings.ToLower(p.Target)]; u != nil {
 		if p.Noise {
-			u.announces = p.LastID
+			u.noise = p.LastID
 		} else {
 			u.chat = p.LastID
 		}

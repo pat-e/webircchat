@@ -29,7 +29,7 @@ To roll back, stop the container, switch back to the previous image tag, restore
 
 | Volume | What's inside | Required for migration? |
 | --- | --- | --- |
-| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, transfer history), `packs.bin.gz` (pack index), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, and `extract-passwords.txt` | **Yes** — this is the entire application state |
+| `/config` | `webircchat.db` (networks, NickServ & SASL credentials, settings, chat history, alerts, transfer history), `packs.bin.gz` (pack index), `session.yml`, `ui.yml`, `downloads-queue.yml`, `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt` | **Yes** — this is the entire application state |
 | `/irc` (`downloads/`, `incomplete/`) | Completed downloads and in-progress/staging files | **Optional** — if empty on the new host, `downloads/` and `incomplete/` are recreated automatically on startup |
 
 Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim password per line. Preserve whitespace, punctuation and lines starting with `#`. The server saves edits by atomic rename. Startup seeds missing preset and request rule files from the image.
@@ -38,7 +38,7 @@ Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim password per l
 - `presets_manual.yml` overrides defaults by host and port. Set `includeDefaults: false` here to hide defaults. Reopen **Add network** or check `GET /api/presets` after restoring.
 - `request-rules.yml` contains all active rules. Startup replaces the old empty template (`includeBuiltIn: true` and `rules: []`) with the three shipped rules. Other files keep only their listed rules. Copy any wanted defaults from the [shipped file](../request-rules.yml) into a customized file. Remove the legacy flag when disabling all helpers with `rules: []`. Refresh Search or check `GET /api/request-rules`.
 
-Factory Reset deletes `presets_manual.yml` along with saved networks, history, alerts, the pack index, preferences and the pending queue. It preserves `presets.yml`, `request-rules.yml`, `extract-passwords.txt` and downloaded files.
+Factory Reset deletes `presets_manual.yml` along with saved networks, history, alerts, the pack index, preferences, and the pending queue. It preserves `presets.yml`, `request-rules.yml`, `extract-passwords.txt`, `custom-filters.txt`, and downloaded files.
 
 ## Step-by-step migration
 

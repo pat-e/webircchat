@@ -62,6 +62,7 @@ func run() error {
 	defer alertManager.Close()
 	chat := irc.New(d, alertManager, hub.Push, nil)
 	chat.ChatlogDir = c.ChatlogDir
+	chat.CustomFilters = files.Filters.Rules
 	var api *httpapi.Server
 	dbg := debuglog.New(c.DebugLogDir, debuglog.DefaultMaxBytes, func() { api.DebugLimit() })
 	dbg.Secrets = d.NickServSecrets

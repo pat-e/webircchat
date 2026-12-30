@@ -18,6 +18,7 @@ import (
 type Store struct {
 	Dir, Root string
 	UI        *Preferences
+	Filters   *CustomFilters
 }
 
 func Open(dir, root string) (*Store, error) {
@@ -33,6 +34,7 @@ func Open(dir, root string) (*Store, error) {
 	if err := SeedExtractPasswords(dir); err != nil {
 		slog.Warn("Cannot seed archive passwords", "path", filepath.Join(dir, passwordsName), "error", err)
 	}
+	s.Filters = loadCustomFilters(dir)
 	s.UI = loadPreferences(dir)
 	return s, nil
 }

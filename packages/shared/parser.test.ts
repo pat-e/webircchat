@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
-import { isXdccAnnounce, parseSmartPaste, parsePackAnnouncements } from "./src";
+import { isXdccAnnounce, matchesCustomFilter, parseCustomFilters, parseSmartPaste, parsePackAnnouncements } from "./src";
 it("decodes IRC URLs and optional hashes", () => {
   expect(
     parseSmartPaste("irc://irc.test:7000/#one,two ircs://host/%23foo").urls,
@@ -134,4 +135,17 @@ it.each([
   "who said: [Pack 42] removed",
 ])("keeps chat about removals visible: %s", (text) => {
   expect(isXdccAnnounce({ type: "privmsg", text })).toBe(false);
+});
+
+// The server's parser tests run the same cases.
+const filterCases = JSON.parse(readFileSync(new URL("./custom-filters.cases.json", import.meta.url), "utf8")) as {
+  name: string;
+  content: string;
+  count: number;
+  messages: { target: string; type: string; fromNick: string; text: string; isSearchReply?: boolean; want: boolean }[];
+}[];
+it.each(filterCases)("applies custom filters: $name", ({ content, count, messages }) => {
+  const rules = parseCustomFilters(content);
+  expect(rules.count).toBe(count);
+  for (const { want, ...m } of messages) expect([m, matchesCustomFilter(rules, m)]).toEqual([m, want]);
 });

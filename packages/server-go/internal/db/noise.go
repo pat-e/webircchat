@@ -8,11 +8,12 @@ import (
 	"webircchat/internal/packs"
 )
 
-// maxNoise is the limit of each buffer for XDCC announces and channel events.
+// maxNoise is the limit of each buffer for XDCC announces, custom-filtered
+// messages and channel events together.
 const maxNoise = 200
 
 // isNoise reports whether a message stays in memory instead of the database.
-func isNoise(m models.Message) bool { return m.IsAnnounce || m.IsChannelEvent() }
+func isNoise(m models.Message) bool { return m.IsAnnounce || m.IsFiltered || m.IsChannelEvent() }
 
 // ring holds the latest messages of one buffer. Until it is full, the oldest
 // one is the first.
@@ -23,7 +24,8 @@ type ring struct {
 
 func (r *ring) all() []models.Message { return slices.Concat(r.rows[r.oldest:], r.rows[:r.oldest]) }
 
-// noise keeps the latest announces and channel events of every buffer. They
+// noise keeps the latest announces, custom-filtered messages and channel events
+// of every buffer. They
 // come all the time, and nobody needs them after a restart, so they must not
 // cost any disk writes.
 type noise struct {

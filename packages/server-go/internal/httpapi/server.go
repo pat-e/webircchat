@@ -57,6 +57,7 @@ type Server struct {
 func New(o Options) *Server {
 	s := &Server{debug: o.Debug, cfg: o.Config, db: o.DB, files: o.Files, hub: o.Hub, alerts: o.Alerts, irc: o.IRC, queue: o.Queue, mux: http.NewServeMux()}
 	m := s.mux
+	s.files.Filters.OnChange(func(f models.CustomFilters) { s.hub.Push("custom_filters_update", f) })
 	s.serviceRoutes()
 	m.HandleFunc("GET /ws", s.websocket)
 	m.HandleFunc("GET /api", notFound)
@@ -249,6 +250,11 @@ func (s *Server) state() (models.State, error) {
 	v.Settings = s.db.Settings().Public()
 	v.RequestRules = s.files.Rules().Rules
 	v.UiPrefs, v.UiPrefsInitialized = s.files.UI.Get()
+	// Reading the file applies edits made by hand. Without it, the old rules stay.
+	if _, err := s.files.Filters.Read(); err != nil {
+		slog.Warn("Cannot read custom filters", "error", err)
+	}
+	v.CustomFilters = s.files.Filters.Active()
 	return v, nil
 }
 
@@ -393,6 +399,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	items, err := s.irc.FilteredHistory(id, target, before, limit, models.HistoryFilter{
 		HideAnnounces: enabled("hideAnnounces"),
 		HideEvents:    enabled("hideEvents"),
+		HideFiltered:  enabled("hideFiltered"),
 	})
 	respond(w, items, err)
 }

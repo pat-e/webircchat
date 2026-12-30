@@ -86,7 +86,7 @@ presets:
     autoJoin: ["#welcome", "#chat"] # quote channels so YAML keeps the #
 ```
 
-**Factory Reset** deletes `presets_manual.yml`, saved networks, history, alerts, pending queue and preferences. It keeps downloads, exported and archived chatlogs, `presets.yml`, `request-rules.yml` and `extract-passwords.txt`. Missing defaults are restored on reset. The manual template returns on the next server start.
+**Factory Reset** deletes `presets_manual.yml`, saved networks, history, alerts, the pack index, pending queue, and preferences. It keeps downloads, exported and archived chatlogs, `presets.yml`, `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt` (empty or delete those files if you want a full reset). Missing defaults are restored on reset, and the manual template returns on the next server start.
 
 ## Session auto-rejoin (`session.yml`)
 
@@ -175,7 +175,7 @@ while you scroll. Names with special characters get a short hash, and a second
 network with the same name gets its own folder. Renaming a network starts a new
 folder. If an archive cannot be written, the messages stay in SQLite.
 
-XDCC bot announcements and `join`/`part`/`quit`/`nick` events are never written to SQLite. Instead, WebIRCChat keeps the newest 200 per channel (or `HISTORY_LIMIT` if lower) in an in-memory ring buffer and merges them seamlessly into your chat view while the server is running. That means monitoring noisy XDCC channels causes zero disk writes to `/config`. After a restart, those ephemeral lines start fresh while all real conversation messages—including bot replies to your own searches—remain intact. Chatlog exports include whatever is currently in memory for that channel (unless `chatlogExcludeAnnounces` filters announces out).
+XDCC bot announcements, `join`/`part`/`quit`/`nick` events, and messages matching [custom channel filters](#custom-channel-filters-custom-filterstxt) are never written to SQLite. Instead, WebIRCChat keeps the newest 200 per channel (or `HISTORY_LIMIT` if lower) in an in-memory ring buffer and merges them seamlessly into your chat view while the server is running. That means monitoring noisy XDCC channels causes zero disk writes to `/config`. After a restart, those ephemeral lines start fresh while all real conversation messages—including bot replies to your own searches—remain intact. Chatlog exports include whatever announces/events are currently in memory for that channel (unless `chatlogExcludeAnnounces` filters announces out), while newly custom-filtered messages are always left out of exports and archives.
 
 **Bookmark here** saves the first visible archived message in this browser.
 Each chat has one bookmark. Use **Bookmark** in the header to return to it.
@@ -203,7 +203,18 @@ WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automaticall
 
 ## Synced UI preferences (`ui.yml`)
 
-Your muted channels/bots (including timed mutes), protected chats (`keepUnread`), hidden queries, announce filter, and network sort order are stored server-side in `${CONFIG_DIR}/ui.yml` (normally `/config/ui.yml`) and synced live across browsers and devices. Stop the container and delete `/config/ui.yml` to reset UI preferences to defaults, or edit it directly.
+Your muted channels/bots (including timed mutes), protected chats (`keepUnread`), hidden queries, announce/event/custom filters, and network sort order are stored server-side in `${CONFIG_DIR}/ui.yml` (normally `/config/ui.yml`) and synced live across browsers and devices. Stop the container and delete `/config/ui.yml` to reset UI preferences to defaults, or edit it directly.
+
+## Custom channel filters (`custom-filters.txt`)
+
+To hide recurring channel ad bots or non-pack bot spam that isn't caught by the built-in XDCC announce filter, add rules to `${CONFIG_DIR}/custom-filters.txt` or edit them directly under **Settings → Interface → Custom channel filters**.
+
+- **Plain text, one rule per line:** No YAML or comment syntax—characters like `#` and `:` work verbatim (so you can highlight a channel banner in chat, copy it with the normal browser right-click menu, and paste it straight into the list).
+- **Text rules:** Any non-blank line of 3 or more characters matches channel messages case-insensitively as a substring (after stripping mIRC color codes). Shorter lines are ignored so an accidental typo can't hide all of IRC.
+- **Sender rules (`nick:<name>`):** Prefix a line with `nick:` (for example `nick:!s`) to match every channel message sent by that nick (case-insensitive, including short 1–2 character nicks).
+- **Built-in guardrails:** Custom filters only apply to incoming channel messages—never `*status`, private messages (such as `NickServ`), your own messages, or replies to your own searches—and never interfere with XDCC pack indexing.
+- **Zero disk writes & live toggle:** Newly matched messages stay in the 200-row per-channel RAM ring buffer (never written to SQLite, exported, or archived), while older matching lines already in SQLite are hidden in the UI immediately. Use **Hide custom filtered messages** in the Channel Filters menu (on by default, synced in `ui.yml`) to toggle visibility anytime. If you edit `custom-filters.txt` on disk by hand, click **Reload from disk** in Settings (or reload the page) to apply it live across all tabs.
+- **Preserved on Factory Reset:** Like `extract-passwords.txt`, `custom-filters.txt` is kept during a Factory Reset—empty or delete the file if you want to wipe your custom rules too.
 
 ## Passive / Reverse DCC
 

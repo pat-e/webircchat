@@ -4,6 +4,7 @@ import type {
   ChannelRequestRule,
   ChatlogExport,
   ClearResult,
+  CustomFilters,
   DuplicateCheckRequest,
   DuplicateCheckResult,
   Message,
@@ -224,11 +225,12 @@ export const api = {
   deleteNetwork: (id: string) => request<{ ok: true }>("DELETE", `/networks/${enc(id)}`),
   connect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/connect`),
   disconnect: (id: string) => request<NetworkState>("POST", `/networks/${enc(id)}/disconnect`),
-  messages: (id: string, target: string, before?: number, limit = 100, opts?: { hideAnnounces?: boolean; hideEvents?: boolean }) => {
+  messages: (id: string, target: string, before?: number, limit = 100, opts?: { hideAnnounces?: boolean; hideEvents?: boolean; hideFiltered?: boolean }) => {
     const q = new URLSearchParams({ target, limit: String(limit) });
     if (before !== undefined) q.set("before", String(before));
     if (opts?.hideAnnounces) q.set("hideAnnounces", "1");
     if (opts?.hideEvents) q.set("hideEvents", "1");
+    if (opts?.hideFiltered) q.set("hideFiltered", "1");
     return request<Message[]>("GET", `/networks/${enc(id)}/messages?${q}`);
   },
   archiveInfo: (id: string, target: string) => request<ArchiveInfo>("GET", `/networks/${enc(id)}/archive/info?${new URLSearchParams({ target })}`),
@@ -287,6 +289,9 @@ export const api = {
   saveSettings: (s: Partial<Settings>) => request<PublicSettings>("PATCH", "/settings", s),
   getExtractPasswords: () => request<{ content: string; count: number; path: string }>("GET", "/extract-passwords"),
   saveExtractPasswords: (content: string) => request<{ content: string; count: number; path: string }>("PUT", "/extract-passwords", { content }),
+  /** Also makes the server apply changes that were made to the file by hand. */
+  getCustomFilters: () => request<CustomFilters & { path: string }>("GET", "/custom-filters"),
+  saveCustomFilters: (content: string) => request<CustomFilters & { path: string }>("PUT", "/custom-filters", { content }),
   saveUiPrefs: (p: Partial<UiPrefs>) => request<UiPrefs>("PATCH", "/ui-prefs", p),
   resetServer: () => request<{ ok: true }>("POST", "/reset"),
 };

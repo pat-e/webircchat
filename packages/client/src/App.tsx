@@ -47,13 +47,13 @@ export function App() {
   const nickServModal = useStore((s) => s.nickServModal);
   const netStates = useStore((s) => s.netStates);
   const muted = useStore((s) => s.muted);
-  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
+  const prefs = useStore((s) => s.prefs);
 
   useEffect(() => {
     void bootstrap();
   }, []);
 
-  // Window title shows unread / mention counts (excluding muted buffers and hidden bot announces).
+  // Window title shows unread / mention counts (excluding muted buffers and filtered messages).
   useEffect(() => {
     if (offline) {
       document.title = "(offline) webircchat";
@@ -64,11 +64,11 @@ export function App() {
     for (const ns of Object.values(netStates))
       for (const b of ns.buffers) {
         if (isMutedEntry(muted[bufKey(ns.networkId, b.target)])) continue;
-        unread += visibleUnread(hideAnnounces, b);
+        unread += visibleUnread(prefs, b);
         mentions += b.mentions;
       }
     document.title = mentions ? `(${mentions}!) webircchat` : unread ? `(${unread}) webircchat` : "webircchat";
-  }, [netStates, muted, hideAnnounces, offline]);
+  }, [netStates, muted, prefs, offline]);
 
   if (authRequired)
     return (

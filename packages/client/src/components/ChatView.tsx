@@ -19,6 +19,9 @@ export function ChatView() {
   const net = networks.find((n) => n.id === active?.networkId);
   const ns = useStore((s) => (active ? s.netStates[active.networkId] : undefined));
   const prefs = useStore((s) => s.prefs);
+  const customFilterCount = useStore((s) => s.customFilters.count);
+  // Without rules, the custom filters hide nothing.
+  const filterCount = [prefs.hideAnnounces, !prefs.showEvents, prefs.hideCustomFilters && customFilterCount > 0].filter(Boolean).length;
   const muteEntry = useStore((s) => (active ? s.muted[bufKey(active.networkId, active.target)] : undefined));
   const muted = isMutedEntry(muteEntry);
   const muteRemaining = formatMuteRemaining(muteEntry);
@@ -267,7 +270,7 @@ export function ChatView() {
                   <button
                     className={cx(
                       "flex items-center gap-1 rounded px-1.5 py-1.5 text-xs hover:bg-zinc-800",
-                      prefs.hideAnnounces || !prefs.showEvents ? "text-amber-400" : "text-zinc-400",
+                      filterCount ? "text-amber-400" : "text-zinc-400",
                       filterOpen && "bg-zinc-800",
                     )}
                     onClick={() => setFilterOpen((o) => !o)}
@@ -275,17 +278,13 @@ export function ChatView() {
                       e.preventDefault();
                       setFilterOpen(true);
                     }}
-                    title="Channel filters (XDCC bot announces, joins/parts/quits)"
+                    title="Channel filters (XDCC bot announces, joins/parts/quits, custom filters)"
                     aria-label="Channel filters"
                     aria-haspopup="menu"
                     aria-expanded={filterOpen}
                   >
                     <Filter size={16} />
-                    {(prefs.hideAnnounces || !prefs.showEvents) && (
-                      <span className="tabular-nums text-[11px] font-semibold">
-                        {(prefs.hideAnnounces ? 1 : 0) + (!prefs.showEvents ? 1 : 0)}
-                      </span>
-                    )}
+                    {filterCount > 0 && <span className="tabular-nums text-[11px] font-semibold">{filterCount}</span>}
                   </button>
                   {filterOpen && (
                     <div
@@ -321,6 +320,19 @@ export function ChatView() {
                           <span className="block text-[11px] text-zinc-500">Hides join, part, quit &amp; nick lines</span>
                         </span>
                         {!prefs.showEvents && <Check size={14} className="mt-0.5 shrink-0 text-emerald-400" />}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={prefs.hideCustomFilters}
+                        className="flex w-full items-start gap-2 rounded px-2.5 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                        onClick={() => setPrefs({ hideCustomFilters: !prefs.hideCustomFilters })}
+                      >
+                        <span className="flex-1">
+                          <span className="block">Hide custom filtered messages</span>
+                          <span className="block text-[11px] text-zinc-500">Matches rules in custom-filters.txt</span>
+                        </span>
+                        {prefs.hideCustomFilters && <Check size={14} className="mt-0.5 shrink-0 text-emerald-400" />}
                       </button>
                     </div>
                   )}

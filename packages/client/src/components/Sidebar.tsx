@@ -94,7 +94,7 @@ export function Sidebar() {
     for (const [networkId, ns] of Object.entries(netStates)) {
       for (const b of ns.buffers) {
         const key = bufKey(networkId, b.target);
-        const hasVisible = !isMutedEntry(muted[key]) && (visibleUnread(prefs.hideAnnounces, b) > 0 || b.mentions > 0);
+        const hasVisible = !isMutedEntry(muted[key]) && (visibleUnread(prefs, b) > 0 || b.mentions > 0);
         if (keepUnread[key]) {
           if (hasVisible) protectedUnread.push({ networkName: netNames.get(networkId) ?? networkId, target: b.target });
           continue;
@@ -104,7 +104,7 @@ export function Sidebar() {
       }
     }
     return { clearableVisible, clearableTotal, protectedUnread };
-  }, [networks, netStates, muted, keepUnread, prefs.hideAnnounces]);
+  }, [networks, netStates, muted, keepUnread, prefs]);
 
   const orderedNetworks = useMemo(() => {
     const list = networks.slice();
@@ -484,7 +484,7 @@ function NetworkTree({
   const hidden = useStore((s) => s.hidden);
   const muted = useStore((s) => s.muted);
   const keepUnread = useStore((s) => s.keepUnread);
-  const hideAnnounces = useStore((s) => s.prefs.hideAnnounces);
+  const prefs = useStore((s) => s.prefs);
   const transfers = useStore((s) => s.transfers);
   const offers = useStore((s) => s.offers);
   const [collapsed, setCollapsed] = useState(false);
@@ -529,15 +529,15 @@ function NetworkTree({
     };
   }, [ns, connected, hidden, muted, n.id, botNicks]);
 
-  const unreadOf = (b: BufferState) => visibleUnread(hideAnnounces, b);
+  const unreadOf = (b: BufferState) => visibleUnread(prefs, b);
 
   const totals = useMemo(
     () =>
       (ns?.buffers ?? []).reduce(
-        (a, b) => (isMutedEntry(muted[bufKey(n.id, b.target)]) ? a : { u: a.u + visibleUnread(hideAnnounces, b), m: a.m + b.mentions }),
+        (a, b) => (isMutedEntry(muted[bufKey(n.id, b.target)]) ? a : { u: a.u + visibleUnread(prefs, b), m: a.m + b.mentions }),
         { u: 0, m: 0 },
       ),
-    [ns, muted, hideAnnounces, n.id],
+    [ns, muted, prefs, n.id],
   );
 
   const join = async () => {

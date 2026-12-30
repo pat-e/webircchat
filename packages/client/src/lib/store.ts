@@ -2,11 +2,15 @@ import { useSyncExternalStore } from "react";
 import {
   DEFAULT_UI_PREFS,
   isXdccAnnounce,
+  matchesCustomFilter,
+  parseCustomFilters,
   type Alert,
   type ArchiveInfo,
   type BufferState,
   type ChannelListItem,
   type ChannelRequestRule,
+  type CustomFilterRules,
+  type CustomFilters,
   type DuplicateCheckRequest,
   type DuplicateCheckResult,
   type Message,
@@ -40,6 +44,7 @@ export interface Prefs {
   monospace: boolean;
   showEvents: boolean;
   hideAnnounces: boolean;
+  hideCustomFilters: boolean;
   autoScroll: boolean;
   streamerMode: boolean;
   onboardingDismissed: boolean;
@@ -104,6 +109,7 @@ export interface AppState {
   authRequired: boolean;
   authUsernameRequired: boolean;
   requestRules: ChannelRequestRule[];
+  customFilters: CustomFilters & { rules: CustomFilterRules };
   networks: PublicNetwork[];
   netStates: Record<string, NetworkState>;
   alerts: Alert[];
@@ -225,6 +231,9 @@ function save(key: string, value: unknown) {
   }
 }
 
+const compileFilters = ({ content, count }: CustomFilters) => ({ content, count, rules: parseCustomFilters(content) });
+const NO_FILTERS: CustomFilters = { content: "", count: 0 };
+
 let state: AppState = {
   ready: false,
   ws: "connecting",
@@ -234,6 +243,7 @@ let state: AppState = {
   authRequired: false,
   authUsernameRequired: false,
   requestRules: [],
+  customFilters: compileFilters(NO_FILTERS),
   networks: [],
   netStates: {},
   alerts: [],
@@ -259,6 +269,7 @@ let state: AppState = {
     monospace: DEFAULT_UI_PREFS.monospace,
     showEvents: DEFAULT_UI_PREFS.showEvents,
     hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+    hideCustomFilters: DEFAULT_UI_PREFS.hideCustomFilters,
     autoScroll: DEFAULT_UI_PREFS.autoScroll,
     streamerMode: DEFAULT_UI_PREFS.streamerMode,
     onboardingDismissed: false,
@@ -304,11 +315,17 @@ if (typeof window !== "undefined") {
 }
 
 export const getState = () => state;
+/** Content of the custom filters while they hide something. */
+const activeFilters = (s: AppState) => (s.prefs.hideCustomFilters && s.customFilters.count ? s.customFilters.content : "");
 export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   const prev = state;
   state = { ...prev, ...(typeof patch === "function" ? patch(prev) : patch) };
   // Local edits, synced preferences and snapshots all change the same page boundaries.
-  if (state.prefs.hideAnnounces !== prev.prefs.hideAnnounces || state.prefs.showEvents !== prev.prefs.showEvents) {
+  if (
+    state.prefs.hideAnnounces !== prev.prefs.hideAnnounces ||
+    state.prefs.showEvents !== prev.prefs.showEvents ||
+    activeFilters(state) !== activeFilters(prev)
+  ) {
     cacheEpoch++;
     state.history = {};
     state.archive = {};
@@ -394,6 +411,7 @@ function applyUiPrefs(u: UiPrefs) {
     monospace: u.monospace,
     showEvents: u.showEvents,
     hideAnnounces: u.hideAnnounces,
+    hideCustomFilters: u.hideCustomFilters ?? true,
     autoScroll: u.autoScroll ?? true,
     streamerMode: !!u.streamerMode,
     onboardingDismissed: !!u.onboardingDismissed,
@@ -427,11 +445,18 @@ export function setPrefs(p: Partial<Prefs>) {
   syncUiPrefs(p);
 }
 export function visibleUnread(
-  hideAnnounces: boolean,
-  b: Pick<BufferState, "unread" | "announceUnread">,
+  prefs: Pick<Prefs, "hideAnnounces" | "hideCustomFilters">,
+  b: Pick<BufferState, "unread" | "announceUnread" | "filteredUnread" | "filteredAnnounceUnread">,
 ): number {
-  if (!b.unread) return 0;
-  return hideAnnounces ? Math.max(0, b.unread - (b.announceUnread ?? 0)) : b.unread;
+  let hidden = 0;
+  if (prefs.hideAnnounces) hidden += b.announceUnread ?? 0;
+  else if (prefs.hideCustomFilters) hidden += b.filteredAnnounceUnread ?? 0;
+  if (prefs.hideCustomFilters) hidden += b.filteredUnread ?? 0;
+  return Math.max(0, b.unread - hidden);
+}
+const READ = { unread: 0, announceUnread: 0, filteredUnread: 0, filteredAnnounceUnread: 0, mentions: 0 };
+export function setCustomFilters(f: CustomFilters) {
+  setState((s) => (f.content === s.customFilters.content && f.count === s.customFilters.count ? {} : { customFilters: compileFilters(f) }));
 }
 
 const pendingMarkReads = new Map<string, { networkId: string; target: string; timer: ReturnType<typeof setTimeout> }>();
@@ -478,7 +503,7 @@ export function openBuffer(networkId: string, target: string) {
       shouldMark = true;
       netStates = {
         ...s.netStates,
-        [networkId]: upsertBuffer(ns, networkId, { ...existing, unread: 0, announceUnread: 0, mentions: 0 }),
+        [networkId]: upsertBuffer(ns, networkId, { ...existing, ...READ }),
       };
     }
     return { view: "chat", active: { networkId, target }, sidebarOpen: false, hidden, netStates };
@@ -551,7 +576,7 @@ export function markAllRead(): number {
         if ((b.unread > 0 || b.mentions > 0) && !s.keepUnread[bufKey(networkId, b.target)]) {
           toClear.push({ networkId, target: b.target });
           netChanged = true;
-          return { ...b, unread: 0, announceUnread: 0, mentions: 0 };
+          return { ...b, ...READ };
         }
         return b;
       });
@@ -577,9 +602,31 @@ function upsertBuffer(ns: NetworkState | undefined, networkId: string, b: Buffer
 }
 
 const EVENT_TYPES = new Set(["join", "part", "quit", "nick"]);
-export function messageVisible(m: Message, hideAnnounces: boolean, hideEvents: boolean) {
-  return !(hideEvents && EVENT_TYPES.has(m.type)) && !(hideAnnounces && !m.isSearchReply && isXdccAnnounce(m));
+/** Lowercase names that the user has in saved messages, which custom filters never hide. The text stays stable for useStore. */
+export function ownNicks(s: AppState, networkId: string): string {
+  const net = s.networks.find((n) => n.id === networkId);
+  return [...new Set([s.netStates[networkId]?.nick, net?.nick, net?.altNick])].filter(Boolean).join("\n").toLowerCase();
 }
+/** The active filters of a buffer. `visible` applies each of them on its own. */
+export function messageFilter(s: Pick<AppState, "prefs" | "customFilters">, own: string, target: string) {
+  const chan = isChannel(target);
+  const hideAnnounces = chan && s.prefs.hideAnnounces;
+  const hideEvents = !s.prefs.showEvents;
+  const hideFiltered = chan && s.prefs.hideCustomFilters && s.customFilters.count > 0;
+  const { rules } = s.customFilters;
+  const nicks = own.split("\n");
+  return {
+    hideAnnounces,
+    hideEvents,
+    hideFiltered,
+    any: hideAnnounces || hideEvents || hideFiltered,
+    visible: (m: Message) =>
+      !(hideEvents && EVENT_TYPES.has(m.type)) &&
+      !(hideAnnounces && !m.isSearchReply && isXdccAnnounce(m)) &&
+      !(hideFiltered && matchesCustomFilter(rules, m) && !nicks.includes(m.fromNick.toLowerCase())),
+  };
+}
+const filterOf = (s: AppState, networkId: string, target: string) => messageFilter(s, ownNicks(s, networkId), target);
 
 /** Archived messages have negative IDs. */
 const saved = (list: Message[]) => (list.length && list[0].id < 0 ? list.filter((m) => m.id > 0) : list);
@@ -646,7 +693,7 @@ export function handleEvent(ev: ServerEvent) {
           (typeof document === "undefined" || document.visibilityState === "visible");
         let buf = { ...rawBuf, users: rawBuf.users ?? before?.users ?? [] };
         if (isVisibleActive && (rawBuf.unread > 0 || rawBuf.mentions > 0)) {
-          buf = { ...buf, unread: 0, announceUnread: 0, mentions: 0 };
+          buf = { ...buf, ...READ };
           needsMarkRead = true;
         }
         const patch: Partial<AppState> = { netStates: { ...s.netStates, [networkId]: upsertBuffer(s.netStates[networkId], networkId, buf) } };
@@ -696,10 +743,8 @@ export function handleEvent(ev: ServerEvent) {
         const patch: Partial<AppState> = {};
         if (next.length > MAX_MESSAGES) {
           // A burst of hidden live traffic must not evict the entire visible page.
-          const hideAnnounces = isChannel(m.target) && s.prefs.hideAnnounces;
-          if (hideAnnounces || !s.prefs.showEvents) {
-            next = next.filter((row) => messageVisible(row, hideAnnounces, !s.prefs.showEvents));
-          }
+          const filter = filterOf(s, m.networkId, m.target);
+          if (filter.any) next = next.filter(filter.visible);
           // Never cut below the page that the user scrolled up to.
           const expanded = key === visibleKey(s) && (list.length > MAX_MESSAGES || list[0].id < 0);
           if (next.length > (expanded ? MAX_VIEWED : MAX_MESSAGES)) {
@@ -778,6 +823,9 @@ export function handleEvent(ev: ServerEvent) {
     case "ui_prefs_update":
       setState(applyUiPrefs(ev.data));
       break;
+    case "custom_filters_update":
+      setCustomFilters(ev.data);
+      break;
     case "messages_masked":
       setState((s) => {
         const next = { ...s.messages };
@@ -835,6 +883,7 @@ function applyState(d: State) {
       ready: true,
       ...ONLINE,
       requestRules: d.requestRules ?? [],
+      customFilters: compileFilters(d.customFilters ?? NO_FILTERS),
       networks: d.networks,
       nickServModal: s.nickServModal && netStates[s.nickServModal.networkId] ? s.nickServModal : null,
       nickServPrompt: s.nickServPrompt && netStates[s.nickServPrompt.networkId] ? s.nickServPrompt : null,
@@ -870,9 +919,8 @@ export async function loadHistory(networkId: string, target: string, older = fal
   const epoch = cacheEpoch;
   const outdated = () => epoch !== cacheEpoch || clears.get(key) !== cleared;
   try {
-    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
-    const hideEvents = !state.prefs.showEvents;
-    const rows = await api.messages(networkId, target, before, limit, { hideAnnounces, hideEvents });
+    const { hideAnnounces, hideEvents, hideFiltered, visible } = filterOf(state, networkId, target);
+    const rows = await api.messages(networkId, target, before, limit, { hideAnnounces, hideEvents, hideFiltered });
     // The buffer was cleared while loading: live events already show what is left.
     // After a cache flush, a new request replaces this one.
     if (outdated()) return;
@@ -880,7 +928,7 @@ export async function loadHistory(networkId: string, target: string, older = fal
     // Hidden live rows must not crowd visible history out of the bounded cache.
     const newest = !older && !h ? rows.at(-1)?.id : undefined;
     const retained = (state.messages[key] || []).filter(
-      (m) => (newest === undefined || m.id > newest) && messageVisible(m, hideAnnounces, hideEvents),
+      (m) => (newest === undefined || m.id > newest) && visible(m),
     );
     setState((s) => ({
       messages: { ...s.messages, [key]: mergeMessages(retained, rows, older ? Infinity : MAX_MESSAGES) },
@@ -1000,8 +1048,8 @@ export async function jumpToArchiveBookmark(networkId: string, target: string): 
       if (rotated.messages.length && rotated.messages.at(-1)!.timestamp < mark.timestamp) break;
     }
     const held = new Set(saved(list).map(lineKey));
-    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
-    const rows = page.messages.filter((m) => !held.has(lineKey(m)) && messageVisible(m, hideAnnounces, !state.prefs.showEvents));
+    const { visible } = filterOf(state, networkId, target);
+    const rows = page.messages.filter((m) => !held.has(lineKey(m)) && visible(m));
     if (!rows.length) throw new Error("No visible messages near this archive bookmark.");
     const exact = rows.find((m) => m.id === mark.messageId && matches(m)) ?? rows.find(matches);
     const closest = exact ?? rows.reduce((a, b) => ageDifference(a) <= ageDifference(b) ? a : b);
@@ -1056,7 +1104,7 @@ export async function loadArchive(networkId: string, target: string, direction: 
     const list = state.messages[key] || [];
     // Messages can have moved to the archive after they were loaded here.
     const held = new Set(saved(list).map(lineKey));
-    const hideAnnounces = isChannel(target) && state.prefs.hideAnnounces;
+    const { visible } = filterOf(state, networkId, target);
     let { offset, hasMore, endId, label, newerOffset } = file;
     let { generation, info } = a;
     let oldest = list[0]?.id < 0 ? list[0].id : 0;
@@ -1086,7 +1134,7 @@ export async function loadArchive(networkId: string, target: string, direction: 
         hasMore = page.hasMore && page.nextOffset > offset;
         offset = page.nextOffset;
       }
-      rows = page.messages.filter((m) => (newer || m.id < oldest) && !held.has(lineKey(m)) && messageVisible(m, hideAnnounces, !state.prefs.showEvents));
+      rows = page.messages.filter((m) => (newer || m.id < oldest) && !held.has(lineKey(m)) && visible(m));
       oldest = Math.min(oldest, page.messages[0]?.id ?? oldest);
     }
     if (!newer && !hasMore) {
@@ -1330,6 +1378,7 @@ export async function resetAll(): Promise<boolean> {
         monospace: DEFAULT_UI_PREFS.monospace,
         showEvents: DEFAULT_UI_PREFS.showEvents,
         hideAnnounces: DEFAULT_UI_PREFS.hideAnnounces,
+        hideCustomFilters: DEFAULT_UI_PREFS.hideCustomFilters,
         autoScroll: DEFAULT_UI_PREFS.autoScroll,
         streamerMode: DEFAULT_UI_PREFS.streamerMode,
         onboardingDismissed: false,
