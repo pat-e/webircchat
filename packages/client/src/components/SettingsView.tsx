@@ -145,7 +145,7 @@ function CustomFilterEditor() {
             onChange={(e) => setDraft(e.target.value)}
           />
           <p className="text-[11px] text-zinc-500">
-            One rule per line. Plain text matches any part of a channel message (3+ chars), or use <code>nick:&lt;name&gt;</code> to filter a sender. Literal text — <code>#</code> and <code>:</code> work as-is.
+            One rule per line. Plain text matches any part of a channel message (3+ chars), or prefix with <code>nick:</code> to filter a sender (e.g. <code>nick:SpamBot</code>). Literal text — <code>#</code> and <code>:</code> work as-is.
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Btn kind="ghost" className="!px-2 !py-1 text-xs" disabled={busy} onClick={() => void run(api.getCustomFilters)}>

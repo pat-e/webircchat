@@ -59,7 +59,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `GET /extract-passwords` | Read `${CONFIG_DIR}/extract-passwords.txt` (`{ content, count, path }`). |
 | `PATCH` / `PUT /extract-passwords` | Atomically write `${CONFIG_DIR}/extract-passwords.txt` (`{ content }`, bare UTF-8 text, one verbatim password per line, preserving spaces and `#`). |
 | `GET /custom-filters` | Read `${CONFIG_DIR}/custom-filters.txt` (`{ content, count, path }`) and reload live rules from disk. |
-| `PATCH` / `PUT /custom-filters` | Atomically write `${CONFIG_DIR}/custom-filters.txt` (`{ content }`, bare UTF-8 text, one rule per line—plain substring ≥3 chars or `nick:<name>`, preserving `#` and `:`), reload rules, and broadcast `custom_filters_update`. |
+| `PATCH` / `PUT /custom-filters` | Atomically write `${CONFIG_DIR}/custom-filters.txt` (`{ content }`, bare UTF-8 text, one rule per line—plain substring ≥3 chars or `nick:BotName`, preserving `#` and `:`), reload rules, and broadcast `custom_filters_update`. |
 | `GET /ui-prefs` | Read server-synced UI preferences from `${CONFIG_DIR}/ui.yml`. |
 | `PATCH` / `PUT /ui-prefs` | Update synced UI preferences (mutes, protected chats, filters, auto-scroll, streamer mode, sort order) and broadcast to connected clients. |
 | `POST /reset` | Factory Reset clears networks, history, alerts, the pack index, pending queue, and preferences and removes `presets_manual.yml`. Keeps files in `DOWNLOAD_DIR`, `presets.yml` (seeds if missing), `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt`. |

@@ -45,7 +45,11 @@ func ParseCustomFilters(content string) *CustomFilters {
 	for _, line := range strings.FieldsFunc(content, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = trimRule(line)
 		if len(line) >= 5 && strings.EqualFold(line[:5], "nick:") {
-			if nick := trimRule(line[5:]); nick != "" {
+			nick := trimRule(line[5:])
+			if len(nick) >= 2 && nick[0] == '<' && nick[len(nick)-1] == '>' {
+				nick = trimRule(nick[1 : len(nick)-1])
+			}
+			if nick != "" {
 				f.nicks[asciiLower(nick)] = true
 			}
 			continue

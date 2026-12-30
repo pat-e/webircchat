@@ -27,7 +27,10 @@ export function parseCustomFilters(content: string): CustomFilterRules {
   for (const raw of content.replace(/^\ufeff/, "").split(/[\r\n]+/)) {
     const line = trimRule(raw);
     if (/^nick:/i.test(line)) {
-      const nick = trimRule(line.slice(5));
+      let nick = trimRule(line.slice(5));
+      if (nick.length >= 2 && nick.startsWith("<") && nick.endsWith(">")) {
+        nick = trimRule(nick.slice(1, -1));
+      }
       if (nick) nicks.add(asciiLower(nick));
       continue;
     }

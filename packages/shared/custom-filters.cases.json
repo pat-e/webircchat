@@ -36,8 +36,8 @@
  },
  {
   "name": "nicks",
-  "content": "nick:!s\r\nNICK: SpamBot \nnick:\nnick:   \nnick:[a]\nNick:spambot",
-  "count": 3,
+  "content": "nick:!s\r\nNICK: SpamBot \nnick:\nnick:   \nnick:[a]\nNick:spambot\nnick:<LoveBot>\nnick: < !s >\nnick:<>\nnick:<   >",
+  "count": 4,
   "messages": [
    {
     "text": "hi",
@@ -50,6 +50,20 @@
     "text": "hi",
     "want": true,
     "fromNick": "spambot",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": true,
+    "fromNick": "LoveBot",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hi",
+    "want": false,
+    "fromNick": "<LoveBot>",
     "type": "privmsg",
     "target": "#a"
    },
