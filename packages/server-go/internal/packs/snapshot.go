@@ -89,7 +89,7 @@ func (x *Index) load() error {
 	const unused = ^uint32(0)
 	ids := slices.Repeat([]uint32{unused}, len(groups))
 	count = r.uvarint()
-	x.packs = make([]pack, 0, min(count, 1<<20))
+	x.packs = make([]pack, 0, min(count, 1<<21))
 	var number, updatedAt int64
 	for range count {
 		g := r.uvarint()

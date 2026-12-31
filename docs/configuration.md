@@ -25,7 +25,7 @@ The Alpine image bundles the Go backend and the React UI into a single container
 | `DCC_PASSIVE_PORT_MIN` | `50000` | Start of the TCP port range used for Passive DCC listeners. |
 | `DCC_PASSIVE_PORT_MAX` | `50020` | End of the TCP port range used for Passive DCC listeners. |
 | `DCC_PUBLIC_IP` | *(auto-detect)* | Public IPv4 address advertised to bots during Passive DCC. |
-| `WEBIRCCHAT_MAX_PACKS` | `1000000` | Upper cap on indexed packs in RAM (evicts the oldest packs first when reached). Minimum `1000`, or `0` for unlimited. |
+| `WEBIRCCHAT_MAX_PACKS` | `2000000` | Upper cap on indexed packs in RAM (evicts the oldest packs first when reached). Memory grows only with packs actually indexed (~550 MB RSS at startup for a full 2M index, up to ~800 MB peak; leave ~1 GB RAM available or lower this cap on smaller hosts). Minimum `1000`, or `0` for unlimited. |
 | `WEBIRCCHAT_DB_CACHE_MB` | `16` | Upper limit (in MB, `16`–`256`) for SQLite's writer page cache. Allocated on demand rather than reserved up front. |
 | `WEBIRCCHAT_DB_WARMUP` | *(deprecated)* | No longer used (replaced by the in-memory pack index in v1.3). Safely ignored if still set—you can remove it from your Compose file. |
 
@@ -191,7 +191,7 @@ older timestamped lines from the remaining `.txt` archives.
 
 ## Pack index
 
-The entire XDCC pack index lives in RAM (~80 MB of live heap for 420,000 packs, roughly ~120 MB process RSS), so live bot announcements, `NUKED` removals, bot removal lines (such as `removed - #22301 - ...` or `Removed Pack 42`), invalid-pack replies, and offline-bot cleanups never touch the disk—and searches across hundreds of thousands of packs finish in a few milliseconds. Bulk bot removal summaries (like `removed - 176 packs (files deleted)`) are also treated as bot announce noise so they stay in memory and stay hidden under your announce filter.
+The entire XDCC pack index lives in RAM (~80 MB live heap / ~120 MB RSS for 420k packs, ~315 MB RSS at 800k packs, and ~400 MB live heap / ~550 MB startup RSS at the full 2,000,000 default cap), so live bot announcements, `NUKED` removals, bot removal lines (such as `removed - #22301 - ...` or `Removed Pack 42`), invalid-pack replies, and offline-bot cleanups never touch the disk—and searches across hundreds of thousands or millions of packs finish in milliseconds. Bulk bot removal summaries (like `removed - 176 packs (files deleted)`) are also treated as bot announce noise so they stay in memory and stay hidden under your announce filter.
 
 WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automatically on clean shutdown and once a day (skipping the write if nothing has changed). If the server loses power unexpectedly, only packs announced since the last snapshot are missed and will repopulate naturally as bots announce. If `packs.bin.gz` is missing or unreadable on startup, WebIRCChat logs a warning and starts cleanly with an empty index. You can adjust the schedule or optional stale-pack expiry anytime under **Settings → Pack index**—schedule changes take effect immediately without restarting.
 

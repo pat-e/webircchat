@@ -65,7 +65,7 @@ A pack matches when every space-separated term appears as a case-insensitive (AS
 
 - Repeated announcements leave `updatedAt` untouched if the pack hasn't changed and was already updated within the last 24 hours.
 - Offline bots are hidden immediately (before the 500-result cap) and pruned after a 10-minute grace period (at up to 1,000 packs/s).
-- If the index exceeds `WEBIRCCHAT_MAX_PACKS` (default `1,000,000`), the oldest packs are evicted in a small batch to make room.
+- If the index exceeds `WEBIRCCHAT_MAX_PACKS` (default `2,000,000`), the oldest packs are evicted in a small batch (1%, i.e. 20,000 packs at 2M) to make room.
 
 Measured on 420,000 realistic packs and 60,000 chat messages (Ryzen 9 7940HS, NVMe SSD):
 

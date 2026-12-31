@@ -30,7 +30,7 @@ type Config struct {
 }
 
 const (
-	defaultMaxPacks = 1_000_000
+	defaultMaxPacks = 2_000_000
 	minMaxPacks     = 1000
 )
 

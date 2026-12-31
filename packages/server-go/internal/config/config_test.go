@@ -83,7 +83,7 @@ func TestInvalidConfig(t *testing.T) {
 
 func TestDatabaseOptions(t *testing.T) {
 	clearEnv(t)
-	if c, err := Load(); err != nil || c.DBCacheMB != 0 || c.MaxPacks != 1_000_000 {
+	if c, err := Load(); err != nil || c.DBCacheMB != 0 || c.MaxPacks != 2_000_000 {
 		t.Fatal(c, err)
 	}
 	t.Setenv("WEBIRCCHAT_DB_WARMUP", "ignored")
