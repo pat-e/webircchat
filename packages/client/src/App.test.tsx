@@ -2570,7 +2570,7 @@ it("edits the custom channel filters in Settings and follows other tabs", async 
   await act(async () => editor.querySelector("button")!.click());
   expect(box().value).toBe("nick:Bot");
   expect(host.textContent).toContain(
-    "One rule per line. Plain text matches any part of a channel message (3+ chars), or prefix with nick: to filter a sender (e.g. nick:SpamBot). Literal text — # and : work as-is.",
+    "One rule per line. Plain text matches any part of a channel message (3+ chars), !cmd (2+ chars, e.g. !s) matches a command at the start of a message, or nick: filters a sender (e.g. nick:SpamBot). Literal text — # and : work as-is.",
   );
   await setRules(store, "", 0);
   expect(card().textContent).toContain("0 rules");

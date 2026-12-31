@@ -139,13 +139,13 @@ function CustomFilterEditor() {
             rows={6}
             spellCheck={false}
             disabled={busy}
-            placeholder={".:: #EXAMPLE ::. The Only Existing XDCC Channel\nnick:SpamBot"}
+            placeholder={".:: #EXAMPLE ::. The Only Existing XDCC Channel\n!s\nnick:SpamBot"}
             className={cx(inputCls, "font-mono text-xs")}
             value={draft ?? saved.content}
             onChange={(e) => setDraft(e.target.value)}
           />
           <p className="text-[11px] text-zinc-500">
-            One rule per line. Plain text matches any part of a channel message (3+ chars), or prefix with <code>nick:</code> to filter a sender (e.g. <code>nick:SpamBot</code>). Literal text — <code>#</code> and <code>:</code> work as-is.
+            One rule per line. Plain text matches any part of a channel message (3+ chars), <code>!cmd</code> (2+ chars, e.g. <code>!s</code>) matches a command at the start of a message, or <code>nick:</code> filters a sender (e.g. <code>nick:SpamBot</code>). Literal text — <code>#</code> and <code>:</code> work as-is.
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Btn kind="ghost" className="!px-2 !py-1 text-xs" disabled={busy} onClick={() => void run(api.getCustomFilters)}>

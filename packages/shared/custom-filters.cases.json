@@ -475,5 +475,152 @@
     "target": "#a"
    }
   ]
+ },
+ {
+  "name": "bang commands",
+  "content": "!\n!   \n\u000304!\u000f\n!s \n!S\n!g\n!search\n!req 1080p\n!日",
+  "count": 5,
+  "messages": [
+   {
+    "text": "!s hide and seek",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!S  dune",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!s",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "  \u000304!s\u000f edge of darkness",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!sniper",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!s!foo",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "hey !s dune",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "Great! Sorry",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!g",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!german",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!search Wind River german",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!searching",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "use !search to find releases",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!req 1080p remux",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!req 1080p2",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!req 720p",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!日 test",
+    "want": true,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!日本",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!latest",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   },
+   {
+    "text": "!",
+    "want": false,
+    "fromNick": "bob",
+    "type": "privmsg",
+    "target": "#a"
+   }
+  ]
  }
 ]
