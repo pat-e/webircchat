@@ -49,7 +49,7 @@ jobs:
           keep_n = max(1, int(os.environ.get("KEEP_RELEASES", "10")))
           dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
 
-          SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+          SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$")
           SHA_TAG_RE = re.compile(r"^sha-[0-9a-f]{7,}$", re.IGNORECASE)
 
           def gh_request(url, method="GET"):
@@ -95,7 +95,8 @@ jobs:
               for t in tags:
                   m = SEMVER_RE.match(t)
                   if m:
-                      key = (int(m.group(1)), int(m.group(2)), int(m.group(3)), v.get("created_at", ""))
+                      patch = int(m.group(3)) if m.group(3) is not None else -1
+                      key = (int(m.group(1)), int(m.group(2)), patch, v.get("created_at", ""))
                       if best is None or key > best:
                           best = key
               if best is not None:
