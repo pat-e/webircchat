@@ -54,6 +54,10 @@ export function parseSmartPaste(text: string, defaultBot = "") {
   }
   return { urls, requests };
 }
+/** The notice that a bot sends after a download. */
+export function isTransferCompleted(text: string): boolean {
+  return /\btransfer\s+(?:completed|succeeded|finished)\b/i.test(text.replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, ""));
+}
 export function parsePackAnnouncements(text: string, bot: string): Pack[] {
   const clean = text
     .replace(/\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]/g, "")

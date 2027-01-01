@@ -521,3 +521,35 @@ func TestSearchReplyMigration(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestAutoCloseBotChatsSetting(t *testing.T) {
+	c := conf(t)
+	d := open(t, c)
+	expect := func(want bool) {
+		t.Helper()
+		if s := d.Settings(); s.AutoCloseBotChats != want || s.Public().AutoCloseBotChats != want {
+			t.Fatal(s)
+		}
+	}
+	expect(true)
+	// A database from before the setting has all others.
+	_, err := d.UpdateSettings(patch(t, `{"maxPerBot":4}`))
+	check(t, err)
+	_, err = d.sql.Exec("DELETE FROM settings WHERE key='autoCloseBotChats'")
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	expect(true)
+	_, err = d.UpdateSettings(patch(t, `{"autoCloseBotChats":false}`))
+	check(t, err)
+	check(t, d.Close())
+	d = open(t, c)
+	expect(false)
+	for _, body := range []string{`{"autoCloseBotChats":null}`, `{"autoCloseBotChats":"yes"}`} {
+		if _, err = d.UpdateSettings(patch(t, body)); err == nil {
+			t.Error(body)
+		}
+	}
+	check(t, d.Reset())
+	expect(true)
+}

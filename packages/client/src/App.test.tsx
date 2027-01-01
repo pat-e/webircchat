@@ -38,7 +38,7 @@ const state: State = {
     },
   ],
   offers: [],
-  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10", packMaxAgeDays: 0 },
+  settings: { maxConcurrentDownloads: 2, maxPerBot: 1, autoAcceptPolicy: "requested_only", speedLimitKBps: 0, autoExtract: false, deleteArchiveAfterExtract: false, autoCloseBotChats: true, preferSslDcc: false, passiveDccEnabled: false, passivePortMin: 50000, passivePortMax: 50020, publicIp: "", retryCount: 3, requestTimeoutSec: 90, defaultNick: "", defaultAltNick: "", defaultUsername: "me", defaultRealname: "WebIRC", ctcpVersion: "", defaultNickServEmail: "me@example.com", hasDefaultNickServPassword: true, debugShowPasswords: false, debugLogEnabled: false, chatlogAutoExportOnClear: true, chatlogExcludeAnnounces: true, chatlogArchivePruned: true, chatRetentionDays: 0, chatRetentionIncludeArchives: false, packSnapshotEnabled: true, packSnapshotTime: "04:10", packMaxAgeDays: 0 },
 };
 const msg = (id: number, over: Partial<Message>): Message => ({ id, networkId: "n1", target: "#chat", type: "privmsg", fromNick: "alice", text: "", timestamp: 1_700_000_000_000 + id * 1000, isMention: false, detectedPacks: [], ...over });
 const history: Message[] = [
@@ -2665,4 +2665,56 @@ it("edits the custom channel filters in Settings and follows other tabs", async 
   const dialog = host.querySelector('[role="dialog"]')!.textContent;
   expect(dialog).toContain("It keeps your downloads, presets.yml, request-rules.yml, extract-passwords.txt and custom-filters.txt.");
   expect(dialog).toContain("For a full reset, empty or delete those files yourself.");
+});
+
+it("toggles auto-closing of bot chats in the Downloads settings", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  setState({ view: "settings", nickServModal: null, firstRunOpen: false, settings: state.settings as never });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const label = [...host.querySelectorAll("label")].find((l) => l.textContent?.includes("Auto-close bot chats after completed transfer"))!;
+  const toggle = label.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(toggle.closest("section, .rounded-xl")?.textContent).toContain("Delete source archive after successful extraction");
+  expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+  for (const autoCloseBotChats of [false, true]) {
+    await act(async () => toggle.click());
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...state.settings, autoCloseBotChats }));
+    await click("Save");
+    expect(lastPayload("/settings")).toMatchObject({ autoCloseBotChats });
+    expect(toggle.checked).toBe(autoCloseBotChats);
+  }
+});
+
+it("leaves a bot chat that the server hides and keeps it hidden after a late notice", async () => {
+  const { DEFAULT_UI_PREFS } = await import("@webircchat/shared");
+  const store = await import("./lib/store");
+  root = createRoot(host);
+  act(() => store.handleEvent({ type: "init_state", data: state }));
+  const prefs = (...hidden: string[]) => act(() => store.handleEvent({ type: "ui_prefs_update", data: { ...DEFAULT_UI_PREFS, hidden } }));
+  const key = store.bufKey("n1", "Bot");
+  const say = (id: number, over: Partial<Message>) => act(() => store.handleEvent({ type: "message", data: msg(id, { target: "Bot", fromNick: "Bot", type: "notice", ...over }) }));
+  const isHidden = () => !!store.getState().hidden[key];
+  const saves = () => calls.filter((c) => c.endsWith("/ui-prefs")).length;
+  prefs();
+  act(() => store.openBuffer("n1", "Bot"));
+  prefs("n1/other");
+  expect(store.getState().active).toEqual({ networkId: "n1", target: "Bot" });
+  prefs("n1/other", "n1/bot");
+  expect(store.getState().active).toEqual({ networkId: "n1", target: store.STATUS });
+  const before = saves();
+  say(1_000_001, { text: "** \x02Transfer\x02 Completed (1 GB)" });
+  expect([isHidden(), saves()]).toEqual([true, before]);
+  expect(store.getState().messages[key].at(-1)?.id).toBe(1_000_001);
+  say(1_000_002, { text: "** Sending you pack #1" });
+  expect([isHidden(), saves()]).toEqual([false, before + 1]);
+  // Only notices count. A person may write the same words.
+  prefs("n1/bot");
+  say(1_000_003, { type: "privmsg", text: "transfer completed" });
+  expect(isHidden()).toBe(false);
+  // The chat was hidden while this browser was offline.
+  act(() => store.openBuffer("n1", "Bot"));
+  act(() => store.handleEvent({ type: "init_state", data: { ...state, uiPrefs: { ...DEFAULT_UI_PREFS, hidden: ["n1/bot"] } } }));
+  expect(store.getState().active).toEqual({ networkId: "n1", target: store.STATUS });
 });

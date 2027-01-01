@@ -3,6 +3,7 @@ import { it, expect } from "vitest";
 import {
   formatChannelRequestCommand,
   isPassiveDccBot,
+  isTransferCompleted,
   isXdccAnnounce,
   matchesCustomFilter,
   parseCustomFilters,
@@ -174,4 +175,8 @@ it("picks the SSL channel request command only if wanted and possible", () => {
   const pack = { bot: "TS-BOT1", packNumber: 4, filename: "a.mkv" };
   expect(formatChannelRequestCommand(rule, pack, { ssl: true })).toBe("!sget a.mkv");
   expect(formatChannelRequestCommand(rule, { ...pack, filename: "" })).toBe("!get #4");
+});
+it("recognizes the notice after a download", () => {
+  for (const text of ["** Transfer Completed (1 GB, 3m, 5 MB/s)", "** \x02Trans\x02fer \x0303succeeded", "transfer  finished."]) expect(isTransferCompleted(text)).toBe(true);
+  for (const text of ["** Sending you pack #1", "** Transfer failed", "Transfer incomplete", "Transfers completed today: 5"]) expect(isTransferCompleted(text)).toBe(false);
 });

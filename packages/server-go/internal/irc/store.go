@@ -47,9 +47,8 @@ type network struct {
 	searches    map[string]*searchSession
 	usersTimers map[string]*time.Timer
 	// Channels with a complete user list. Presence is unknown for the others.
-	listed    map[string]bool
-	left      map[string]time.Time // channels whose packs will be removed
-	completed map[string]time.Time
+	listed map[string]bool
+	left   map[string]time.Time // channels whose packs will be removed
 	// Unread messages by lowercase target. The counters of a buffer always
 	// match its rows here.
 	unread map[string]*unreadRows
@@ -369,11 +368,14 @@ func (s *Store) MarkRead(id, target string) error {
 	if err != nil {
 		return err
 	}
-	b := n.buffer(target)
+	s.markRead(n, n.buffer(target))
+	return nil
+}
+
+func (s *Store) markRead(n *network, b *models.BufferState) {
 	clearUnread(b)
 	delete(n.unread, strings.ToLower(b.Target))
-	s.publish(id, *b)
-	return nil
+	s.publish(n.NetworkID, *b)
 }
 
 func (s *Store) customFilters() *parser.CustomFilters {
@@ -416,20 +418,14 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 		prefs, _ := s.ui.Get()
 		hidden = prefs.HideCustomFilters
 	}
+	// The client keeps the chat of a bot hidden after such a late notice, where
+	// nobody would see the unread count.
+	late := kind == "notice" && !isChannel(target) && s.ui != nil && parser.IsTransferCompleted(text) && s.ui.IsHidden(id, target)
 	s.mu.Lock()
 	n, err := s.network(id)
 	if err != nil {
 		s.mu.Unlock()
 		return err
-	}
-	if kind == "notice" && n.completed != nil {
-		key := strings.ToLower(target)
-		if time.Now().Before(n.completed[key]) && n.find(target) == nil {
-			s.mu.Unlock()
-			m.Target, m.Silent = target, true
-			return s.batch.Add(m)
-		}
-		delete(n.completed, key)
 	}
 	own := strings.EqualFold(from, n.Nick)
 	if strings.EqualFold(target, nickServ) {
@@ -459,7 +455,7 @@ func (s *Store) Log(id, target, kind, from, text string) error {
 	}
 	b := n.buffer(target)
 	m.Target = b.Target
-	if incoming && (target != models.Status || kind != "notice") {
+	if incoming && !late && (target != models.Status || kind != "notice") {
 		s.unreadSeq++
 		m.UnreadSeq = s.unreadSeq
 		n.addUnread(b, m)
@@ -481,12 +477,7 @@ func (s *Store) committed(batch []models.Message) {
 	type key struct{ network, target string }
 	var changed []key
 	for _, m := range batch {
-		// A transfer can close its PM while the final notices are still batched.
-		n := s.networks[m.NetworkID]
-		if m.Silent || n != nil && len(n.completed) > 0 && n.find(m.Target) == nil {
-			continue
-		}
-		if n != nil && m.UnreadSeq != 0 {
+		if n := s.networks[m.NetworkID]; n != nil && m.UnreadSeq != 0 {
 			n.savedUnread(m)
 		}
 		if debug && m.RawText != "" {
@@ -668,46 +659,40 @@ func (s *Store) Close() error {
 	return errors.Join(err, s.batch.Close())
 }
 
+// OnTransferStarted shows the chat of a bot again, so that its messages and a
+// failure do not stay hidden while no browser is open.
 func (s *Store) OnTransferStarted(id, bot string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n := s.networks[id]; n != nil {
-		delete(n.completed, strings.ToLower(bot))
+	if s.ui == nil {
+		return
+	}
+	if err := s.ui.Show(id, bot); err != nil {
+		slog.Warn("Cannot show bot chat", "bot", bot, "error", err)
 	}
 }
 
+// OnTransferCompleted marks the chat of a bot as read and hides it, unless it is
+// protected. Its history stays.
 func (s *Store) OnTransferCompleted(id, bot string) {
-	if bot == "" || bot == models.Status || isChannel(bot) || strings.EqualFold(bot, nickServ) {
+	if s.ui == nil || bot == "" || bot == models.Status || isChannel(bot) || strings.EqualFold(bot, nickServ) {
 		return
 	}
-	key := strings.ToLower(bot)
-	if s.ui != nil {
-		prefs, _ := s.ui.Get()
-		if slices.Contains(prefs.KeepUnread, id+"/"+key) {
-			return
-		}
+	// A message that reaches the client later would show the chat again.
+	if err := s.batch.Flush(); err != nil {
+		slog.Error("Cannot save messages", "error", err)
+	}
+	hidden, err := s.ui.Hide(id, bot)
+	if err != nil {
+		slog.Warn("Cannot hide bot chat", "bot", bot, "error", err)
+	}
+	if !hidden {
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := s.networks[id]
-	if n == nil {
-		return
-	}
-	if n.completed == nil {
-		n.completed = map[string]time.Time{}
-	}
-	now := time.Now()
-	for k, until := range n.completed {
-		if !until.After(now) {
-			delete(n.completed, k)
+	if n := s.networks[id]; n != nil {
+		if b := n.find(bot); b != nil {
+			s.markRead(n, b)
 		}
-	}
-	n.completed[key] = now.Add(15 * time.Second)
-	delete(n.unread, key)
-	old := len(n.Buffers)
-	n.Buffers = slices.DeleteFunc(n.Buffers, func(b models.BufferState) bool { return strings.EqualFold(b.Target, bot) })
-	if len(n.Buffers) != old {
-		s.push("network_state", n.NetworkState)
 	}
 }
 

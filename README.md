@@ -6,15 +6,15 @@ WebIRCChat is a self-hosted, single-user IRC client and XDCC download manager bu
 
 ## What it does
 
-- **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
-- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, paused-on-restart safety, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, literal password list), and safe atomic moves (`incomplete/` → `downloads/`).
-- **Smart Paste & `irc://` quick-connect** — Paste `irc://...` links or `/msg Bot xdcc send|ssend|batch ...` lines copied from your favorite search sites; `webircchat` connects to the server, joins the channel, and queues every pack automatically.
-- **Channel Pack Browser & Search** — Passively indexes packs announced by bots in your joined channels (with channel announce, join/part/quit, and custom spam filters), excludes words with `!word`, sorts by announcement time (newest or oldest first), exports results to a clean `.txt` file, and automatically prunes packs if a bot goes offline for more than 10 minutes (they are hidden at once), or one minute after you leave a channel.
+- **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, long-history text/gzip archives, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
+- **Managed XDCC downloads** — Active & Passive (Reverse) DCC, TLS-encrypted `DCC SSEND`, `DCC RESUME`, 64-bit ACKs for >4 GB files, per-bot concurrency limits, automatic retries, paused-on-restart safety, optional auto-extract (`.tar*`, `.rar`, `.zip`, `.7z`, nested RARs, literal password list), auto-closing bot PMs after completed transfers, and safe atomic or cross-mount moves (`incomplete/` → `downloads/`, including remote SMB/NFS NAS shares).
+- **Smart Paste & direct channel requests** — Paste `irc://...` links or `/msg Bot xdcc send|ssend|batch ...` lines to connect, join, and queue automatically—or click **`!get`** / **`!sget`** straight from Search and chat for companion channels configured in `request-rules.yml`.
+- **Channel Pack Browser & Search** — Passively indexes up to 2,000,000 packs in RAM from your joined channels (with announce, join/part/quit, and custom `!cmd` / `nick:` / text spam filters), excludes terms with `!word`, sorts by announcement time (newest or oldest first), exports results to a clean `.txt` file, and keeps listings fresh via bot removal notices, offline-bot pruning, and optional stale-pack expiry.
 - **Built for Docker & reverse proxies** — Small Alpine (`linux/amd64`) image with `PUID`/`PGID`/`UMASK`/`TZ`, clean subpath support (`BASE_PATH=/irc`), optional built-in auth (`AUTH_PASSWORD` + optional `AUTH_USERNAME`), and `EXTERNAL_AUTH` support when behind Authelia or Nginx Basic Auth.
 
 ### How it stays light on disk and fast on Search
 
-Human chat messages and app state are batched into SQLite (WAL mode), while the **pack index**, **XDCC bot announcements**, **`join`/`part`/`quit`/`nick` events**, and **custom-filtered channel spam** live strictly in RAM. Monitoring busy announce channels produces zero live disk writes—keeping HDDs and SSDs quiet—and searching hundreds of thousands of packs finishes in a few milliseconds. The pack index is persisted to `/config/packs.bin.gz` once a day (configurable in **Settings**, default `04:10`) and automatically on clean shutdown.
+Human chat messages and app state are batched into SQLite (WAL mode), while the **pack index** (up to 2,000,000 packs by default), **XDCC bot announcements**, **`join`/`part`/`quit`/`nick` events**, and **custom-filtered channel spam** live strictly in RAM. Monitoring busy announce channels produces zero live disk writes—keeping HDDs and SSDs quiet—and searching hundreds of thousands or millions of packs finishes in milliseconds. The pack index is persisted to `/config/packs.bin.gz` once a day (configurable in **Settings**, default `04:10`) and automatically on clean shutdown.
 
 On Linux, unencrypted TCP downloads without a speed limit use zero-copy `splice(2)` with adaptive `SO_RCVLOWAT` batching on fast transfers; TLS and rate-limited transfers use a userspace buffer.
 
@@ -33,18 +33,16 @@ Then open **http://\<your-server-or-nas-ip\>:9000/**.
 - **[docker-compose.yml](docker-compose.yml)** — General-purpose Compose file with plain comments for NAS & home servers (change `./config`, `./irc`, `PUID`/`PGID`, and `TZ` to match your system, and uncomment `AUTH_PASSWORD` to enable the built-in login screen).
 - **[docker-compose.sbox.yml](docker-compose.sbox.yml)** — Localhost-only (`127.0.0.1:9000`) Compose file for `sbox` / reverse-proxy setups (nginx + Authelia).
 
-By default, Compose pulls `ghcr.io/pat-e/webircchat:latest` (or pin a release tag such as `ghcr.io/pat-e/webircchat:v1.3.0`). Compose uses the following mounts:
+By default, Compose pulls `ghcr.io/pat-e/webircchat:latest` (or pin a release tag such as `ghcr.io/pat-e/webircchat:v1.3.11`). Compose uses the following mounts:
 
 | Host path | Purpose |
 | --- | --- |
 | `./config` | SQLite database, pack index (`packs.bin.gz`), `presets.yml`, `presets_manual.yml`, `request-rules.yml`, `session.yml`, `downloads-queue.yml`, `ui.yml`, `extract-passwords.txt`, and `custom-filters.txt`. Keep private. |
 | `./irc/incomplete` | Active transfers and auto-extract staging (created automatically). |
-| `./irc/downloads` | Completed files (same `/irc` mount as `incomplete` for instant atomic moves). |
+| `./irc/downloads` | Completed files (same `/irc` mount as `incomplete` for instant atomic moves, or a separate SMB/NFS NAS mount). |
 | `./irc/chatlogs` | Exported `.txt` chatlogs and `.txt`/`.gz` spillover archives. |
 
-The entrypoint runs the server and extractors as `PUID:PGID` via `su-exec`.
-Keep `/config/extract-passwords.txt` as bare UTF-8 text, one verbatim password
-per line. Spaces and `#` are literal.
+The entrypoint runs the server and extractors as `PUID:PGID` via `su-exec`. Keep `/config/extract-passwords.txt` and `/config/custom-filters.txt` as bare UTF-8 plain text, one entry per line (`#` is literal, never treated as a comment).
 
 *(To build locally instead of pulling from GHCR, uncomment `build: .` in [docker-compose.yml](docker-compose.yml) and run with `--build`.)*
 

@@ -336,6 +336,16 @@ func TestWebSocketAndUpdates(t *testing.T) {
 	if v != f.request("GET", "/chat/api/settings", "", auth, 200) {
 		t.Fatal("settings changed")
 	}
+	for method, want := range map[string]string{"PATCH": `"autoCloseBotChats":false`, "PUT": `"autoCloseBotChats":true`} {
+		v = f.request(method, "/chat/api/settings", "{"+want+"}", auth, 200)
+		if !strings.Contains(v, want) || read("settings_update") != strings.TrimSpace(v) {
+			t.Fatal(v)
+		}
+	}
+	// Changes made by the server itself are broadcast too.
+	if _, err = f.files.UI.Hide("n", "Bot"); err != nil || !strings.Contains(read("ui_prefs_update"), `"hidden":["n/bot"]`) {
+		t.Fatal(err)
+	}
 	f.request("PATCH", "/chat/api/ui-prefs", `{"bogus":true}`, auth, 400)
 	v = f.request("PATCH", "/chat/api/ui-prefs", `{"monospace":true}`, auth, 200)
 	if read("ui_prefs_update") != strings.TrimSpace(v) || v != f.request("GET", "/chat/api/ui-prefs", "", auth, 200) {

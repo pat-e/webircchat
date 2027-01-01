@@ -96,6 +96,13 @@ func (f *fixture) open() {
 	f.Queue, err = New(d, files, f.fake, alerts.New(d, f.fake.push), f.fake.push, dcc.New(f.conf.DownloadDir, f.conf.IncompleteDir))
 	check(f.t, err)
 	f.setRetryDelay(0)
+	f.setCloseDelay(0)
+}
+
+func (f *fixture) setCloseDelay(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ChatCloseDelay = d
 }
 
 func (f *fixture) setRetryDelay(d time.Duration) {

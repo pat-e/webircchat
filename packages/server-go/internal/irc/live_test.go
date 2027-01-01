@@ -499,22 +499,38 @@ func TestLiveQueueRestoreAndCleanup(t *testing.T) {
 	m.send(welcome)
 	m.expect("JOIN #queue")
 	m.sync(":bot!u@host PRIVMSG me :starting")
+	expect := func(hidden bool, unread int) {
+		t.Helper()
+		if b := buffer(t, next, m.id, "bot"); b.Unread != unread || m.files.UI.IsHidden(m.id, "Bot") != hidden {
+			t.Fatal(hidden, b)
+		}
+	}
+	expect(false, 1)
 	next.OnTransferCompleted(m.id, "Bot")
-	m.sync(":bot!u@host NOTICE me :finished")
+	expect(true, 0)
+	// A late notice is saved without a count that nobody could see.
+	m.sync(":bot!u@host NOTICE me :** \x02Transfer\x02 Completed (1 MB)")
+	expect(true, 0)
 	history, err := next.History(m.id, "bot", 1<<50, 100)
 	check(t, err)
-	state, err := next.State(m.id)
-	check(t, err)
-	if len(state.Buffers) != 1 || len(history) != 2 || history[1].Text != "finished" {
-		t.Fatal(state, history)
+	if len(history) != 2 || !strings.Contains(history[1].Text, "Completed") {
+		t.Fatal(history)
 	}
-	next.OnTransferStarted(m.id, "bot")
-	m.sync(":bot!u@host NOTICE me :again")
-	_, err = m.files.UI.Update(patch(t, `{"keepUnread":["`+m.id+`/bot"]}`))
+	m.sync(":bot!u@host NOTICE me :** Closing Connection: Transfer failed")
+	expect(true, 1)
+	next.OnTransferStarted(m.id, "BOT")
+	expect(false, 1)
+	m.sync(":bot!u@host NOTICE me :** Transfer Completed")
+	expect(false, 2)
+	_, err = m.files.UI.Update(patch(t, `{"keepUnread":["`+m.id+`/bOt"]}`))
 	check(t, err)
 	next.OnTransferCompleted(m.id, "Bot")
-	if b := buffer(t, next, m.id, "bot"); b.Unread != 1 {
-		t.Fatal(b)
+	expect(false, 2)
+	for _, target := range []string{models.Status, "#queue", "&local", "NickServ", ""} {
+		next.OnTransferCompleted(m.id, target)
+	}
+	if v, _ := m.files.UI.Get(); len(v.Hidden) != 0 {
+		t.Fatal(v.Hidden)
 	}
 	check(t, next.Disconnect(m.id))
 	check(t, next.Close())

@@ -182,6 +182,7 @@ func TestLifecycle(t *testing.T) {
 	if content(t, path) != "abcdef" || strings.Contains(f.file(), v.ID) {
 		t.Fatal(f.file())
 	}
+	f.awaitCall("completed Bot")
 	if calls := f.calls(); calls != "started Bot,completed Bot" {
 		t.Fatal(calls)
 	}
@@ -618,7 +619,133 @@ func TestOnTransferCompletedWaitsForLast(t *testing.T) {
 	}
 	b.send("2.bin", []byte("2"))
 	f.reach(second, "completed")
-	if calls := f.calls(); !strings.HasSuffix(calls, "completed Bot") {
+	f.awaitCall("completed Bot")
+}
+
+func TestChatClosing(t *testing.T) {
+	// done completes one transfer, runs the change during the delay, ends the
+	// delay and checks how often the chat closed.
+	done := func(t *testing.T, during func(f *fixture, b bot), closes int) {
+		t.Helper()
+		f, b := ready(t)
+		f.setCloseDelay(time.Hour)
+		id := f.add(1).ID
+		b.send("1.bin", []byte("1"))
+		f.reach(id, "completed")
+		f.mu.Lock()
+		first := f.closing[botKey(f.net, "Bot")]
+		f.mu.Unlock()
+		during(f, b)
+		f.mu.Lock()
+		first.Reset(0)
+		for _, timer := range f.closing {
+			timer.Reset(0)
+		}
+		f.mu.Unlock()
+		if closes > 0 {
+			f.awaitCall("completed Bot")
+		}
+		time.Sleep(20 * time.Millisecond) // for calls that must not happen
+		if calls := f.calls(); strings.Count(calls, "completed Bot") != closes {
+			t.Fatal(calls)
+		}
+	}
+	offer := func(f *fixture) {
+		f.HandleDCC(f.net, "BOT", `DCC SEND "other.bin" 2130706433 5000 9`)
+	}
+	for _, tt := range []struct {
+		name   string
+		during func(f *fixture, b bot)
+		closes int
+	}{
+		{"nothing", func(*fixture, bot) {}, 1},
+		{"turned off", func(f *fixture, _ bot) { f.settings(map[string]any{"autoCloseBotChats": false}) }, 0},
+		{"another bot", func(f *fixture, _ bot) {
+			_, err := f.Enqueue(Request{NetworkID: f.net, Bot: "Bot2", PackNumber: 2})
+			check(f.t, err)
+		}, 1},
+		{"requested", func(f *fixture, _ bot) { f.add(2) }, 0},
+		{"queued", func(f *fixture, _ bot) { f.fake.setReady(false); f.add(2) }, 0},
+		{"paused", func(f *fixture, _ bot) {
+			_, err := f.Pause(f.add(2).ID)
+			check(f.t, err)
+		}, 0},
+		{"cancelled", func(f *fixture, _ bot) {
+			_, err := f.Cancel(f.add(2).ID)
+			check(f.t, err)
+		}, 0},
+		{"failed", func(f *fixture, _ bot) {
+			id := f.add(2).ID
+			f.HandleNotice(f.net, "Bot", "Invalid pack")
+			f.reach(id, "failed")
+		}, 0},
+		{"offered", func(f *fixture, _ bot) { offer(f) }, 0},
+		{"removed from the list", func(f *fixture, _ bot) { check(f.t, f.Clear()) }, 1},
+		{"last of several", func(f *fixture, b bot) {
+			id := f.add(2).ID
+			b.send("2.bin", []byte("2"))
+			f.reach(id, "completed")
+		}, 1},
+		{"network removed", func(f *fixture, _ bot) { check(f.t, f.RemoveNetwork(f.net)) }, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) { done(t, tt.during, tt.closes) })
+	}
+}
+
+func TestChatStaysOpen(t *testing.T) {
+	finish := func(t *testing.T, prepare func(f *fixture)) {
+		f, b := ready(t)
+		f.settings(map[string]any{"maxPerBot": 2})
+		id := f.add(1).ID
+		prepare(f)
+		b.send("1.bin", []byte("1"))
+		f.reach(id, "completed")
+		time.Sleep(50 * time.Millisecond)
+		if calls := f.calls(); strings.Contains(calls, "completed") {
+			t.Fatal(calls)
+		}
+	}
+	t.Run("turned off", func(t *testing.T) {
+		finish(t, func(f *fixture) { f.settings(map[string]any{"autoCloseBotChats": false}) })
+	})
+	t.Run("paused transfer", func(t *testing.T) {
+		finish(t, func(f *fixture) {
+			_, err := f.Pause(f.add(2).ID)
+			check(t, err)
+		})
+	})
+	t.Run("pending offer", func(t *testing.T) {
+		finish(t, func(f *fixture) {
+			f.AddOffer(models.PendingDccOffer{ID: "o", NetworkID: f.net, Bot: "bOT", ExpiresAt: now() + 1e6})
+		})
+	})
+	t.Run("failed and cancelled", func(t *testing.T) {
+		f, _ := ready(t)
+		f.add(1)
+		f.HandleNotice(f.net, "Bot", "Invalid pack")
+		_, err := f.Cancel(f.add(2).ID)
+		check(t, err)
+		time.Sleep(50 * time.Millisecond)
+		if calls := f.calls(); strings.Contains(calls, "completed") {
+			t.Fatal(calls)
+		}
+	})
+}
+
+func TestShutdownDuringChatCloseDelay(t *testing.T) {
+	f, b := ready(t)
+	f.setCloseDelay(time.Hour)
+	id := f.add(1).ID
+	b.send("1.bin", []byte("1"))
+	f.reach(id, "completed")
+	closed := make(chan struct{})
+	go func() { f.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waits for the delay")
+	}
+	if calls := f.calls(); strings.Contains(calls, "completed") {
 		t.Fatal(calls)
 	}
 }
@@ -652,6 +779,7 @@ func TestAutoExtract(t *testing.T) {
 	if left, _ := os.ReadDir(f.conf.IncompleteDir); len(left) != 0 {
 		t.Fatal(left)
 	}
+	f.awaitCall("completed Bot")
 	events, calls := f.fake.take()
 	if !strings.Contains(events, `"status":"extracting"`) || !strings.Contains(events, "Extracting Show.S01E01.tar…") || !strings.HasSuffix(calls, "completed Bot") {
 		t.Fatal(events, calls)

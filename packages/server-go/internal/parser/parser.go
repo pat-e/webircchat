@@ -89,6 +89,7 @@ func ParseSmartPaste(text, defaultBot string) SmartPaste {
 const nickStart = `[a-zA-Z_\[\]\\^{}|\x60~]`
 
 var (
+	transferCompleted  = regexp.MustCompile(`(?i)\btransfer\s+(?:completed|succeeded|finished)\b`)
 	controls           = regexp.MustCompile(`\x03\d{0,2}(?:,\d{1,2})?|[\x00-\x1f]`)
 	packLine           = regexp.MustCompile(`(?i)^[^\w#\[/]*\[?#(\d+)\]?\s+(?:\d+x\s+)?(?:\[\s*([\d.]+\s*[KMGT]?i?B?)\s*\]\s*)?(.+)$`)
 	size               = regexp.MustCompile(`(?i)[\[(]\s*([\d.]+\s*[KMGT]i?B?)\s*[\])]`)
@@ -245,6 +246,9 @@ func ParseSearchResultCount(text string) (int, bool) {
 }
 
 func IsNumberedSearchResult(text string) bool { return numbered.MatchString(clean(text)) }
+
+// IsTransferCompleted recognizes the notice that a bot sends after a download.
+func IsTransferCompleted(text string) bool { return transferCompleted.MatchString(clean(text)) }
 
 func AddressesNick(text, nick string) bool {
 	text = clean(text)

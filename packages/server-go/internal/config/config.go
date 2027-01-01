@@ -82,7 +82,7 @@ func Load() (Config, error) {
 	}
 	s := &c.Defaults
 	s.SettingsFields = models.SettingsFields{
-		MaxConcurrentDownloads: 2, MaxPerBot: 1, AutoAcceptPolicy: "requested_only",
+		MaxConcurrentDownloads: 2, MaxPerBot: 1, AutoAcceptPolicy: "requested_only", AutoCloseBotChats: true,
 		PublicIP: env("DCC_PUBLIC_IP"), RetryCount: 3, RequestTimeoutSec: 90,
 		DefaultRealname:          "WebIRC",
 		ChatlogAutoExportOnClear: true, ChatlogExcludeAnnounces: true, ChatlogArchivePruned: true,

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +116,8 @@ func TestOverIRC(t *testing.T) {
 	defer d.Close()
 	files, err := yamlstore.Open(c.ConfigDir, "../../../..")
 	check(t, err)
+	var updates atomic.Int32
+	files.UI.OnChange(func(models.UiPrefs) { updates.Add(1) })
 	push := func(string, any) {}
 	a := alerts.New(d, push)
 	defer a.Close()
@@ -123,6 +126,7 @@ func TestOverIRC(t *testing.T) {
 	q, err := queue.New(d, files, chat, a, push, dcc.New(c.DownloadDir, c.IncompleteDir))
 	check(t, err)
 	defer q.Close()
+	q.ChatCloseDelay = 300 * time.Millisecond
 	chat.Request = q.Request
 	check(t, chat.Start(files, irc.Hooks{Transfers: q.Transfers, Tick: q.Tick, DCC: q.HandleDCC, Notice: q.HandleNotice}))
 	patch, err := config.Fields(map[string]any{"host": "127.0.0.1", "port": port, "nick": "Me"})
@@ -141,20 +145,23 @@ func TestOverIRC(t *testing.T) {
 			}
 		}
 	}
-	buffer := func() bool {
+	unread := func() int {
+		t.Helper()
 		state, err := chat.State(n.ID)
 		check(t, err)
 		for _, b := range state.Buffers {
 			if b.Target == "SakuraBot" {
-				return true
+				return b.Unread
 			}
 		}
-		return false
+		t.Fatal("no bot chat")
+		return 0
 	}
+	hidden := func() bool { return files.UI.IsHidden(n.ID, "SakuraBot") }
 	peer, err := bot.Accept()
 	check(t, err)
 	defer peer.Close()
-	if !server.saw("JOIN #anime") || !buffer() {
+	if !server.saw("JOIN #anime") || unread() == 0 || hidden() {
 		t.Fatal("bot chat missing during the download")
 	}
 	_, err = peer.Write([]byte("world"))
@@ -170,17 +177,16 @@ func TestOverIRC(t *testing.T) {
 	if string(data) != "hello world" || filepath.Base(*v.LocalPath) != "an episode.mkv" {
 		t.Fatal(v, string(data))
 	}
-	if buffer() {
-		t.Fatal("bot chat still open")
-	}
+	server.send(from + "NOTICE Me :** Transfer Completed")
+	until("closed chat", func() bool { return hidden() && unread() == 0 })
 	server.send(from+"NOTICE Me :** Transfer Completed", "PING :sync")
 	until("notice", func() bool { return server.saw("PONG :sync") })
-	if buffer() {
+	if !hidden() || unread() != 0 || updates.Load() != 1 {
 		t.Fatal("a trailing notice reopened the bot chat")
 	}
 	history, err := chat.History(n.ID, "SakuraBot", 1<<53-1, 100)
 	check(t, err)
-	if len(history) != 6 {
+	if len(history) != 7 {
 		t.Fatal("history must keep every bot message", history)
 	}
 }

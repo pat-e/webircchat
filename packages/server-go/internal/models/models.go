@@ -78,8 +78,6 @@ type Message struct {
 	// UnreadSeq identifies a message that was counted as unread until it has an
 	// ID. It is never stored.
 	UnreadSeq int64 `json:"-"`
-	// Silent notices stay in history without reopening a completed bot PM.
-	Silent bool `json:"-"`
 }
 
 func (m Message) IsChannelEvent() bool {
@@ -155,6 +153,7 @@ type SettingsFields struct {
 	SpeedLimitKBps               float64 `json:"speedLimitKBps"`
 	AutoExtract                  bool    `json:"autoExtract"`
 	DeleteArchiveAfterExtract    bool    `json:"deleteArchiveAfterExtract"`
+	AutoCloseBotChats            bool    `json:"autoCloseBotChats"`
 	PreferSSLDcc                 bool    `json:"preferSslDcc"`
 	PassiveDccEnabled            bool    `json:"passiveDccEnabled"`
 	PassivePortMin               int     `json:"passivePortMin"`

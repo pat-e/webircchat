@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ type Preferences struct {
 	path        string
 	initialized bool
 	data        models.UiPrefs
+	onChange    func(models.UiPrefs)
 }
 
 func defaultPreferences() models.UiPrefs {
@@ -163,6 +165,77 @@ func (p *Preferences) Get() (models.UiPrefs, bool) {
 	return next, p.initialized
 }
 
+// OnChange sets the function that receives changed preferences. It must not call
+// back. It runs under mu, which keeps the order of changes.
+func (p *Preferences) OnChange(fn func(models.UiPrefs)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onChange = fn
+}
+
+// change saves new preferences and announces them.
+func (p *Preferences) change(next models.UiPrefs) error {
+	prune(&next)
+	if err := p.save(next); err != nil {
+		return err
+	}
+	if p.onChange != nil {
+		p.onChange(next)
+	}
+	return nil
+}
+
+// chatKey is the key that the client writes for a chat.
+func chatKey(networkID, target string) string { return networkID + "/" + strings.ToLower(target) }
+
+// hasChat also finds keys that were edited by hand with capital letters.
+func hasChat(keys []string, networkID, target string) bool {
+	return slices.ContainsFunc(keys, isChat(networkID, target))
+}
+
+func isChat(networkID, target string) func(string) bool {
+	return func(key string) bool {
+		network, name, _ := strings.Cut(key, "/")
+		return network == networkID && strings.EqualFold(name, target)
+	}
+}
+
+// IsHidden reports whether a chat is hidden from the sidebar.
+func (p *Preferences) IsHidden(networkID, target string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return hasChat(p.data.Hidden, networkID, target)
+}
+
+// Hide removes a chat from the sidebar. It reports false for a protected chat
+// (keepUnread), which stays.
+func (p *Preferences) Hide(networkID, target string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if hasChat(p.data.KeepUnread, networkID, target) {
+		return false, nil
+	}
+	if hasChat(p.data.Hidden, networkID, target) {
+		return true, nil
+	}
+	next := p.data
+	next.Hidden = append(slices.Clone(next.Hidden), chatKey(networkID, target))
+	err := p.change(next)
+	return err == nil, err
+}
+
+// Show returns a hidden chat to the sidebar.
+func (p *Preferences) Show(networkID, target string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !hasChat(p.data.Hidden, networkID, target) {
+		return nil
+	}
+	next := p.data
+	next.Hidden = slices.DeleteFunc(slices.Clone(next.Hidden), isChat(networkID, target))
+	return p.change(next)
+}
+
 func (p *Preferences) Update(patch config.Patch) (models.UiPrefs, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -170,11 +243,8 @@ func (p *Preferences) Update(patch config.Patch) (models.UiPrefs, error) {
 	if err != nil {
 		return p.data, err
 	}
-	prune(&next)
-	if err = p.save(next); err != nil {
-		return p.data, err
-	}
-	return next, nil
+	err = p.change(next)
+	return p.data, err
 }
 
 // Reset restores the defaults and removes both filenames, so an old

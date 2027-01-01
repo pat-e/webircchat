@@ -207,6 +207,8 @@ WebIRCChat saves a compact snapshot to `${CONFIG_DIR}/packs.bin.gz` automaticall
 
 Your muted channels/bots (including timed mutes), protected chats (`keepUnread`), hidden queries, announce/event/custom filters, and network sort order are stored server-side in `${CONFIG_DIR}/ui.yml` (normally `/config/ui.yml`) and synced live across browsers and devices. Stop the container and delete `/config/ui.yml` to reset UI preferences to defaults, or edit it directly.
 
+**Auto-closing bot chats (`autoCloseBotChats`, on by default):** Under **Settings → Downloads**, WebIRCChat automatically marks a bot's PM read and hides it in `ui.yml` 5 seconds after its last transfer completes cleanly (including overnight while no browser is open). Failed or cancelled transfers, bots with another unfinished transfer or pending offer, and chats marked **Keep unread** stay open. History is always preserved—late `Transfer Completed` notices stay quiet without reopening the chat, while a new transfer or any other message brings the PM right back.
+
 ## Custom channel filters (`custom-filters.txt`)
 
 To hide recurring channel ad bots or non-pack bot spam that isn't caught by the built-in XDCC announce filter, add rules to `${CONFIG_DIR}/custom-filters.txt` or edit them directly under **Settings → Interface → Custom channel filters**.

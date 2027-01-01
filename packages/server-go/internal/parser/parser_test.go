@@ -265,6 +265,17 @@ func TestRemovedPacks(t *testing.T) {
 	}
 }
 
+func TestTransferCompleted(t *testing.T) {
+	for text, want := range map[string]bool{
+		"** Transfer Completed (1 GB, 3m, 5 MB/s)": true, "** \x02Trans\x02fer \x0303succeeded": true, "transfer  finished.": true,
+		"** Sending you pack #1": false, "** Transfer failed": false, "Transfer incomplete": false, "Transfers completed today: 5": false,
+	} {
+		if got := IsTransferCompleted(text); got != want {
+			t.Errorf("%q: %t", text, got)
+		}
+	}
+}
+
 func TestMissingPack(t *testing.T) {
 	for text, want := range map[string]int{
 		"** Invalid Pack Number, Try Again": 0, "Invalid Pack Number": 0, "\x02Invalid Pack\x02 Number": 0, "invalid pack": 0,

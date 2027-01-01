@@ -19,6 +19,7 @@ interface Draft {
   autoAcceptPolicy: Settings["autoAcceptPolicy"];
   autoExtract: boolean;
   deleteArchiveAfterExtract: boolean;
+  autoCloseBotChats: boolean;
   preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: string;
@@ -51,6 +52,7 @@ const toDraft = (s: PublicSettings): Draft => ({
   autoAcceptPolicy: s.autoAcceptPolicy,
   autoExtract: !!s.autoExtract,
   deleteArchiveAfterExtract: !!s.deleteArchiveAfterExtract,
+  autoCloseBotChats: s.autoCloseBotChats ?? true,
   preferSslDcc: !!s.preferSslDcc,
   passiveDccEnabled: s.passiveDccEnabled,
   passivePortMin: String(s.passivePortMin),
@@ -233,6 +235,7 @@ export function SettingsView() {
       autoAcceptPolicy: draft.autoAcceptPolicy,
       autoExtract: draft.autoExtract,
       deleteArchiveAfterExtract: draft.deleteArchiveAfterExtract,
+      autoCloseBotChats: draft.autoCloseBotChats,
       preferSslDcc: draft.preferSslDcc,
       passiveDccEnabled: draft.passiveDccEnabled,
       passivePortMin: num(draft.passivePortMin),
@@ -474,6 +477,12 @@ export function SettingsView() {
                   )}
                 </div>
               </div>
+              <Check
+                checked={draft.autoCloseBotChats}
+                onChange={(v) => set("autoCloseBotChats", v)}
+                label="Auto-close bot chats after completed transfer"
+                hint="Hides the bot's PM from the sidebar once a download finishes cleanly (history stays saved; failed transfers stay open)"
+              />
             </div>
           </Card>
 

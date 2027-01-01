@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import {
   DEFAULT_UI_PREFS,
   formatChannelRequestCommand,
+  isTransferCompleted,
   isXdccAnnounce,
   matchesCustomFilter,
   parseCustomFilters,
@@ -425,6 +426,12 @@ function applyUiPrefs(u: UiPrefs) {
   scheduleMuteExpiry(muted);
   return { prefs, muted, keepUnread, hidden };
 }
+/** Like closeQuery, go to the status console when the server or another tab just hid the open chat. */
+function leaveHidden(s: AppState, active: ActiveBuffer | null, hidden: Record<string, true>): ActiveBuffer | null {
+  if (!active || isChannel(active.target) || active.target === STATUS) return active;
+  const key = bufKey(active.networkId, active.target);
+  return hidden[key] && !s.hidden[key] ? { networkId: active.networkId, target: STATUS } : active;
+}
 export function setPrefs(p: Partial<Prefs>) {
   let next!: Prefs;
   setState((s) => {
@@ -747,7 +754,8 @@ export function handleEvent(ev: ServerEvent) {
           }
         }
         patch.messages = { ...s.messages, [key]: next };
-        if (s.hidden[key]) {
+        const late = m.type === "notice" && !isChannel(m.target) && isTransferCompleted(m.text);
+        if (s.hidden[key] && !late) {
           const hidden = { ...s.hidden };
           delete hidden[key];
           save(HIDDEN_KEY, hidden);
@@ -811,7 +819,10 @@ export function handleEvent(ev: ServerEvent) {
       setState({ settings: ev.data });
       break;
     case "ui_prefs_update":
-      setState(applyUiPrefs(ev.data));
+      setState((s) => {
+        const patch = applyUiPrefs(ev.data);
+        return { ...patch, active: leaveHidden(s, s.active, patch.hidden) };
+      });
       break;
     case "custom_filters_update":
       setCustomFilters(ev.data);
@@ -866,7 +877,9 @@ function applyState(d: State) {
           hidden: serializeKeys(s.hidden),
         };
       } else {
-        uiPatch = applyUiPrefs(d.uiPrefs);
+        const prefs = applyUiPrefs(d.uiPrefs);
+        uiPatch = prefs;
+        active = leaveHidden(s, active, prefs.hidden);
       }
     }
     return {

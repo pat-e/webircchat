@@ -58,6 +58,7 @@ func New(o Options) *Server {
 	s := &Server{debug: o.Debug, cfg: o.Config, db: o.DB, files: o.Files, hub: o.Hub, alerts: o.Alerts, irc: o.IRC, queue: o.Queue, mux: http.NewServeMux()}
 	m := s.mux
 	s.files.Filters.OnChange(func(f models.CustomFilters) { s.hub.Push("custom_filters_update", f) })
+	s.files.UI.OnChange(func(v models.UiPrefs) { s.hub.Push("ui_prefs_update", v) })
 	s.serviceRoutes()
 	m.HandleFunc("GET /ws", s.websocket)
 	m.HandleFunc("GET /api", notFound)
@@ -340,9 +341,6 @@ func (s *Server) preferences(w http.ResponseWriter, r *http.Request) {
 	}
 	s.change.Lock()
 	v, err := s.files.UI.Update(p)
-	if err == nil {
-		s.hub.Push("ui_prefs_update", v)
-	}
 	s.change.Unlock()
 	respond(w, v, err)
 }

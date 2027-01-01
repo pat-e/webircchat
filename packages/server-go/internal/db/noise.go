@@ -81,7 +81,7 @@ func (n *noise) add(batch []models.Message) map[Buffer]int64 {
 			continue
 		}
 		// These are only for the first delivery.
-		m.RawText, m.UnreadSeq, m.Silent = "", 0, false
+		m.RawText, m.UnreadSeq = "", 0
 		b := Buffer{m.NetworkID, packs.Fold(m.Target)}
 		r := n.buffers[b.NetworkID][b.Target]
 		if r == nil {

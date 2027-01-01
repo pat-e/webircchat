@@ -157,6 +157,8 @@ export interface Settings {
   speedLimitKBps: number;
   autoExtract: boolean;
   deleteArchiveAfterExtract: boolean;
+  /** Hide the chat of a bot after its last transfer completed. */
+  autoCloseBotChats: boolean;
   preferSslDcc: boolean;
   passiveDccEnabled: boolean;
   passivePortMin: number;

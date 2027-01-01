@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"webircchat/internal/config"
+	"webircchat/internal/models"
 )
 
 func write(t *testing.T, dir, name, text string) {
@@ -152,5 +154,37 @@ func TestExistingPreferences(t *testing.T) {
 				t.Fatal(v)
 			}
 		})
+	}
+}
+
+func TestHiddenChats(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "ui.yml", "keepUnread: [n/Kept]\nhidden: [n/Old, m/bot]")
+	p := loadPreferences(dir)
+	var changes []string
+	p.OnChange(func(v models.UiPrefs) { changes = append(changes, strings.Join(v.Hidden, " ")) })
+	hide := func(network, target string, want bool) {
+		t.Helper()
+		if got, err := p.Hide(network, target); err != nil || got != want || p.IsHidden(network, target) != want {
+			t.Fatal(got, err)
+		}
+	}
+	hide("n", "kepT", false)
+	hide("n", "OLD", true)
+	if len(changes) != 0 {
+		t.Fatal(changes)
+	}
+	hide("n", "Bot", true)
+	hide("n", "BOT", true)
+	for range 2 {
+		if err := p.Show("n", "oLd"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"n/Old m/bot n/bot", "m/bot n/bot"}; !slices.Equal(changes, want) {
+		t.Fatal(changes)
+	}
+	if p = loadPreferences(dir); !p.IsHidden("n", "Bot") || p.IsHidden("n", "old") || p.IsHidden("x", "bot") {
+		t.Fatal(p.Get())
 	}
 }

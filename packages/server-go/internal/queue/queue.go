@@ -38,6 +38,7 @@ type IRC interface {
 	Say(networkID, nick, text string) error
 	CTCP(networkID, nick, text string) error
 	OnTransferStarted(networkID, bot string)
+	// OnTransferCompleted closes the chat of a bot that is done.
 	OnTransferCompleted(networkID, bot string)
 }
 
@@ -50,7 +51,11 @@ type Request struct {
 }
 
 type Queue struct {
-	Debug  *debuglog.Logger
+	Debug *debuglog.Logger
+	// ChatCloseDelay lets the last notices of a bot arrive before its chat closes.
+	// Set it before use.
+	ChatCloseDelay time.Duration
+
 	db     *db.DB
 	files  *yamlstore.Store
 	irc    IRC
@@ -72,12 +77,13 @@ type Queue struct {
 	unsent    []unsent
 	quiet     map[string]time.Time // until when bots may confirm a stop
 	expected  []*expectation
+	closing   map[string]*time.Timer // bot chats that are about to close
 }
 
 // New restores the queue and starts it. Call Close to stop all transfers.
 func New(d *db.DB, files *yamlstore.Store, irc IRC, a *alerts.Manager, push models.Push, receiver *dcc.Manager) (*Queue, error) {
-	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, dcc: receiver, Debug: receiver.Debug, retryDelay: 6 * time.Second,
-		offers: []models.PendingDccOffer{}, live: map[string]*live{}, quiet: map[string]time.Time{}, extracted: make(chan struct{})}
+	q := &Queue{db: d, files: files, irc: irc, alerts: a, push: push, dcc: receiver, Debug: receiver.Debug, retryDelay: 6 * time.Second, ChatCloseDelay: 5 * time.Second,
+		closing: map[string]*time.Timer{}, offers: []models.PendingDccOffer{}, live: map[string]*live{}, quiet: map[string]time.Time{}, extracted: make(chan struct{})}
 	close(q.extracted)
 	var err error
 	if q.items, err = d.Transfers(); err != nil {
@@ -218,6 +224,9 @@ func (q *Queue) update(i int, change func(*models.Transfer)) error {
 	}
 	old := q.items[i]
 	q.items[i] = t
+	if t.Status != "completed" {
+		delete(q.closing, botKey(t.NetworkID, t.Bot))
+	}
 	if pending(old) != pending(t) || old.Filename != t.Filename || old.AutoResume != t.AutoResume {
 		q.dirty = true
 	}
@@ -321,6 +330,7 @@ func (q *Queue) add(r Request) (models.Transfer, error) {
 	}
 	q.items = append(q.items, t)
 	q.dirty = true
+	delete(q.closing, botKey(t.NetworkID, t.Bot))
 	q.state(t.ID).ssl = r.SSL
 	if q.Debug.Enabled() {
 		q.Debug.Log("QUEUE", t.NetworkID, "enqueued %s #%d id=%s", t.Bot, t.PackNumber, t.ID)
@@ -634,6 +644,7 @@ func (q *Queue) RemoveNetwork(networkID string) error {
 	q.expected = slices.DeleteFunc(q.expected, func(e *expectation) bool { return e.networkID == networkID })
 	prefix := networkID + " "
 	maps.DeleteFunc(q.quiet, func(k string, _ time.Time) bool { return strings.HasPrefix(k, prefix) })
+	maps.DeleteFunc(q.closing, func(k string, _ *time.Timer) bool { return strings.HasPrefix(k, prefix) })
 	return err
 }
 
@@ -750,6 +761,7 @@ func (q *Queue) Reset() error {
 	q.unsent = nil
 	q.expected = nil
 	clear(q.quiet)
+	clear(q.closing)
 	q.dirty = false
 	return q.files.RemoveQueue()
 }

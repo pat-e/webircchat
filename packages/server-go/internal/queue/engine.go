@@ -544,7 +544,7 @@ func (q *Queue) overwrites(i int) {
 	}
 }
 
-// complete finishes a transfer and closes the bot's chat after its last one.
+// complete finishes a transfer and soon closes the bot's chat after its last one.
 func (q *Queue) complete(i int, message string, change func(*models.Transfer)) {
 	q.set(i, func(t *models.Transfer) {
 		change(t)
@@ -559,11 +559,46 @@ func (q *Queue) complete(i int, message string, change func(*models.Transfer)) {
 	if err := q.alerts.ResolveByKey("xdcc:"+t.ID, "Completed"); err != nil {
 		slog.Error("Cannot resolve alert", "error", err)
 	}
-	if !slices.ContainsFunc(q.items, func(o models.Transfer) bool {
-		return o.ID != t.ID && from(o, t.NetworkID, t.Bot) && (pending(o) || o.Status == "extracting")
-	}) {
-		q.irc.OnTransferCompleted(t.NetworkID, t.Bot)
+	if q.mayCloseChat(t.NetworkID, t.Bot) {
+		q.closeChat(t.NetworkID, t.Bot)
 	}
+}
+
+// mayCloseChat reports whether the user wants chats to close and the bot has no
+// unfinished transfer or open offer.
+func (q *Queue) mayCloseChat(networkID, bot string) bool {
+	return q.db.Settings().AutoCloseBotChats &&
+		!slices.ContainsFunc(q.items, func(t models.Transfer) bool {
+			return from(t, networkID, bot) && (pending(t) || t.Status == "extracting")
+		}) &&
+		!slices.ContainsFunc(q.offers, func(o models.PendingDccOffer) bool {
+			return o.NetworkID == networkID && strings.EqualFold(o.Bot, bot)
+		})
+}
+
+// closeChat closes the bot's chat after ChatCloseDelay. Another completed
+// transfer restarts the delay. One that starts or fails keeps the chat open.
+func (q *Queue) closeChat(networkID, bot string) {
+	key := botKey(networkID, bot)
+	timer := time.NewTimer(q.ChatCloseDelay)
+	q.closing[key] = timer
+	q.wg.Go(func() {
+		defer timer.Stop()
+		select {
+		case <-q.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		q.mu.Lock()
+		defer q.unlock()
+		if q.closing[key] != timer {
+			return
+		}
+		delete(q.closing, key)
+		if q.ctx.Err() == nil && q.mayCloseChat(networkID, bot) {
+			q.irc.OnTransferCompleted(networkID, bot)
+		}
+	})
 }
 
 // multiVolume reports whether the file belongs to a RAR set with more volumes.
