@@ -2,6 +2,8 @@
 
 WebIRCChat is a self-hosted, single-user IRC client and XDCC download manager built for Docker. The Go backend stays connected to your IRC networks and handles downloads in the background even when you close your browser. The Alpine image is ~48 MB on `linux/amd64`.
 
+![WebIRCChat chat view](docs/images/chat-preview.png)
+
 ## What it does
 
 - **Persistent IRC chat** — Stays connected to multiple networks in the background with SQLite scrollback, mIRC colors/formatting, nick tab-completion, NickServ & SASL helper, `/list` channel browser (direct join, banned-channel markers, warmup cooldowns), Streamer Mode, Alerts history, and Discord-style right-click mute/filter menus synced across browsers.
