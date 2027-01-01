@@ -1145,6 +1145,89 @@ it("shows when Search packs were announced and gets the oldest ones from the ser
   expectDefault();
 });
 
+it("exports the displayed Search results with the executed query", async () => {
+  const { App } = await import("./App");
+  const { setState } = await import("./lib/store");
+  const { dayKey } = await import("./lib/format");
+  const pack = (packNumber: number, bot: string, filename: string, sizeBytes: number) => ({ source: "local", host: "irc.example.net", networkId: "n1", channel: "#warez", bot, packNumber, filename, sizeBytes });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let release: (() => void) | undefined;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes("/xdcc/search")) return original(url, init);
+    const params = new URL(String(url), "http://x").searchParams;
+    if (params.get("order") === "oldest") await new Promise<void>((resolve) => (release = resolve));
+    const all = params.get("q") === "Show 1080p" ? [pack(1, "BotA", "big.mkv", 3000), pack(2, "BotB", "other.mkv", 2000), pack(3, "BotA", "small.mkv", 1000)] : [];
+    return Response.json({ results: all.filter((r) => !params.get("bot") || r.bot === params.get("bot")), networkChannels: [{ networkId: "n1", channel: "#warez" }], bots: ["BotA", "BotB"] });
+  });
+  const blobs: Blob[] = [];
+  const names: string[] = [];
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => `blob:test-${blobs.push(blob as Blob)}`);
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.href).toBe(`blob:test-${blobs.length}`);
+    names.push(this.download);
+  });
+  onTestFinished(() => {
+    createUrl.mockRestore();
+    anchorClick.mockRestore();
+  });
+  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await flush();
+  const exportButton = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Export results")!;
+  const exported = async () => {
+    await act(async () => exportButton().click());
+    return blobs.at(-1)!.text();
+  };
+  const files = (text: string) => [...text.matchAll(/^\S+\.mkv/gm)].map(String);
+  const choose = async (label: string, value: string) => {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
+  expect(exportButton().disabled).toBe(true);
+
+  const input = host.querySelector<HTMLInputElement>('input[placeholder^="Search filename"]')!;
+  typeValue(input, "Show 1080p");
+  expect(exportButton().disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+  await flush();
+  expect(exportButton().disabled).toBe(false);
+
+  // An edit that was not submitted does not change the export.
+  typeValue(input, "something else");
+  let text = await exported();
+  expect(names).toEqual([`webircchat-search-show-1080p-${dayKey(Date.now())}.txt`]);
+  expect(blobs[0].type).toBe("text/plain;charset=utf-8");
+  expect(text).toContain("Search:   Show 1080p\nSort:     Announced (newest first)\n");
+  expect(files(text)).toEqual(["big.mkv", "other.mkv", "small.mkv"]);
+
+  // While the server still gets the oldest packs, the export names the order on screen.
+  await click("Announced");
+  expect(await exported()).toContain("Sort:     Announced (newest first)\n");
+  typeValue(input, "Show 1080p");
+  await act(async () => release!());
+  await flush();
+  // That search ran with the unsubmitted text and found nothing.
+  expect(exportButton().disabled).toBe(true);
+  await act(async () => host.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+  await act(async () => release!());
+  await flush();
+  expect(await exported()).toContain("Sort:     Announced (oldest first)\n");
+  await click("Size");
+  await flush();
+
+  await choose("Filter by bot", "BotA");
+  await choose("Filter by channel", "n1 #warez");
+  text = await exported();
+  expect(text).toContain("Search:   Show 1080p\nChannel:  #warez (Sample)\nBot:      BotA\nSort:     Size (smallest first)\n");
+  expect(text).toContain("Results:  2 packs\n");
+  expect(files(text)).toEqual(["small.mkv", "big.mkv"]);
+});
+
 it("scrolls Search back to the top on request and after a new search or sorting", async () => {
   const { App } = await import("./App");
   const { setState } = await import("./lib/store");

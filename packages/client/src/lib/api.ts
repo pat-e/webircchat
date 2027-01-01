@@ -146,7 +146,11 @@ async function downloadAttachment(url: string, name: string) {
   }
   const res = await fetch(url, { headers: authHeaders() });
   if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status);
-  const blob = await res.blob();
+  saveBlob(await res.blob(), name);
+}
+
+/** Save a blob as a file through the browser's download. */
+export function saveBlob(blob: Blob, name: string) {
   const obj = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = obj;

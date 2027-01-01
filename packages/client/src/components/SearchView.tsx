@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Download, Loader2, MessageSquare, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Download, FileDown, Loader2, MessageSquare, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { findChannelRequestRule, type NetworkChannel, type SearchResult } from "@webircchat/shared";
-import { api } from "../lib/api";
+import { api, saveBlob } from "../lib/api";
 import { formatAgo, formatBytes, parseSizeText } from "../lib/format";
+import { formatSearchExport, searchExportFilename, type Sort, type SortKey } from "../lib/searchExport";
 import { confirmDownloads, errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
-type SortKey = "filename" | "size" | "bot" | "packNumber" | "announced";
-type Sort = { key: SortKey; dir: 1 | -1 } | null;
 // The server picks the 500 matches by time. Every other sorting is of the newest ones.
 const orderOf = (sort: Sort) => (sort?.key === "announced" && sort.dir === 1 ? "oldest" : "newest");
 const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumber}`;
@@ -28,6 +27,8 @@ export function SearchView() {
   const [chanFilter, setChanFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
+  // The search behind the results on screen. The input and the sorting can already be ahead of it.
+  const [executed, setExecuted] = useState<{ query: string; order: "newest" | "oldest" }>({ query: "", order: "newest" });
   const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
   const [serverChannels, setServerChannels] = useState<NetworkChannel[] | null>(null);
   const [serverBots, setServerBots] = useState<string[] | null>(null);
@@ -49,6 +50,7 @@ export function SearchView() {
     try {
       const r = await api.search(term.trim(), "local", ac.signal, { ...parseChannel(channel), bot, order });
       setResults(Array.isArray(r?.results) ? r.results : []);
+      setExecuted({ query: term.trim(), order });
       setServerChannels(Array.isArray(r?.networkChannels) ? r.networkChannels : null);
       setServerBots(Array.isArray(r?.bots) ? r.bots : null);
       setTotalIndexed(typeof r?.totalIndexed === "number" ? r.totalIndexed : null);
@@ -148,6 +150,22 @@ export function SearchView() {
     void run("", "", "", "newest");
   };
 
+  const exportResults = () => {
+    if (!sorted?.length) return;
+    const now = Date.now();
+    const text = formatSearchExport({
+      rows: sorted,
+      query: executed.query,
+      channel: chanFilter && (channels.find((c) => c.key === chanFilter)?.label ?? parseChannel(chanFilter).channel),
+      bot: botFilter,
+      // The server sorts by time, so name the order that it used.
+      sort: sort && sort.key !== "announced" ? sort : { key: "announced", dir: executed.order === "oldest" ? 1 : -1 },
+      totalIndexed,
+      now,
+    });
+    saveBlob(new Blob([text], { type: "text/plain;charset=utf-8" }), searchExportFilename(executed.query, now));
+  };
+
   const clearBot = () => {
     setBotFilter("");
     void run(q, chanFilter, "", order);
@@ -176,6 +194,9 @@ export function SearchView() {
           <>
             <Btn kind="outline" onClick={reset} disabled={!q && !chanFilter && !botFilter && !sort} title="Clear the search text, channel, bot and sorting">
               <RotateCcw size={14} /> <span>Reset<span className="hidden sm:inline"> search</span></span>
+            </Btn>
+            <Btn kind="outline" onClick={exportResults} disabled={!sorted || sorted.length === 0} title="Save the displayed results as a text file">
+              <FileDown size={14} /> <span>Export<span className="hidden sm:inline"> results</span></span>
             </Btn>
             <Btn kind="outline" onClick={() => void run(q, chanFilter, botFilter, order)} disabled={loading}>
               <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
