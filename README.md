@@ -50,7 +50,7 @@ Edit [`/config/presets.yml`](presets.yml) to change or remove the 15 shipped net
 
 **Factory Reset** clears saved networks, history, alerts, the pack index, the pending queue, preferences, and `presets_manual.yml`. It keeps downloads, `presets.yml`, `request-rules.yml`, `extract-passwords.txt`, and `custom-filters.txt` (empty or delete those files if you want to clear them too).
 
-Edit [`/config/request-rules.yml`](request-rules.yml) to open a copy-and-paste helper for packs that require manual requests. Remove individual rules or set `rules: []` to disable all helpers. Click **Refresh** in Search or reload the page to apply changes.
+Edit [`/config/request-rules.yml`](request-rules.yml) to configure direct 1-click channel requests (such as `!get` / `!sget` in `#beast-chat` or `#THE.LOUNGE`) for packs announced in companion channels. Remove individual rules or set `rules: []` to fall back to standard `/msg <bot> xdcc send` everywhere. Click **Refresh** in Search or reload the page to apply changes.
 
 ## Documentation
 

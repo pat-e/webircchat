@@ -53,9 +53,11 @@ Forward the full path (including `BASE_PATH`) and enable HTTP/1.1 WebSocket upgr
 
 On a fresh install, an optional **Quick setup** modal helps you pick a custom default nick/username (and can be reopened anytime from **Settings → Default IRC identity → First-start setup guide**). Under the same card, **CTCP VERSION reply** defaults to the current release (for example `WebIRCChat 1.3`, updating automatically on future minor/major releases), with presets (`HexChat 2.16.1`, `mIRC v7.75`, `Irssi 1.4.5`, `WeeChat 4.2.2`, `AdiIRC 4.2`) or a custom string.
 
-## Manual channel requests
+## Channel requests (`request-rules.yml`)
 
-On startup the server copies the [three active rules](../request-rules.yml) to `/config/request-rules.yml` if missing. For matching packs, Search and chat open a copy-and-paste helper instead of sending an automatic XDCC request.
+On startup the server copies the [three active rules](../request-rules.yml) to `/config/request-rules.yml` if missing. For matching packs, Search and chat show a direct **`!get`** (or **`!sget`**) button that posts the command straight to `requestChannel` instead of sending `/msg <bot> xdcc send`. If you're connected to the network but haven't joined `requestChannel` yet, WebIRCChat joins it first and waits up to 5 seconds before sending the command.
+
+When **Prefer encrypted transfers (XDCC SSEND)** is enabled, a rule defines `sslCommandPrefix`, and the bot name does not contain `|P|` (passive bots require plain `!get`), WebIRCChat automatically uses `sslCommandPrefix` (`!sget`). Under the default **Requested packs only** DCC policy, the server also remembers the requested filename for at least 90 seconds (or your request timeout if longer) so the bot's incoming offer auto-accepts with one click.
 
 ```yaml
 rules:
@@ -66,7 +68,7 @@ rules:
     sslCommandPrefix: "!sget"
 ```
 
-Quote channel names so YAML keeps the `#`. The optional `host` matches part of a server name. Omit it for all networks. The file is the entire rule list. Edit or delete individual entries, or use `rules: []` to disable all helpers. Remove the obsolete `includeBuiltIn` flag to avoid triggering the [legacy template upgrade](migration.md). The image file is used only when the runtime file is missing. To discover commands, read the channel topic or type `!help` in its companion chat channel.
+Quote channel names so YAML keeps the `#`. The optional `host` matches part of a server name; omit it to match all networks. The file is the entire rule list—edit or delete individual entries, or use `rules: []` to disable channel request rules. Remove the obsolete `includeBuiltIn` flag to avoid triggering the [legacy template upgrade](migration.md). Existing `note` fields remain accepted for backwards compatibility. The image file is used only when the runtime file is missing. To discover commands for a new channel, read its topic or type `!help` in its companion chat channel.
 
 Click **Refresh** in Search or reload the page after editing. No restart is needed. Check `GET /api/request-rules` for active rules and configuration warnings.
 

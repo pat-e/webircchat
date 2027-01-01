@@ -91,7 +91,7 @@ func TestExternalAuth(t *testing.T) {
 func TestNewRoutesNeedAuth(t *testing.T) {
 	f := setup(t, "", "", "secret")
 	for _, route := range []string{"GET /api/alerts", "GET /api/alerts/export", "GET /api/extract-passwords", "PUT /api/extract-passwords", "GET /api/custom-filters", "PUT /api/custom-filters", "POST /api/reset",
-		"POST /api/networks/x/send", "POST /api/networks/x/export", "POST /api/networks/x/clear", "GET /api/networks/x/buffers", "GET /api/xdcc/transfers", "POST /api/xdcc/import", "DELETE /api/xdcc/transfers/x"} {
+		"POST /api/networks/x/send", "POST /api/networks/x/export", "POST /api/networks/x/clear", "GET /api/networks/x/buffers", "GET /api/xdcc/transfers", "POST /api/xdcc/channel-request", "POST /api/xdcc/import", "DELETE /api/xdcc/transfers/x"} {
 		method, path, _ := strings.Cut(route, " ")
 		f.request(method, path, "", "", 401)
 	}

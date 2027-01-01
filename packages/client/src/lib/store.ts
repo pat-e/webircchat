@@ -1,9 +1,11 @@
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_UI_PREFS,
+  formatChannelRequestCommand,
   isXdccAnnounce,
   matchesCustomFilter,
   parseCustomFilters,
+  shouldUseChannelRequestSsl,
   type Alert,
   type ArchiveInfo,
   type BufferState,
@@ -89,16 +91,6 @@ export interface ArchiveState {
   failed: boolean;
   generation?: number;
 }
-export interface ChannelRequestHelperState {
-  rule: ChannelRequestRule;
-  networkId?: string;
-  host: string;
-  channel: string;
-  bot: string;
-  packNumber: number;
-  filename?: string;
-  fallbackQueue?: () => Promise<void>;
-}
 export interface AppState {
   ready: boolean;
   ws: "connecting" | "open" | "closed";
@@ -140,7 +132,6 @@ export interface AppState {
   channelList: Events["channel_list"] | null;
   channelListCache: Record<string, ChannelListItem[]>;
   duplicatePrompts: { matches: Extract<DuplicateCheckResult, { duplicate: true }>[]; resolve: (confirmed: boolean) => void }[];
-  channelRequestHelper: ChannelRequestHelperState | null;
 }
 
 export const bufKey = (networkId: string, target: string) => `${networkId}\n${target.toLowerCase()}`;
@@ -282,7 +273,6 @@ let state: AppState = {
   channelList: null,
   channelListCache: {},
   duplicatePrompts: [],
-  channelRequestHelper: null,
 };
 const listeners = new Set<() => void>();
 
@@ -1437,12 +1427,28 @@ export function answerDuplicatePrompt(confirmed: boolean) {
   prompt.resolve(confirmed);
 }
 
-export function openChannelRequestHelper(helper: ChannelRequestHelperState) {
-  setState({ channelRequestHelper: helper });
+/** The command that requests a pack in the channel of its rule. */
+export function channelRequestCommand(rule: ChannelRequestRule, pack: { bot: string; packNumber: number; filename?: string }, preferSslDcc?: boolean) {
+  const ssl = shouldUseChannelRequestSsl(rule, pack.bot, preferSslDcc);
+  return {
+    prefix: ssl ? rule.sslCommandPrefix! : rule.commandPrefix,
+    command: formatChannelRequestCommand(rule, pack, { ssl }),
+  };
 }
 
-export function closeChannelRequestHelper() {
-  setState({ channelRequestHelper: null });
+/** Requests a pack in the channel of its rule. Returns whether the command was sent. */
+export async function sendChannelRequest(rule: ChannelRequestRule, pack: { networkId?: string; host?: string; bot: string; packNumber: number; filename?: string }): Promise<boolean> {
+  const { bot, packNumber } = pack;
+  const filename = pack.filename || undefined;
+  const nets = getState().networks;
+  const net = nets.find((n) => n.id === pack.networkId) ?? nets.find((n) => n.host.toLowerCase() === pack.host?.toLowerCase());
+  const networkId = net?.id ?? pack.networkId;
+  if (!(await confirmDownloads([{ networkId: networkId ?? "", bot, packNumber, filename }]))) return false;
+  const { prefix, command } = channelRequestCommand(rule, pack, getState().settings?.preferSslDcc);
+  const res = await guard(api.channelRequest({ networkId, host: pack.host, requestChannel: rule.requestChannel, command, bot, packNumber, filename }));
+  if (!res) return false;
+  toast("success", `Sent ${prefix} in ${res.channel}`);
+  return true;
 }
 
 export function requestFocus(networkId: string, target: string) {

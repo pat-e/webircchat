@@ -282,6 +282,19 @@ export function findChannelRequestRule(
   );
 }
 
+/** Bots with |P| in their name only send passive DCC, which needs the plain command. */
+export function isPassiveDccBot(bot: string): boolean {
+  return bot.toLowerCase().includes("|p|");
+}
+
+export function shouldUseChannelRequestSsl(
+  rule: ChannelRequestRule,
+  bot: string,
+  preferSslDcc?: boolean,
+): boolean {
+  return !!preferSslDcc && !!rule.sslCommandPrefix && !isPassiveDccBot(bot);
+}
+
 export function formatChannelRequestCommand(
   rule: ChannelRequestRule,
   pack: { bot: string; packNumber: number; filename?: string },

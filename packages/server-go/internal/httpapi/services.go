@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -24,6 +26,11 @@ type IrcService interface {
 	Ready(networkID, target string) bool
 	Join(networkID, channel string) error
 	Send(networkID, target, text string) error
+	// EnsureJoined joins a channel if needed, waits for the result and returns
+	// the channel's actual name.
+	EnsureJoined(ctx context.Context, networkID, channel string) (string, error)
+	// SayInChannel sends text to a joined channel without running slash commands.
+	SayInChannel(networkID, channel, text string) error
 	NickServ(networkID string, r models.NickServRequest, password string) error
 	MarkRead(networkID, target string) error
 	FilteredHistory(networkID, target string, before int64, limit int, filter models.HistoryFilter) ([]models.Message, error)
@@ -52,6 +59,9 @@ type QueueService interface {
 	Transfer(id string) (models.Transfer, error)
 	CheckDuplicate(queue.DuplicateCheckRequest) queue.DuplicateCheckResult
 	Enqueue(queue.Request) (models.Transfer, error)
+	// ExpectChannelRequest lets "requested_only" accept the file that a channel
+	// command asks for. Cancel it if the command was not sent.
+	ExpectChannelRequest(networkID, bot, filename string) (cancel func())
 	Import(text string, defaults queue.Request) ([]models.Transfer, error)
 	Pause(id string) (models.Transfer, error)
 	Resume(id string) (models.Transfer, error)
@@ -187,6 +197,7 @@ func (s *Server) serviceRoutes() {
 	route("GET /api/xdcc/transfers", func(http.ResponseWriter, *http.Request) (any, error) { return q.Transfers(), nil })
 	route("POST /api/xdcc/check-duplicate", s.checkDuplicate)
 	route("POST /api/xdcc/transfers", s.enqueue)
+	route("POST /api/xdcc/channel-request", s.channelRequest)
 	for pattern, fn := range map[string]func(string) (models.Transfer, error){
 		"GET /api/xdcc/transfers/{id}":         q.Transfer,
 		"POST /api/xdcc/transfers/{id}/pause":  q.Pause,
@@ -468,6 +479,62 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	return s.queue.Enqueue(queue.Request{NetworkID: p.NetworkID, Channel: p.Channel, Bot: p.Bot, PackNumber: p.PackNumber, Filename: p.Filename})
+}
+
+// channelRequest posts a command such as "!get <file>" in the channel where a bot
+// takes requests, and joins that channel first if needed.
+func (s *Server) channelRequest(w http.ResponseWriter, r *http.Request) (any, error) {
+	var p struct {
+		NetworkID      string `json:"networkId"`
+		Host           string `json:"host"`
+		RequestChannel string `json:"requestChannel"`
+		Command        string `json:"command"`
+		Bot            string `json:"bot"`
+		PackNumber     int    `json:"packNumber"`
+		Filename       string `json:"filename"`
+	}
+	if err := body(w, r, &p, "requestChannel", "command"); err != nil {
+		return nil, err
+	}
+	command := strings.TrimSpace(p.Command)
+	switch {
+	case len(p.RequestChannel) < 2 || !strings.ContainsAny(p.RequestChannel[:1], "#&") || !config.Atom(p.RequestChannel):
+		return nil, invalid("requestChannel")
+	case command == "" || !config.Line(p.Command):
+		return nil, invalid("command")
+	case p.Bot != "" && !config.Atom(p.Bot):
+		return nil, invalid("bot")
+	case p.PackNumber < 0:
+		return nil, invalid("packNumber")
+	case !config.Line(p.Filename):
+		return nil, invalid("filename")
+	}
+	networks, err := s.networks()
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(networks, func(n models.PublicNetwork) bool { return p.NetworkID != "" && n.ID == p.NetworkID })
+	if i < 0 {
+		i = slices.IndexFunc(networks, func(n models.PublicNetwork) bool { return p.Host != "" && strings.EqualFold(n.Host, p.Host) })
+	}
+	if i < 0 {
+		return nil, statusError{404, "Unknown network"}
+	}
+	n := networks[i]
+	if !s.irc.Ready(n.ID, "") {
+		return nil, statusError{409, fmt.Sprintf("Connect to %s first", cmp.Or(n.Name, n.Host))}
+	}
+	channel, err := s.irc.EnsureJoined(r.Context(), n.ID, p.RequestChannel)
+	if err != nil {
+		return nil, statusError{409, err.Error()}
+	}
+	// The bot can answer at once, so expect its offer before asking.
+	cancel := s.queue.ExpectChannelRequest(n.ID, p.Bot, p.Filename)
+	if err = s.irc.SayInChannel(n.ID, channel, command); err != nil {
+		cancel()
+		return nil, statusError{409, err.Error()}
+	}
+	return map[string]any{"ok": true, "networkId": n.ID, "channel": channel, "command": command}, nil
 }
 
 type paste struct {

@@ -71,6 +71,7 @@ type Queue struct {
 	dirty     bool
 	unsent    []unsent
 	quiet     map[string]time.Time // until when bots may confirm a stop
+	expected  []*expectation
 }
 
 // New restores the queue and starts it. Call Close to stop all transfers.
@@ -630,6 +631,7 @@ func (q *Queue) RemoveNetwork(networkID string) error {
 	q.reject(func(o models.PendingDccOffer) bool { return o.NetworkID == networkID })
 	err := q.remove(func(t models.Transfer) bool { return t.NetworkID == networkID })
 	q.unsent = slices.DeleteFunc(q.unsent, func(u unsent) bool { return u.transfer.NetworkID == networkID })
+	q.expected = slices.DeleteFunc(q.expected, func(e *expectation) bool { return e.networkID == networkID })
 	prefix := networkID + " "
 	maps.DeleteFunc(q.quiet, func(k string, _ time.Time) bool { return strings.HasPrefix(k, prefix) })
 	return err
@@ -746,6 +748,7 @@ func (q *Queue) Reset() error {
 	q.items = nil
 	q.offers = nil
 	q.unsent = nil
+	q.expected = nil
 	clear(q.quiet)
 	q.dirty = false
 	return q.files.RemoveQueue()

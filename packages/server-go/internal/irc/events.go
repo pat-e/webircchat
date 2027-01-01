@@ -259,6 +259,10 @@ func (c *connection) ircError(code string, parts []string) error {
 		message = target + ": " + message
 	}
 	c.log(models.Status, "error", "", "["+code+"] "+message)
+	// A 477 before identification is joined again later.
+	if isChannel(target) && (code != "477" || c.joinAt.IsZero()) {
+		c.joinFailed(c.ID, target, message)
+	}
 	if code == "451" && !c.registered || c.cooldown(code, message) {
 		return nil
 	}

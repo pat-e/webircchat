@@ -1089,7 +1089,7 @@ it("shows when Search packs were announced and gets the oldest ones from the ser
       results: String(url).includes("order=oldest") ? [pack(1, "ancient.mkv", 5, 1_000_000_000_000), pack(2, "old.mkv", 4, 1_100_000_000_000)] : [pack(9, "new.mkv", 2, recent), pack(8, "newish.mkv", 1, recent - 48 * hour), pack(7, "undated.mkv", 3)],
     });
   });
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  setState({ view: "search", channelList: null, nickServModal: null });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
@@ -1170,7 +1170,7 @@ it("exports the displayed Search results with the executed query", async () => {
     createUrl.mockRestore();
     anchorClick.mockRestore();
   });
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  setState({ view: "search", channelList: null, nickServModal: null });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
@@ -1235,7 +1235,7 @@ it("scrolls Search back to the top on request and after a new search or sorting"
   vi.mocked(fetch).mockImplementation(async (url, init) => String(url).includes("/xdcc/search")
     ? Response.json({ results: [{ source: "local", host: "irc.example.net", networkId: "n1", channel: "#warez", bot: "Bot", packNumber: 1, filename: "a.mkv" }], totalIndexed: 417469 })
     : original(url, init));
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  setState({ view: "search", channelList: null, nickServModal: null });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
@@ -1290,170 +1290,150 @@ it("uses custom request rules from state in Search and reloads them on Refresh",
     });
     return Response.json({ basePath: "" });
   }));
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  setState({ view: "search", channelList: null, nickServModal: null });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
-  await click("!fetch Helper");
-  const dialog = host.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Manual request — #chat");
-  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!.value).toBe("!fetch example.mkv");
-  await act(async () => setState({ channelRequestHelper: null }));
+  const button = () => [...host.querySelectorAll<HTMLButtonElement>("tbody button")][0];
+  expect([button().textContent, button().title]).toEqual(["!fetch", 'Send "!fetch example.mkv" in #chat']);
   refreshed = true;
   await click("Refresh");
-  expect(host.textContent).toContain("!new Helper");
+  expect([button().textContent, button().title]).toEqual(["!new", 'Send "!new example.mkv" in #chat']);
   expect(calls.some((url) => url.includes("/xdcc/import") || url.includes("/xdcc/transfers"))).toBe(false);
 });
 
-it("opens the manual !get helper modal for #releases packs in Search without auto-sending", async () => {
+const channelRequestRule = {
+  id: "secure", host: "example.net", announceChannel: "#packs",
+  requestChannel: "#lounge", commandPrefix: "!get", sslCommandPrefix: "!sget", note: "Request in #lounge.",
+};
+/** Serves one rule and its packs. `respond` answers the channel requests, whose bodies end up in `sent`. */
+function mockChannelRequests(opts: { preferSslDcc: boolean; results?: object[]; messages?: Message[]; respond?: () => Response | Promise<Response>; duplicate?: boolean }) {
+  const sent: unknown[] = [];
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/xdcc/channel-request")) {
+      sent.push(JSON.parse(String(init?.body)));
+      return opts.respond?.() ?? Response.json({ ok: true, networkId: "n1", channel: "#Lounge", command: "" });
+    }
+    if (opts.duplicate && url.includes("/check-duplicate")) return Response.json([{ duplicate: true, filename: "a.mkv", reasons: [] }]);
+    const res = await original(input, init);
+    if (url.includes("/state")) return Response.json({
+      ...state,
+      requestRules: [channelRequestRule],
+      settings: { ...state.settings, preferSslDcc: opts.preferSslDcc },
+      states: [{ ...state.states[0], buffers: [buf("*status", { joined: false }), buf("#packs")] }],
+    });
+    if (url.includes("/xdcc/search")) return Response.json({ results: opts.results ?? [] });
+    if (url.includes("/messages")) return Response.json(opts.messages ?? []);
+    return res;
+  });
+  return sent;
+}
+const requestResult = (bot: string, packNumber: number, filename: string) => ({ source: "local", host: "irc.example.net", networkId: "n1", channel: "#PACKS", bot, packNumber, filename });
+const noQueueRequests = () => expect(calls.filter((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toEqual([]);
+
+it("sends !get or !sget from Search with one click", async () => {
   const { App } = await import("./App");
-  const { getState, setState } = await import("./lib/store");
-  const plainState: State = {
-    ...state,
-    requestRules: [{
-      id: "plain", host: "plain.example", announceChannel: "#releases",
-      requestChannel: "#requests", commandPrefix: "!get", note: "Request in #requests.",
-    }],
-    networks: [
-      { ...state.networks[0], id: "abj", name: "Plain", host: "irc.plain.example" },
-    ],
-    states: [
-      {
-        networkId: "abj",
-        status: "connected",
-        nick: "me",
-        buffers: [
-          buf("*status", { joined: false }),
-          buf("#requests"),
-          buf("#releases"),
-        ],
-      },
-    ],
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? "GET"} ${url}`);
-      const body = url.includes("/xdcc/search")
-        ? {
-            results: [
-              {
-                source: "local",
-                host: "irc.plain.example",
-                networkId: "abj",
-                channel: "#releases",
-                bot: "BEAST-X-DELTA",
-                packNumber: 1461,
-                size: "12G",
-                filename: "I.Robot.2004.German.DTS.DL.1080p.BluRay.x264-VECTOR.mkv",
-              },
-            ],
-            warnings: [],
-            totalIndexed: 1,
-          }
-        : url.includes("/messages")
-          ? history
-          : url.includes("/state")
-            ? plainState
-            : { basePath: "" };
-      return new Response(JSON.stringify(body), { status: 200 });
-    }),
-  );
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  const { setState } = await import("./lib/store");
+  let release!: (r: Response) => void;
+  const sent = mockChannelRequests({
+    preferSslDcc: true,
+    results: [requestResult("TS-BOT1", 42, "Active.mkv"), requestResult("TS|p|BOT2", 7, "Passive.mkv"), requestResult("TS-BOT3", 9, "")],
+    respond: () => new Promise((resolve) => (release = resolve)),
+  });
+  setState({ view: "search", channelList: null, nickServModal: null, toasts: [] });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("tbody button")];
+  const labels = () => buttons().map((b) => `${b.textContent?.trim()}${b.disabled ? " (disabled)" : ""}`);
+  expect(labels()).toEqual(["!sget", "!get", "!sget"]);
+  expect(buttons().map((b) => b.title)).toEqual(['Send "!sget Active.mkv" in #lounge', 'Send "!get Passive.mkv" in #lounge', 'Send "!sget #9" in #lounge']);
+
+  // A second click does nothing, even while another request is on the way.
+  await act(async () => { buttons()[0].click(); buttons()[0].click(); });
   await flush();
-
-  await click("!get Helper");
-  const dialog = host.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Manual request — #requests");
-  const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
-  expect(cmdInput.value).toBe("!get I.Robot.2004.German.DTS.DL.1080p.BluRay.x264-VECTOR.mkv");
-  // Never sends an automatic XDCC request
-  expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
-
-  // Switching to #requests opens that channel cleanly without sending !get
-  await click("Go to #requests");
+  const first = release;
+  await act(async () => buttons()[1].click());
+  await flush();
+  const second = release;
+  expect(labels()).toEqual(["!sget (disabled)", "!get (disabled)", "!sget"]);
+  await act(async () => buttons()[0].click());
+  await flush();
+  expect(sent).toEqual([
+    { networkId: "n1", host: "irc.example.net", requestChannel: "#lounge", command: "!sget Active.mkv", bot: "TS-BOT1", packNumber: 42, filename: "Active.mkv" },
+    { networkId: "n1", host: "irc.example.net", requestChannel: "#lounge", command: "!get Passive.mkv", bot: "TS|p|BOT2", packNumber: 7, filename: "Passive.mkv" },
+  ]);
   expect(host.querySelector('[role="dialog"]')).toBeNull();
-  expect(getState().view).toBe("chat");
-  expect(getState().active).toEqual({ networkId: "abj", target: "#requests" });
+
+  // A failed request can be sent again.
+  await act(async () => second(Response.json({ error: "Connect to Sample first" }, { status: 409 })));
+  await act(async () => first(Response.json({ ok: true, networkId: "n1", channel: "#Lounge", command: "!sget Active.mkv" })));
+  await flush();
+  expect(labels()).toEqual(["Requested (disabled)", "!get", "!sget"]);
+  expect(host.textContent).toContain("Connect to Sample first");
+  expect(host.textContent).toContain("Sent !sget in #Lounge");
+  noQueueRequests();
 });
 
-it("opens the manual !get/!sget helper modal for Secure #packs packs in #lounge", async () => {
+it("asks before a channel request for a file that was already downloaded", async () => {
   const { App } = await import("./App");
-  const { getState, setState } = await import("./lib/store");
-  const sceneState: State = {
-    ...state,
-    requestRules: [{
-      id: "secure", host: "secure.example", announceChannel: "#packs",
-      requestChannel: "#lounge", commandPrefix: "!get", sslCommandPrefix: "!sget", note: "Request in #lounge.",
-    }],
-    settings: { ...state.settings, preferSslDcc: true },
-    networks: [
-      { ...state.networks[0], id: "sp2p", name: "Secure", host: "irc.secure.example" },
-    ],
-    states: [
-      {
-        networkId: "sp2p",
-        status: "connected",
-        nick: "me",
-        buffers: [
-          buf("*status", { joined: false }),
-          buf("#packs"),
-          buf("#lounge"),
-        ],
-      },
-    ],
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? "GET"} ${url}`);
-      const body = url.includes("/xdcc/search")
-        ? {
-            results: [
-              {
-                source: "local",
-                host: "irc.secure.example",
-                networkId: "sp2p",
-                channel: "#packs",
-                bot: "TS-BOT1",
-                packNumber: 42,
-                size: "2.4G",
-                filename: "Example.Movie.2026.1080p.mkv",
-              },
-            ],
-            warnings: [],
-            totalIndexed: 1,
-          }
-        : url.includes("/messages")
-          ? history
-          : url.includes("/state")
-            ? sceneState
-            : { basePath: "" };
-      return new Response(JSON.stringify(body), { status: 200 });
-    }),
-  );
-  setState({ view: "search", channelList: null, nickServModal: null, channelRequestHelper: null });
+  const { answerDuplicatePrompt, getState, setState } = await import("./lib/store");
+  const sent = mockChannelRequests({ preferSslDcc: false, results: [requestResult("TS-BOT1", 42, "a.mkv")], duplicate: true });
+  setState({ view: "search", channelList: null, nickServModal: null, toasts: [] });
   root = createRoot(host);
   await act(async () => root.render(<App />));
   await flush();
+  for (const confirmed of [false, true]) {
+    await click("!get");
+    await flush();
+    expect(getState().duplicatePrompts).toHaveLength(1);
+    expect(sent).toEqual([]);
+    await act(async () => answerDuplicatePrompt(confirmed));
+    await flush();
+    expect(sent).toHaveLength(confirmed ? 1 : 0);
+  }
+  expect(host.querySelector("tbody button")!.textContent).toBe("Requested");
+});
+
+it("sends !get or !sget from chat with one click", async () => {
+  const { App } = await import("./App");
+  const { openBuffer, setState } = await import("./lib/store");
+  const packMessage = (id: number, bot: string, packNumber: number, filename: string) => msg(id, { target: "#packs", fromNick: bot, text: `#${packNumber} ${filename}`, detectedPacks: [{ bot, packNumber, filename }] as Message["detectedPacks"] });
+  let fail = true;
+  const sent = mockChannelRequests({
+    preferSslDcc: true,
+    messages: [packMessage(1, "TS-BOT1", 42, "Active.mkv"), packMessage(2, "TS|P|BOT2", 7, "Passive.mkv")],
+    respond: () => fail ? Response.json({ error: "Joining #lounge timed out" }, { status: 409 }) : Response.json({ ok: true, networkId: "n1", channel: "#lounge", command: "" }),
+  });
+  setState({ view: "chat", channelList: null, nickServModal: null, toasts: [], messages: {}, history: {} });
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
   await flush();
+  await act(async () => openBuffer("n1", "#packs"));
+  await flush();
+  const button = (pack: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(pack))!;
+  expect([button("#42").textContent, button("#42").title]).toEqual(["!sget #42", 'Send "!sget Active.mkv" in #lounge']);
+  expect([button("#7").textContent, button("#7").title]).toEqual(["!get #7", 'Send "!get Passive.mkv" in #lounge']);
 
-  await click("!get Helper");
-  const dialog = host.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Manual request — #lounge");
-  const cmdInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Manual request command"]')!;
-  expect(cmdInput.value).toBe("!get Example.Movie.2026.1080p.mkv");
-  await click("!sget (TLS)");
-  expect(cmdInput.value).toBe("!sget Example.Movie.2026.1080p.mkv");
-  expect(calls.some((c) => c.includes("/xdcc/import") || c.includes("/xdcc/transfers"))).toBe(false);
+  await act(async () => button("#42").click());
+  await flush();
+  expect(host.textContent).toContain("Joining #lounge timed out");
+  expect([button("#42").textContent, button("#42").disabled]).toEqual(["!sget #42", false]);
 
-  await click("Go to #lounge");
+  fail = false;
+  await act(async () => { button("#42").click(); button("#42").click(); });
+  await flush();
+  await act(async () => button("#42").click());
+  await act(async () => button("#7").click());
+  await flush();
+  expect([button("#42").textContent, button("#42").disabled]).toEqual(["Requested #42", true]);
+  expect(button("#7").textContent).toBe("Requested #7");
+  expect(sent).toMatchObject([{ command: "!sget Active.mkv" }, { command: "!sget Active.mkv" }, { command: "!get Passive.mkv", requestChannel: "#lounge", bot: "TS|P|BOT2", packNumber: 7 }]);
+  expect(host.textContent).toContain("Sent !get in #lounge");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
-  expect(getState().view).toBe("chat");
-  expect(getState().active).toEqual({ networkId: "sp2p", target: "#lounge" });
+  noQueueRequests();
 });
 
 it("exports and clears chats from the context menu with toast feedback", async () => {
@@ -2187,7 +2167,7 @@ async function mountForOffline(up = true) {
   store.setState({
     ready: false, authRequired: false, offline: false, offlineReason: null, offlineChecking: false,
     view: "chat", active: { networkId: "n1", target: "#chat" }, messages: {}, history: {}, channelListCache: {},
-    toasts: [], nickServModal: null, firstRunOpen: false, channelList: null, channelRequestHelper: null,
+    toasts: [], nickServModal: null, firstRunOpen: false, channelList: null,
   });
   FakeWS.last = null;
   const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));

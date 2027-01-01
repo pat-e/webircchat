@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
-import { isXdccAnnounce, matchesCustomFilter, parseCustomFilters, parseSmartPaste, parsePackAnnouncements } from "./src";
+import {
+  formatChannelRequestCommand,
+  isPassiveDccBot,
+  isXdccAnnounce,
+  matchesCustomFilter,
+  parseCustomFilters,
+  parseSmartPaste,
+  parsePackAnnouncements,
+  shouldUseChannelRequestSsl,
+} from "./src";
 it("decodes IRC URLs and optional hashes", () => {
   expect(
     parseSmartPaste("irc://irc.test:7000/#one,two ircs://host/%23foo").urls,
@@ -148,4 +157,21 @@ it.each(filterCases)("applies custom filters: $name", ({ content, count, message
   const rules = parseCustomFilters(content);
   expect(rules.count).toBe(count);
   for (const { want, ...m } of messages) expect([m, matchesCustomFilter(rules, m)]).toEqual([m, want]);
+});
+it("recognizes passive DCC bots by |P|", () => {
+  for (const bot of ["TS|P|BOT1", "ts|p|bot1", "|P|"]) expect(isPassiveDccBot(bot)).toBe(true);
+  for (const bot of ["TS-BOT1", "TS|BOT", "P|Bot", "Bot|P", ""]) expect(isPassiveDccBot(bot)).toBe(false);
+});
+it("picks the SSL channel request command only if wanted and possible", () => {
+  const plain = { id: "r", announceChannel: "#a", requestChannel: "#b", commandPrefix: "!get", note: "" };
+  const rule = { ...plain, sslCommandPrefix: "!sget" };
+  expect(shouldUseChannelRequestSsl(rule, "TS-BOT1", true)).toBe(true);
+  expect(shouldUseChannelRequestSsl(rule, "TS|P|BOT1", true)).toBe(false);
+  expect(shouldUseChannelRequestSsl(rule, "ts|p|bot1", true)).toBe(false);
+  expect(shouldUseChannelRequestSsl(rule, "TS-BOT1", false)).toBe(false);
+  expect(shouldUseChannelRequestSsl(rule, "TS-BOT1")).toBe(false);
+  expect(shouldUseChannelRequestSsl(plain, "TS-BOT1", true)).toBe(false);
+  const pack = { bot: "TS-BOT1", packNumber: 4, filename: "a.mkv" };
+  expect(formatChannelRequestCommand(rule, pack, { ssl: true })).toBe("!sget a.mkv");
+  expect(formatChannelRequestCommand(rule, { ...pack, filename: "" })).toBe("!get #4");
 });

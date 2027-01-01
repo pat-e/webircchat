@@ -1,7 +1,7 @@
-# Manual channel requests
+# Channel requests
 # Some channels announce packs but require you to request them elsewhere.
-# For matching packs in Search and chat, clicking the helper opens a command
-# you can copy and paste instead of automatically sending /msg <bot> xdcc send.
+# For matching packs, the button in Search and chat sends the request command in
+# that channel instead of /msg <bot> xdcc send. It joins the channel if needed.
 # Edit, add or delete entries in /config/request-rules.yml,
 # then click Refresh in Search or reload the page. No Docker restart is needed.
 #
@@ -14,14 +14,15 @@
 # host: optional text to match anywhere in the IRC server's hostname.
 #   Omit it to match all networks. Host and channel matching ignores case.
 # announceChannel: the channel where you see the pack announcement.
-# requestChannel: the channel where you paste the request.
+# requestChannel: the channel where the command is sent.
 # commandPrefix: the command before the filename (or pack number if unknown).
-# sslCommandPrefix: optional alternative command for TLS requests.
-# note: optional single line of instructions shown in the helper. If omitted,
-#   the helper describes where and how to request the pack.
+# sslCommandPrefix: optional alternative command for TLS requests. It is used if
+#   "Prefer encrypted transfers" is on in Settings, except for passive bots with
+#   |P| in their name, which need the plain command.
+# note: optional single line for your own reference.
 #
 # These three examples are active. Edit or remove them freely. Use rules: []
-# to disable all helpers. The old includeBuiltIn setting is no longer needed.
+# to disable channel requests. The old includeBuiltIn setting is no longer needed.
 rules:
   - host: "abjects.net"
     announceChannel: "#BEAST-XDCC"

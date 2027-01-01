@@ -53,6 +53,8 @@ type network struct {
 	// Unread messages by lowercase target. The counters of a buffer always
 	// match its rows here.
 	unread map[string]*unreadRows
+	// Requests waiting for a join, by lowercase channel.
+	joining map[string]map[chan error]bool
 }
 
 type overlay struct {
@@ -98,6 +100,7 @@ type Store struct {
 	overlay         []overlay
 	unreadSeq       int64
 	usersFlushDelay time.Duration
+	joinTimeout     time.Duration
 }
 
 // New accepts a nil transport, which leaves every network disconnected.
@@ -105,7 +108,7 @@ func New(d *db.DB, a *alerts.Manager, push models.Push, transport Transport) *St
 	s := &Store{db: d, push: push, alerts: a, transport: transport, networks: map[string]*network{},
 		archiveCacheTTL: defaultArchiveCacheTTL,
 		ArchiveMaxBytes: defaultArchiveBytes, ArchiveMaxRotations: defaultArchiveRotations}
-	s.usersFlushDelay = 2 * time.Second
+	s.usersFlushDelay, s.joinTimeout = 2*time.Second, defaultJoinTimeout
 	d.OnPrune = s.pruned
 	s.batch = d.NewMessageBatcher(s.committed)
 	return s
@@ -130,7 +133,7 @@ func (s *Store) network(id string) (*network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &network{left: left, searches: map[string]*searchSession{}, usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, NetworkState: models.NetworkState{
+	n := &network{left: left, searches: map[string]*searchSession{}, usersTimers: map[string]*time.Timer{}, listed: map[string]bool{}, unread: map[string]*unreadRows{}, joining: map[string]map[chan error]bool{}, NetworkState: models.NetworkState{
 		NetworkID: id, Nick: saved.Nick, Status: Disconnected, Buffers: []models.BufferState{newBuffer(models.Status)},
 	}}
 	s.networks[id] = n
@@ -159,6 +162,9 @@ func (n *network) leaveAll() {
 	n.cancelAllUsers()
 	clear(n.listed)
 	clear(n.searches)
+	for channel := range n.joining {
+		n.endJoin(channel, errDisconnected)
+	}
 	for i := range n.Buffers {
 		n.Buffers[i].Joined = false
 		n.Buffers[i].Users = []models.User{}
@@ -286,6 +292,9 @@ func (s *Store) SetJoined(id, target string, joined bool) error {
 	}
 	b := n.buffer(target)
 	b.Joined = joined
+	if joined {
+		n.endJoin(target, nil)
+	}
 	if s.session != nil && n.Status == Connected {
 		s.session.Update(id, true, target, joined)
 	}

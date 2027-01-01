@@ -22,6 +22,16 @@ import type {
   UiPrefs,
 } from "@webircchat/shared";
 
+export interface ChannelRequest {
+  networkId?: string;
+  host?: string;
+  requestChannel: string;
+  command: string;
+  bot?: string;
+  packNumber?: number;
+  filename?: string;
+}
+
 export interface RequestRulesResponse {
   rules: ChannelRequestRule[];
   configPath: string;
@@ -220,6 +230,9 @@ export const api = {
   purgeAlerts: (body: { olderThanDays?: number | null; includeActive?: boolean }) =>
     request("POST", "/alerts/purge", body),
   exportAlerts: () => downloadAttachment(apiUrl("/alerts/export"), "webircchat-alerts.txt"),
+  /** Posts a request command in a channel. The server joins the channel first if needed. */
+  channelRequest: (r: ChannelRequest) =>
+    request<{ ok: true; networkId: string; channel: string; command: string }>("POST", "/xdcc/channel-request", r),
   requestRules: () => request<RequestRulesResponse>("GET", "/request-rules"),
   presets: () => request<{ presets: NetworkPreset[]; includeDefaults: boolean; manualPath: string; configPath: string; warning?: string }>("GET", "/presets"),
   config: () => request<ServerConfig>("GET", "/config"),

@@ -10,7 +10,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | --- | --- |
 | `GET /config` | Server configuration (`basePath`, `downloadDir`, `incompleteDir`, `chatlogDir`, `debugLogDir`, `debugLogFile`, `configDir`, `historyLimit`, `authEnabled`, `authUsernameEnabled`, `externalAuth`, `defaultCtcpVersion`). |
 | `GET /presets` | Reloads `presets.yml` and optional `presets_manual.yml` from `CONFIG_DIR`. Returns `{ presets, includeDefaults, configPath, manualPath, warning? }`. Defaults have `builtIn: true`. Manual entries have `builtIn: false` and override by case-insensitive host and port. Set `includeDefaults: false` in the manual file to hide defaults. |
-| `GET /request-rules` | Reloads `request-rules.yml` from `CONFIG_DIR`. Returns `{ rules, configPath, warning? }`. An empty list disables all helpers. State and WebSocket `init_state` expose the same list as `requestRules`. |
+| `GET /request-rules` | Reloads `request-rules.yml` from `CONFIG_DIR`. Returns `{ rules, configPath, warning? }`. An empty list disables channel request overrides. State and WebSocket `init_state` expose the same list as `requestRules`. |
 | `GET /state` | Full initial snapshot: networks, live connection states, alerts, transfers, pending DCC offers, settings, and synced UI preferences. |
 | `GET /alerts` | List active, resolved, and acknowledged alerts (connection, channel, NickServ, download, debug, system). |
 | `POST /alerts/:id/ack` | Acknowledge a single alert. |
@@ -53,6 +53,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 | `POST /xdcc/offers/:id/reject` | Discard the offer and cancel its matched transfer, if any. |
 | `POST /xdcc/parse` | Parse pasted text (`{ text, bot? }`) into `irc://` URLs and XDCC pack requests. |
 | `POST /xdcc/import` | Parse and import pasted text (`{ text, bot?, networkId?, channel? }`), auto-connecting missing networks/channels and queueing all packs. |
+| `POST /xdcc/channel-request` | Send a direct channel request (`{ networkId?, host?, requestChannel, command, bot?, packNumber?, filename? }`). Resolves the network by `networkId` or case-insensitive `host`, auto-joins `requestChannel` (waiting up to 5s) if needed, posts `command` as plain text, and registers a short-lived expectation so `requested_only` auto-accepts the matching incoming offer. Returns `{ ok, networkId, channel, command }` (or `400`/`404`/`409` on invalid input, unknown network, disconnected network, or join failure). |
 | `GET /xdcc/search` | Browse or search packs announced in joined channels (optional query `q`; optional `channel`, `networkId`, `bot` (case-insensitive), and `order=oldest` to return the oldest 500 matches instead of the newest 500). Filters by live channel presence and returns `{ results, channels, networkChannels, bots, warnings, totalIndexed }`, with each result including `updatedAt` (Unix ms of its last announcement/refresh). `channels` merges case variants per network, `networkChannels` lists `{ networkId, channel }` entries, and `bots` lists live bots in the selected channel (or all channels). |
 | `GET /settings` | Read current settings. Set `debugLogEnabled` via PATCH or PUT to trace private messages, queue events and DCC connections with passwords masked. Each enable starts a new `debug-YYYY-MM-DD_HHMMSS.txt` in `debugLogDir`, and `debugLogFile` in `GET /config` names the current or latest one. Old files are never overwritten or deleted. A restart resumes the current file. At 5 MB tracing stops and raises a debug notice. |
 | `PATCH` / `PUT /settings` | Update settings (default IRC identity, `ctcpVersion` (`""` uses the server's current `defaultCtcpVersion`), concurrency, speed limit, `autoExtract`, `deleteArchiveAfterExtract`, `preferSslDcc`, DCC policy, Passive DCC, `chatlogAutoExportOnClear`, `chatlogExcludeAnnounces`, `chatlogArchivePruned`, `chatRetentionDays` 0–3650, `chatRetentionIncludeArchives` (boolean, default `false`, applies to spillover archives only when retention is enabled), `packSnapshotEnabled` (boolean, default `true`), `packSnapshotTime` (`"HH:MM"` from `00:00` to `23:59` in the server's time zone, default `"04:10"`), `packMaxAgeDays` (integer `0`–`3650`, default `0` = off; prunes packs older than N days on startup and daily before the snapshot)). |
@@ -66,7 +67,7 @@ All REST paths below are relative to `${BASE_PATH}/api`. IDs are strings, messag
 
 The `autoAcceptPolicy` setting controls which offers need approval.
 
-- `requested_only` (default) accepts offers matching an active request or queued pack by network and bot.
+- `requested_only` (default) accepts offers matching an active request or queued pack by network and bot, as well as a single matching offer from a recent `POST /xdcc/channel-request` (matched by network and filename, ignoring case and space/underscore differences, within at least 90s or `requestTimeoutSec`).
 - `prompt` requires approval for every offer. Accepting a match preserves the transfer ID and pack number. Expiry after `requestTimeoutSec` fails the matching transfer without an automatic retry.
 - `all` accepts every offer.
 

@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Download, FileDown, Loader2, MessageSquare, RefreshCw, RotateCcw, Search, X } from "lucide-react";
-import { findChannelRequestRule, type NetworkChannel, type SearchResult } from "@webircchat/shared";
+import { findChannelRequestRule, type ChannelRequestRule, type NetworkChannel, type SearchResult } from "@webircchat/shared";
 import { api, saveBlob } from "../lib/api";
 import { formatAgo, formatBytes, parseSizeText } from "../lib/format";
 import { formatSearchExport, searchExportFilename, type Sort, type SortKey } from "../lib/searchExport";
-import { confirmDownloads, errText, getState, openChannelRequestHelper, refreshRequestRules, toast, useStore } from "../lib/store";
+import { channelRequestCommand, confirmDownloads, errText, getState, refreshRequestRules, sendChannelRequest, toast, useStore } from "../lib/store";
 import { Btn, cx, Empty, inputCls, PageHeader } from "./ui";
 
 // The server picks the 500 matches by time. Every other sorting is of the newest ones.
 const orderOf = (sort: Sort) => (sort?.key === "announced" && sort.dir === 1 ? "oldest" : "newest");
-const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumber}`;
+// Bots reuse pack numbers for new files.
+const keyOf = (r: SearchResult) => `${r.host}|${r.channel}|${r.bot}|${r.packNumber}|${r.filename}`;
 // Neither network ids nor channel names contain spaces.
 const channelKey = (c: NetworkChannel) => `${c.networkId} ${c.channel}`;
 const parseChannel = (key: string): NetworkChannel => {
@@ -20,6 +21,7 @@ const sizeOf = (r: SearchResult) => r.sizeBytes ?? parseSizeText(r.size);
 
 export function SearchView() {
   const requestRules = useStore((s) => s.requestRules);
+  const preferSslDcc = useStore((s) => s.settings?.preferSslDcc);
   const view = useStore((s) => s.view);
   const networks = useStore((s) => s.networks);
   const [q, setQ] = useState("");
@@ -37,6 +39,10 @@ export function SearchView() {
   const order = orderOf(sort);
   const [queued, setQueued] = useState<Record<string, true>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  // Channel requests. Joining the channel can take seconds, so several can be on the way.
+  const [requested, setRequested] = useState<Record<string, "sending" | "sent">>({});
+  // Stops a second click that comes before the button is disabled.
+  const requests = useRef(new Set<string>());
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -140,6 +146,16 @@ export function SearchView() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const requestInChannel = async (rule: ChannelRequestRule, r: SearchResult) => {
+    const k = keyOf(r);
+    if (requests.current.has(k)) return;
+    requests.current.add(k);
+    setRequested((m) => ({ ...m, [k]: "sending" }));
+    const sent = await sendChannelRequest(rule, r);
+    if (!sent) requests.current.delete(k);
+    setRequested(({ [k]: _, ...others }) => (sent ? { ...others, [k]: "sent" } : others));
   };
 
   const reset = () => {
@@ -318,26 +334,19 @@ export function SearchView() {
                     <td className="px-3 py-2 text-right sm:pr-5">
                       {(() => {
                         const rule = findChannelRequestRule(r.host, r.channel, requestRules);
-                        if (rule && !queued[k]) {
+                        if (rule) {
+                          const { prefix, command } = channelRequestCommand(rule, r, preferSslDcc);
+                          const status = requested[k];
                           return (
                             <Btn
-                              kind="indigo"
+                              kind={status === "sent" ? "outline" : "indigo"}
                               className="!px-2.5 !py-1"
-                              title={`Manual request in ${rule.requestChannel} (${rule.commandPrefix})`}
-                              onClick={() =>
-                                openChannelRequestHelper({
-                                  rule,
-                                  networkId: r.networkId,
-                                  host: r.host,
-                                  channel: r.channel,
-                                  bot: r.bot,
-                                  packNumber: r.packNumber,
-                                  filename: r.filename,
-                                  fallbackQueue: () => queue(r),
-                                })
-                              }
+                              title={`Send "${command}" in ${rule.requestChannel}`}
+                              disabled={!!status}
+                              onClick={() => void requestInChannel(rule, r)}
                             >
-                              <MessageSquare size={14} /> {rule.commandPrefix} Helper
+                              {status === "sending" ? <Loader2 size={14} className="animate-spin" /> : status ? <Check size={14} /> : <MessageSquare size={14} />}
+                              {status === "sent" ? "Requested" : prefix}
                             </Btn>
                           );
                         }

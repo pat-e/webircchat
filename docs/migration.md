@@ -36,7 +36,7 @@ Keep `extract-passwords.txt` as bare UTF-8 text with one verbatim password per l
 
 - `presets.yml` contains the editable network defaults. If the old file has `includeBuiltIn: true` and no `presets_manual.yml` exists, startup moves any listed servers into `presets_manual.yml` with `includeDefaults: true` and installs the 15 shipped defaults. An old file with `includeBuiltIn: false` remains the complete default list.
 - `presets_manual.yml` overrides defaults by host and port. Set `includeDefaults: false` here to hide defaults. Reopen **Add network** or check `GET /api/presets` after restoring.
-- `request-rules.yml` contains all active rules. Startup replaces the old empty template (`includeBuiltIn: true` and `rules: []`) with the three shipped rules. Other files keep only their listed rules. Copy any wanted defaults from the [shipped file](../request-rules.yml) into a customized file. Remove the legacy flag when disabling all helpers with `rules: []`. Refresh Search or check `GET /api/request-rules`.
+- `request-rules.yml` contains all active rules. Startup replaces the old empty template (`includeBuiltIn: true` and `rules: []`) with the three shipped rules. Other files keep only their listed rules. Copy any wanted defaults from the [shipped file](../request-rules.yml) into a customized file. Remove the legacy flag when disabling all channel request rules with `rules: []`. Refresh Search or check `GET /api/request-rules`.
 
 Factory Reset deletes `presets_manual.yml` along with saved networks, history, alerts, the pack index, preferences, and the pending queue. It preserves `presets.yml`, `request-rules.yml`, `extract-passwords.txt`, `custom-filters.txt`, and downloaded files.
 

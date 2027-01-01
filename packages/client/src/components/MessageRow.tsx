@@ -1,9 +1,9 @@
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Download, Loader2, MessageSquare } from "lucide-react";
-import { findChannelRequestRule, type Message, type Pack } from "@webircchat/shared";
+import { findChannelRequestRule, type ChannelRequestRule, type Message, type Pack } from "@webircchat/shared";
 import { api } from "../lib/api";
 import { formatTime, isChannel, nickColor } from "../lib/format";
-import { confirmDownloads, guard, openChannelRequestHelper, toast, useStore } from "../lib/store";
+import { channelRequestCommand, confirmDownloads, guard, sendChannelRequest, toast, useStore } from "../lib/store";
 import { Formatted } from "./Formatted";
 import { cx } from "./ui";
 
@@ -136,9 +136,12 @@ const MAX_CHIPS = 8;
 function PackChips({ m }: { m: Message }) {
   const [done, setDone] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  // Stops a second click that comes before the button is disabled.
+  const requests = useRef(new Set<string>());
   const netHost = useStore((s) => s.networks.find((n) => n.id === m.networkId)?.host);
   const channel = isChannel(m.target) ? m.target : "";
   const requestRules = useStore((s) => s.requestRules);
+  const preferSslDcc = useStore((s) => s.settings?.preferSslDcc);
   const requestRule = findChannelRequestRule(netHost, channel, requestRules);
   const key = (p: Pack) => `${p.bot}#${p.packNumber}`;
 
@@ -157,6 +160,15 @@ function PackChips({ m }: { m: Message }) {
     setBusy(null);
     if (ok) toast("success", ok === 1 ? `Queued ${packs[0].bot} #${packs[0].packNumber}` : `Queued ${ok} packs`);
   };
+  const requestInChannel = async (rule: ChannelRequestRule, p: Pack) => {
+    const k = key(p);
+    if (requests.current.has(k)) return;
+    requests.current.add(k);
+    setBusy(k);
+    if (await sendChannelRequest(rule, { ...p, networkId: m.networkId, host: netHost })) setDone((d) => ({ ...d, [k]: true }));
+    else requests.current.delete(k);
+    setBusy(null);
+  };
   const shown = m.detectedPacks.slice(0, MAX_CHIPS);
   const rest = m.detectedPacks.length - shown.length;
   const todo = m.detectedPacks.filter((p) => !done[key(p)]);
@@ -164,29 +176,15 @@ function PackChips({ m }: { m: Message }) {
     <div className="mt-1 flex flex-wrap items-center gap-1.5">
       {shown.map((p) => {
         const k = key(p);
+        const request = requestRule && channelRequestCommand(requestRule, p, preferSslDcc);
         return (
           <button
             key={k}
             disabled={!!busy || done[k]}
-            onClick={() => {
-              if (requestRule) {
-                openChannelRequestHelper({
-                  rule: requestRule,
-                  networkId: m.networkId,
-                  host: netHost ?? "",
-                  channel,
-                  bot: p.bot,
-                  packNumber: p.packNumber,
-                  filename: p.filename,
-                  fallbackQueue: () => queue([p]),
-                });
-              } else {
-                void queue([p]);
-              }
-            }}
+            onClick={() => void (requestRule ? requestInChannel(requestRule, p) : queue([p]))}
             title={
-              requestRule
-                ? `Manual ${requestRule.commandPrefix} helper for ${requestRule.requestChannel}`
+              requestRule && request
+                ? `Send "${request.command}" in ${requestRule.requestChannel}`
                 : [p.filename, p.size].filter(Boolean).join(" · ") || `Request pack #${p.packNumber} from ${p.bot}`
             }
             className={cx(
@@ -203,7 +201,7 @@ function PackChips({ m }: { m: Message }) {
             ) : (
               <Download size={12} />
             )}
-            {done[k] ? "Queued" : requestRule ? `${requestRule.commandPrefix}` : "Queue"} #{p.packNumber}
+            {done[k] ? (request ? "Requested" : "Queued") : request ? request.prefix : "Queue"} #{p.packNumber}
             {p.bot.toLowerCase() !== m.fromNick.toLowerCase() && <span className="text-zinc-400">· {p.bot}</span>}
             {p.size && <span className="text-zinc-400">· {p.size}</span>}
           </button>

@@ -384,7 +384,7 @@ func (q *Queue) HandleDCC(networkID, bot, text string) {
 		q.acceptMatched(match, o)
 		return
 	}
-	if s.AutoAcceptPolicy == "all" {
+	if s.AutoAcceptPolicy == "all" || s.AutoAcceptPolicy == "requested_only" && q.takeExpected(o) {
 		if q.Debug.Enabled() {
 			q.Debug.Log("QUEUE", networkID, "auto-accepted DCC offer from %s", bot)
 		}

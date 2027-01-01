@@ -96,9 +96,22 @@ func send(w http.ResponseWriter, status int, data any) {
 	json.NewEncoder(w).Encode(data)
 }
 
+// statusError is an error with an HTTP status other than 400.
+type statusError struct {
+	status  int
+	message string
+}
+
+func (e statusError) Error() string { return e.message }
+
 func respond(w http.ResponseWriter, data any, err error) {
 	if err != nil {
-		send(w, 400, map[string]string{"error": err.Error()})
+		status := 400
+		var e statusError
+		if errors.As(err, &e) {
+			status = e.status
+		}
+		send(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	send(w, 200, data)
